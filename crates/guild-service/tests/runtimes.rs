@@ -786,3 +786,199 @@ async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
 	}
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_one_of_five_agents_across_registrations() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 5, 2).await?;
+	let (id, runtime, person, product) = (&office.workspace.id, &office.runtime_id, &office.person, &office.runtime);
+	let chosen = &office.agents[0];
+	let connection = async || person.list_connections(id, &PageQuery::default()).await;
+	let before = connection().await?.items;
+	let again = async |from: usize| -> Outcome {
+		for (n, old) in office.agents.iter().enumerate().skip(from) {
+			let new = product.put_agent(id, runtime, &old.external_id, &put(&old.name)).await?;
+			let state = if n == 0 { AgentState::Archived } else { AgentState::Active };
+			assert_eq!((&new.id, new.state), (&old.id, state));
+		}
+		Ok(())
+	};
+	let four = async || -> Outcome {
+		let team = person.get_team(id, &Default::default()).await?;
+		let on_team = team.agents.iter().map(|a| &a.id).collect::<BTreeSet<_>>();
+		assert_eq!(on_team, office.agents[1..].iter().map(|a| &a.id).collect());
+		let after = connection().await?.items;
+		assert_eq!(after.len(), 1);
+		assert_eq!(after[0].scopes, before[0].scopes);
+		assert_eq!(after[0].delivery_state, before[0].delivery_state);
+		Ok(())
+	};
+
+	person.archive_agent(id, runtime, "w0").await?;
+	four().await?;
+	product.archive_agent(id, runtime, "w0").await?;
+	four().await?;
+	// The same settings at the next start, then settings without the removed agent.
+	again(0).await?;
+	four().await?;
+	product.archive_agent(id, runtime, "w0").await?;
+	again(1).await?;
+	four().await?;
+	let left = person.get_agent(id, &chosen.id, &Default::default()).await?;
+	assert_eq!(left.state, AgentState::Archived);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_an_agent_as_two_processes_register_it() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 3, 2).await?;
+	let (id, runtime, person) = (&office.workspace.id, &office.runtime_id, &office.person);
+	let a = client(&guild.replicas[0].url, "dev-service-svc");
+	let b = client(&guild.replicas[1].url, "dev-service-svc");
+	for agent in &office.agents {
+		let name = agent.external_id.as_str();
+		let (first, second) = (put("One"), put("Two"));
+		let (removed, one, two) = tokio::join!(
+			person.archive_agent(id, runtime, name),
+			a.put_agent(id, runtime, name, &first),
+			b.put_agent(id, runtime, name, &second)
+		);
+		removed?;
+		assert_eq!((&one?.id, &two?.id), (&agent.id, &agent.id));
+		assert_eq!(person.get_agent(id, &agent.id, &Default::default()).await?.state, AgentState::Archived);
+		assert_eq!(a.put_agent(id, runtime, name, &first).await?.state, AgentState::Archived);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_only_their_own_agents_unless_an_admin() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 1, 1).await?;
+	let (id, runtime, alice) = (&office.workspace.id, &office.runtime_id, &office.person);
+	let member = async |subject: &str, role| -> Outcome<Client> {
+		alice.put_member(id, subject, &PutMember::new(subject, role)).await?;
+		Ok(client(&guild.url, &format!("dev-person-{subject}")))
+	};
+	let bob = member("bob", Role::Member).await?;
+	let admin = member("carol", Role::Admin).await?;
+	let viewer = member("dave", Role::Viewer).await?;
+	let connection = CreateRuntime {
+		name: "Helper".into(),
+		principal: Some("product".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
+	let other = bob.create_runtime(&connection, &random()).await?.runtime;
+	alice.put_connection(id, &other.id, &all_scopes()).await?;
+	let product = client(&guild.url, "dev-service-product");
+	let wanted = PutAgent { owner: NewAgentOwner::Person("bob".into()), ..put("Helper") };
+	let helper = product.put_agent(id, &other.id, "helper", &wanted).await?;
+	for who in [&bob, &viewer] {
+		assert_eq!(code(who.archive_agent(id, runtime, "w0").await), Some(ErrorCode::Forbidden));
+	}
+	let outside = client(&guild.url, "dev-person-elsewhere");
+	assert_eq!(code(outside.archive_agent(id, runtime, "w0").await), Some(ErrorCode::NotFound));
+	let app = client(&guild.url, "dev-service-bob");
+	assert_eq!(code(app.archive_agent(id, &other.id, "helper").await), Some(ErrorCode::PersonRequired));
+	bob.archive_agent(id, &other.id, "helper").await?;
+	let removed = alice.get_agent(id, &helper.id, &Default::default()).await?;
+	assert_eq!(removed.state, AgentState::Archived);
+	assert_eq!(code(bob.restore_agent(id, &helper.id, removed.revision, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(
+		code(product.restore_agent(id, &helper.id, removed.revision, &random()).await),
+		Some(ErrorCode::PersonRequired)
+	);
+	admin.restore_agent(id, &helper.id, removed.revision, &random()).await?;
+	admin.archive_agent(id, runtime, "w0").await?;
+	let query = AgentQuery { may_start_for: Some(StartFor::New), ..Default::default() };
+	let stopped = alice.get_agent(id, &office.agents[0].id, &query).await?;
+	let may = stopped.may_start.unwrap();
+	assert!(!may.allowed && may.obstacles.contains(&StartObstacle::Archived));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_even_when_the_same_account_runs_the_agent() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = Office::open(&guild, &Receiver::start().await?, 0, 1).await?;
+	let (id, alice) = (&office.workspace.id, &office.person);
+	let runtime = another(&office, "alice", &all_scopes()).await?.id;
+	let say = async |state| alice.put_agent(id, &runtime, "helper", &PutAgent { state, ..put("Desk") }).await;
+	let first = say(None).await?;
+	alice.archive_agent(id, &runtime, "helper").await?;
+	let back = say(None).await?;
+	assert_eq!((&back.id, back.state, back.removed), (&first.id, AgentState::Active, None));
+
+	let off = UpdateAgent { enabled: false };
+	alice.update_agent(id, &first.id, back.revision, &off, &random()).await?;
+	alice.archive_agent_as_person(id, &runtime, "helper").await?;
+	let gone = alice.get_agent(id, &first.id, &Default::default()).await?;
+	let removal = gone.removed.as_ref().unwrap();
+	assert_eq!(removal.by.as_ref(), Some(&office.workspace.escalation_contact));
+	assert_eq!(removal.at, gone.updated_at);
+	alice.archive_agent_as_person(id, &runtime, "helper").await?;
+	assert_eq!(alice.get_agent(id, &first.id, &Default::default()).await?, gone);
+	let again = say(Some(AgentState::Paused)).await?;
+	assert_eq!(again.state, AgentState::Archived);
+	assert_eq!(again.removed.as_ref().unwrap().at, removal.at);
+	let stale = alice.restore_agent(id, &first.id, gone.revision, &random()).await;
+	assert_eq!(code(stale), Some(ErrorCode::RevisionMismatch));
+	let key = random();
+	let restored = alice.restore_agent(id, &first.id, again.revision, &key).await?;
+	assert_eq!(restored, alice.restore_agent(id, &first.id, again.revision, &key).await?);
+	assert_eq!((restored.removed, restored.state, restored.enabled), (None, AgentState::Paused, false));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_an_agent_across_a_new_connection() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 2).await?;
+	let (id, alice, runtime, product) = (&office.workspace.id, &office.person, &office.runtime_id, &office.runtime);
+	let helper = &office.agents[0].id;
+	let offered = office.assign(0).await?;
+	office.worker(0).claim_work_item(id, &offered.id, &claim(None), &random()).await?;
+	let before = alice.list_events(id, &Default::default()).await?.through;
+	alice.archive_agent(id, runtime, "w0").await?;
+	let after = alice.list_events(id, &Default::default()).await?.through;
+	let old = alice.get_agent(id, helper, &Default::default()).await?.removed.unwrap();
+	alice.remove_connection(id, runtime).await?;
+	let manage = PutConnection::new(vec![Scope::AgentsManage]);
+	alice.put_connection(id, runtime, &manage).await?;
+	let again = product.put_agent(id, runtime, "w0", &put("Desk")).await?;
+	assert_eq!((&again.id, again.state), (helper, AgentState::Archived));
+	let hidden = again.removed.as_ref().unwrap();
+	assert_eq!((hidden.at, &hidden.by), (old.at, &None));
+	let own = product.as_runtime(runtime);
+	let read = own.get_agent(id, helper, &Default::default()).await?;
+	assert_eq!(read.removed, again.removed);
+	let listed = own.list_agents(id, &Default::default()).await?.items;
+	assert_eq!(listed.iter().find(|a| a.id == *helper).unwrap().removed, again.removed);
+	let events = own.list_events(id, &Default::default()).await?.items;
+	let event = events.iter().find(|e| matches!(&e.body, EventBody::AgentUpdated(change) if change.removed)).unwrap();
+	assert!(event.actorid.is_none());
+	let changes = events.iter().filter(|event| event.sequence > before && event.sequence <= after);
+	for change in changes {
+		assert!(change.actorid.is_none(), "{}", change.subject);
+	}
+	let fresh = product.put_agent(id, runtime, "w1", &put("Other")).await?;
+	assert_eq!((&fresh.id, fresh.state), (&office.agents[1].id, AgentState::Active));
+	alice.put_connection(id, runtime, &all_scopes()).await?;
+	let visible = own.get_agent(id, helper, &Default::default()).await?;
+	assert_eq!(visible.removed, Some(old));
+
+	// The product withdrew the agent too. Restoration must respect that choice.
+	product.archive_agent(id, runtime, "w0").await?;
+	let ended = alice.get_agent(id, helper, &Default::default()).await?;
+	assert!(ended.removed.is_some());
+	let released = alice.restore_agent(id, helper, ended.revision, &random()).await?;
+	assert_eq!((released.removed, released.state), (None, AgentState::Archived));
+	let back = product.put_agent(id, runtime, "w0", &put("Desk")).await?;
+	assert_eq!(back.state, AgentState::Active);
+	guild.clean().await
+}

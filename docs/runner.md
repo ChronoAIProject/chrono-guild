@@ -66,6 +66,8 @@ guild-runner
 
 **If the agent is in Guild already,** for example because a product registered it, write its `external_id` as `id`. With any other `id`, Guild gets a second agent, and the work of the first one stays with the first. If the runtime has another agent with the same name, `--check` names it, and so does the log at the start.
 
+Run `guild-runner status` to read the state of each agent in your settings. This registers nothing. If it says “removed from the workspace by a person”, the runner also says so once in its log and goes on with the other agents. A restart or reconnect leaves that agent off the team. A workspace owner or admin can [bring it back](../spec/workers.md#remove-one-agent).
+
 Every command reads `guild-runner.toml` in the current folder. `--settings` names another file.
 
 ### Your sign-in

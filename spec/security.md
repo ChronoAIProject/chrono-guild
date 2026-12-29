@@ -351,6 +351,7 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 | --- | --- |
 | Admins | `removeMember`, `revokeInvitation`, `removeConnection`, `removeAgentKey` |
 | The originator and admins | `deleteTrigger` |
+| An agent's owner or a workspace admin | [Remove an agent](workers.md#remove-one-agent) with `archiveAgent` |
 | Runtimes | `archiveAgent`, `heartbeatRun`, `submitRun`, `releaseRun`, `failRun`, `appendRunLog`, `acknowledgeEvents`, `confirmStream` |
 | A service that [reports the spend](#who-reports-what-work-cost) | `reportSpend` |
 | Everyone | `updateInboxEntry`, `previewInvitation`, and `removeMember` to leave |

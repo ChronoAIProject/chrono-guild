@@ -54,6 +54,7 @@ pub enum Access {
 	RuntimeOwner,
 	Runtime,
 	RuntimeOrOwner,
+	RuntimeOrAgentOwner,
 	Holder,
 	Addressee,
 	AskedAgent,
@@ -77,8 +78,8 @@ impl Access {
 		match self {
 			Connected | Directory | Viewer | Member | Worker | Holder | Addressee | AskedAgent | Planner
 			| Messenger | Receiver => true,
-			Public | Signed | Subject | Operator | Admin | RuntimeOwner | Runtime | RuntimeOrOwner | AgentOwner
-			| OrganizationAdmin | Picker | Reporter => false,
+			Public | Signed | Subject | Operator | Admin | RuntimeOwner | Runtime | RuntimeOrOwner
+			| RuntimeOrAgentOwner | AgentOwner | OrganizationAdmin | Picker | Reporter => false,
 		}
 	}
 
@@ -99,6 +100,7 @@ impl Access {
 				| Planner
 				| Messenger
 				| Receiver
+				| RuntimeOrAgentOwner
 				| AgentOwner
 		)
 	}
@@ -347,6 +349,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"getPeriodUse",
 	"getUsage",
 	"getTeam",
+	"restoreAgent",
 	"getWorkTree",
 	"listInvitations",
 	"createInvitation",
@@ -756,7 +759,7 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Natural,
 		"Register or change an agent",
 	)
-	.notes("Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
+	.notes("Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. When a person has removed the agent, registration succeeds with `state` set to `archived` and `removed` present. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters.")
 	.body(of::<PutAgent>)
 	.ok(of::<Agent>)
 	.errors(&[E::LimitReached, E::InvalidState, E::PersonRequired]),
@@ -765,13 +768,27 @@ pub const OPERATIONS: &[Operation] = &[
 		Delete,
 		"/v1/workspaces/{workspace_id}/runtimes/{runtime_id}/agents/{external_id}",
 		AGENTS,
-		A::Runtime,
+		A::RuntimeOrAgentOwner,
 		R::Natural,
-		"Archive an agent without naming its owner",
+		"Take one agent off the team",
 	)
 	.while_stopped()
-	.notes("Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin, signed in as a person. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again.")
+	.query(of::<ArchiveAgentQuery>)
+	.notes("A signed-in person who owns the agent or is a workspace admin can remove it until a workspace admin calls `restoreAgent`. A runtime with `agents_manage` archives its agent until the next registration, even when its principal is a person. In both roles, send `as_person=true` to remove it as a person. A runtime also gets `204` for an unknown agent.")
 	.errors(&[E::PersonRequired]),
+	op(
+		"restoreAgent",
+		Post,
+		"/v1/workspaces/{workspace_id}/agents/{agent_id}/restore",
+		AGENTS,
+		A::Admin,
+		R::KeyAndRevision,
+		"Bring back an agent that a person removed",
+	)
+	.person()
+	.notes("Use the revision of the agent. It returns to the state its runtime registered. If the registration ended, the agent stays archived until registered again. This leaves every switch as it was.")
+	.ok(of::<Agent>)
+	.errors(&[E::LimitReached, E::InvalidState]),
 	op(
 		"updateAgent",
 		Patch,

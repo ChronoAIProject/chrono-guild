@@ -431,8 +431,18 @@ async fn its_owner_or_an_admin_changes_and_withdraws_it() -> Outcome {
 
 	bob.archive_agent(id, &agent.runtime_id, &agent.external_id).await?;
 	assert_eq!(code(own[0].get_workspace(id).await), Some(ErrorCode::Forbidden));
-	put(bob, json!({})).await?;
+	let removed = put(bob, json!({})).await?;
+	assert_eq!(removed.state, AgentState::Archived);
+	assert_eq!(code(own[0].get_workspace(id).await), Some(ErrorCode::Forbidden));
+	carol.restore_agent(id, &agent.id, removed.revision, &random()).await?;
 	own[0].get_workspace(id).await?;
+
+	// A person can also archive one that calls by itself by changing its registration.
+	let archived = put(bob, json!({"state":"archived"})).await?;
+	assert!(archived.removed.is_some());
+	let again = put(bob, json!({})).await?;
+	assert_eq!(again.state, AgentState::Archived);
+	carol.restore_agent(id, &agent.id, again.revision, &random()).await?;
 
 	// With a runtime it is an agent like any other, and stays the same one.
 	let laptop = json!({ "name": "Laptop", "principal": "robot", "delivery": { "type": "stream" } });

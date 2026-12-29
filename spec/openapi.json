@@ -4132,7 +4132,7 @@
           "Agents"
         ],
         "summary": "Register or change an agent",
-        "description": "Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
+        "description": "Needs the `agents_manage` scope. For an agent with `calls_by_itself`, its owner or an admin calls this as a signed-in person. A call with an agent's key or through an app gets `person_required`. When a person has removed the agent, registration succeeds with `state` set to `archived` and `removed` present. A new process, machine or model behind the same agent uses the same `external_id`, and the agent keeps its id and history. The `external_id` of a new agent must not be `.` or `..`, and must not contain `/`, `\\` or control characters. The runtime's own principal.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4230,8 +4230,8 @@
         "tags": [
           "Agents"
         ],
-        "summary": "Archive an agent without naming its owner",
-        "description": "Needs the `agents_manage` scope, or for an agent with `calls_by_itself` its owner or an admin, signed in as a person. It does the same as `putAgent` with the state `archived`. The answer is also `204` if this runtime has no such agent, or if the agent is archived already, so you can send it again. It also works while the workspace is stopped. The runtime's own principal.",
+        "summary": "Take one agent off the team",
+        "description": "A signed-in person who owns the agent or is a workspace admin can remove it until a workspace admin calls `restoreAgent`. A runtime with `agents_manage` archives its agent until the next registration, even when its principal is a person. In both roles, send `as_person=true` to remove it as a person. A runtime also gets `204` for an unknown agent. It also works while the workspace is stopped. The runtime's own principal, or the agent's owner or a workspace admin signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4262,6 +4262,13 @@
               "minLength": 1,
               "maxLength": 200
             }
+          },
+          {
+            "name": "as_person",
+            "in": "query",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -4284,6 +4291,10 @@
             "$ref": "#/components/responses/Problem",
             "description": "`not_found`"
           },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
           "429": {
             "$ref": "#/components/responses/Problem",
             "description": "`rate_limited`"
@@ -4298,6 +4309,111 @@
           }
         },
         "x-core": true
+      }
+    },
+    "/v1/workspaces/{workspace_id}/agents/{agent_id}/restore": {
+      "post": {
+        "operationId": "restoreAgent",
+        "tags": [
+          "Agents"
+        ],
+        "summary": "Bring back an agent that a person removed",
+        "description": "Use the revision of the agent. It returns to the state its runtime registered. If the registration ended, the agent stays archived until registered again. This leaves every switch as it was. Workspace admins and above. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "The resource's `revision` in double quotes.",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[1-9][0-9]{0,15}\"$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Agent"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`revision_mismatch`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "x-people": true
       }
     },
     "/v1/workspaces/{workspace_id}/agents/{agent_id}/move": {
@@ -14501,7 +14617,7 @@
           {
             "type": "string",
             "const": "archived",
-            "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again."
+            "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again unless a person removed it."
           }
         ],
         "description": "This list can grow in v1."
@@ -16506,7 +16622,18 @@
           },
           "state": {
             "$ref": "#/components/schemas/AgentState",
-            "description": "Set by the runtime."
+            "description": "Set by the runtime. Always `archived` while `removed` is present."
+          },
+          "removed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentRemoval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present until a workspace owner or admin calls `restoreAgent`."
           },
           "enabled": {
             "type": "boolean",
@@ -16697,6 +16824,34 @@
           }
         ],
         "description": "Who may start an agent, by work or by an ask. It must allow both the work item's `originator` and\nwhoever gives the work. An agent counts as its owner here. A narrower value also takes away work that\nit does not allow, and ends active runs on it. `listAgents` with `may_start_for` says how it decides. This list can grow in v1."
+      },
+      "AgentRemoval": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "on_restore": {
+            "$ref": "#/components/schemas/AgentState",
+            "description": "The most recent state the runtime registered. Archived if it withdrew the agent or disconnected."
+          },
+          "by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MemberId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member who removed it. Only callers who can list members see this."
+          }
+        },
+        "required": [
+          "at",
+          "on_restore"
+        ],
+        "description": "A person took this agent off the team. A registration cannot undo it."
       },
       "SwitchedOff": {
         "type": "object",
@@ -23189,6 +23344,10 @@
           },
           "state": {
             "$ref": "#/components/schemas/AgentState"
+          },
+          "removed": {
+            "type": "boolean",
+            "description": "A person removed this agent. Its next registration leaves it archived."
           }
         },
         "required": [

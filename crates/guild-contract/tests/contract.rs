@@ -250,6 +250,17 @@ fn a_patch_accepts_null_exactly_where_it_clears_something() {
 }
 
 #[test]
+fn an_agent_from_before_removals_has_no_removal() {
+	let schema = schema_for!(Agent).to_value();
+	let old = sample(&schema, &schema, false);
+	assert!(old.get("removed").is_none());
+	let agent: Agent = serde_json::from_value(old).unwrap();
+	assert!(agent.removed.is_none());
+	assert!(json!(agent).get("removed").is_none());
+	assert_eq!(json!(ArchiveAgentQuery::default()), json!({}));
+}
+
+#[test]
 fn an_empty_assignment_is_refused() {
 	assert!(parse::<Assign>(b"{}").is_err());
 	assert_eq!(parse::<Assign>(br#"{"assignee":null}"#).unwrap().assignee, None);
@@ -317,6 +328,7 @@ fn operations_for_a_person_never_act_for_an_agent() {
 		"updateWorkspace",
 		"recoverWorkspace",
 		"updateAgent",
+		"restoreAgent",
 		"moveAgent",
 		"putAgentKey",
 		"removeAgentKey",

@@ -92,6 +92,10 @@
         },
         "state": {
           "$ref": "#/$defs/AgentState"
+        },
+        "removed": {
+          "type": "boolean",
+          "description": "A person removed this agent. Its next registration leaves it archived."
         }
       },
       "required": [
@@ -137,7 +141,7 @@
         {
           "type": "string",
           "const": "archived",
-          "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again."
+          "description": "Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`\ncan make it active again unless a person removed it."
         }
       ],
       "description": "This list can grow in v1."

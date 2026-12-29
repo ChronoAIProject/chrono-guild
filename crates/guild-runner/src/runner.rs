@@ -70,10 +70,17 @@ struct Answering {
 	news: Arc<Notify>,
 }
 
+/// A removed agent still counts as registered. Ignore older events on reconnect.
+struct Registered {
+	place: usize,
+	revision: Revision,
+	removed: bool,
+}
+
 pub struct Runner {
 	machine: Machine,
-	/// By the id in Guild. The value is the place in the settings.
-	agents: Mutex<BTreeMap<AgentId, usize>>,
+	/// By the id in Guild.
+	agents: Mutex<BTreeMap<AgentId, Registered>>,
 	active: Mutex<HashMap<RunId, Active>>,
 	/// Work that an agent has or tries to get.
 	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
@@ -280,6 +287,24 @@ impl Runner {
 		Ok(())
 	}
 
+	/// Remember what Guild said in a registration or a later event. Report a removal once per process.
+	fn registered(&self, id: &AgentId, place: usize, revision: Revision, removed: bool) {
+		let mut agents = lock(&self.agents);
+		let previous = agents.get(id);
+		if previous.is_some_and(|old| old.revision >= revision) {
+			return;
+		}
+		if previous.is_none_or(|old| old.removed != removed) {
+			let name = &self.machine.settings.agents[place].name;
+			if removed {
+				tracing::warn!(agent = %id, name, "removed from the workspace by a person");
+			} else {
+				tracing::info!(agent = %id, name, "registered");
+			}
+		}
+		agents.insert(id.clone(), Registered { place, revision, removed });
+	}
+
 	/// How many agents Guild knows now. Rule W16 is kept by the person who wrote the settings.
 	async fn register(&self) -> usize {
 		let Place { runtime, agents } = &self.machine.place;
@@ -298,8 +323,7 @@ impl Runner {
 			}
 			match known {
 				Ok(known) => {
-					tracing::info!(agent = %known.id, name = agent.name, "registered");
-					lock(&self.agents).insert(known.id, n);
+					self.registered(&known.id, n, known.revision, known.removed.is_some());
 				}
 				Err(error) => tracing::warn!(name = agent.name, %error, "this agent is not registered"),
 			}
@@ -500,6 +524,13 @@ impl Runner {
 					});
 				}
 			}
+			EventBody::AgentUpdated(change) if change.runtime_id == self.machine.place.runtime => {
+				let id = &change.change.id;
+				let place = lock(&self.agents).get(id).map(|known| known.place);
+				if let Some(place) = place {
+					self.registered(id, place, change.change.revision, change.removed);
+				}
+			}
 			EventBody::ConnectionUpdated(connection) if connection.connected => self.spawn({
 				let runner = self.clone();
 				async move {
@@ -532,12 +563,13 @@ impl Runner {
 	}
 
 	fn settings(&self, agent: &AgentId) -> Option<Agent> {
-		let place = *lock(&self.agents).get(agent)?;
-		Some(self.machine.settings.agents[place].clone())
+		let agents = lock(&self.agents);
+		let known = agents.get(agent)?;
+		(!known.removed).then(|| self.machine.settings.agents[known.place].clone())
 	}
 
 	fn workspace(&self, agent: &AgentId) -> Option<WorkspaceId> {
-		let place = *lock(&self.agents).get(agent)?;
+		let place = lock(&self.agents).get(agent)?.place;
 		Some(self.machine.place.agents[place].workspace.clone())
 	}
 
@@ -546,8 +578,10 @@ impl Runner {
 	fn look(self: &Arc<Self>) {
 		lock(&self.asks).values().for_each(|answering| answering.news.notify_one());
 		let mut ours = BTreeMap::<_, Vec<_>>::new();
-		for (agent, place) in lock(&self.agents).iter() {
-			ours.entry(self.machine.place.agents[*place].workspace.clone()).or_default().push(agent.clone());
+		for (agent, known) in lock(&self.agents).iter() {
+			if !known.removed {
+				ours.entry(self.machine.place.agents[known.place].workspace.clone()).or_default().push(agent.clone());
+			}
 		}
 		for (workspace, agents) in ours {
 			self.look_for(workspace, agents);
@@ -800,7 +834,7 @@ impl Runner {
 		let has = |place: usize| {
 			self.machine.folder.work(item, self.machine.settings.agents[place].repository.as_deref()).exists()
 		};
-		agents.iter().filter(|(_, place)| has(**place)).map(|(id, _)| id.clone()).collect()
+		agents.iter().filter(|(_, known)| has(known.place)).map(|(id, _)| id.clone()).collect()
 	}
 
 	async fn close(&self, item: &WorkItemId, key: &str) {

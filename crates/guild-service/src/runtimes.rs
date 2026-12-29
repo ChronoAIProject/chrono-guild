@@ -384,6 +384,7 @@ pub async fn move_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		runtime_id: doc.agent.runtime_id.clone(),
 		external_id: doc.agent.external_id.clone(),
 		state: doc.agent.state,
+		removed: doc.agent.removed.is_some(),
 	});
 	// The old runtime learns that it lost the agent. It hears nothing else about it.
 	cx.emit(id.as_str(), BTreeSet::from([id.to_string(), old_runtime.to_string()]), body).await?;

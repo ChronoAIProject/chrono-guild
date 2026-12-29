@@ -266,7 +266,7 @@ pub enum AgentState {
 	/// Keeps its work, and what it runs goes on. It gets no offer and no ask until it is active again.
 	Paused,
 	/// Gets no work. Its open work goes to the leader for routing, or waits for a decision. `putAgent`
-	/// can make it active again.
+	/// can make it active again unless a person removed it.
 	Archived,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
@@ -309,6 +309,25 @@ pub struct SkillRef {
 	pub version: Option<String>,
 }
 
+/// A person took this agent off the team. A registration cannot undo it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRemoval {
+	pub at: Timestamp,
+	/// The most recent state the runtime registered. Archived if it withdrew the agent or disconnected.
+	pub on_restore: AgentState,
+	/// The member who removed it. Only callers who can list members see this.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub by: Option<MemberId>,
+}
+
+/// Choose the person's authority even when they are also the runtime's principal.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArchiveAgentQuery {
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub as_person: Option<bool>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Agent {
 	pub id: AgentId,
@@ -325,8 +344,11 @@ pub struct Agent {
 	pub model: Option<String>,
 	pub owner: AgentOwner,
 	pub access: AgentAccess,
-	/// Set by the runtime.
+	/// Set by the runtime. Always `archived` while `removed` is present.
 	pub state: AgentState,
+	/// Present until a workspace owner or admin calls `restoreAgent`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub removed: Option<AgentRemoval>,
 	/// Set by the agent's owner or a workspace admin. False stops new offers and asks, whatever `state` says.
 	pub enabled: bool,
 	/// Who switched it off, and why. Absent while `enabled` is true, and if an older version of Guild did it.

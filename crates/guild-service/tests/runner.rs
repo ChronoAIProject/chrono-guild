@@ -4077,3 +4077,44 @@ async fn an_update_keeps_the_sign_in() -> Outcome {
 	assert!(!setup.log()?.contains("ended the sign-in"));
 	setup.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_one_agent_and_the_runner_restarts() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let removed = "removed from the workspace by a person";
+	setup.says("registered").await?;
+	let (workspace, runtime) = (setup.office.workspace.id.clone(), setup.office.runtime_id.clone());
+	setup.office.person.archive_agent(&workspace, &runtime, "w0").await?;
+	setup.says(removed).await?;
+	setup.has_every_event().await?;
+	assert_eq!(setup.log()?.matches(removed).count(), 1);
+	let before = setup.log()?.len();
+	setup.again(|settings| settings).await?;
+	let done = setup.give(1, json!([["tool", "finish", {"summary":"Done"}]])).await?;
+	setup.reach(&done.id, Status::Completed, 40).await?;
+	setup.has_every_event().await?;
+	let log = setup.log()?;
+	assert_eq!(log[before..].matches(removed).count(), 1, "{log}");
+	assert!(!log[before..].contains("some agents are not registered"));
+	let (ok, status) = setup.ask(&setup.folder.join("guild-runner.toml"), "status").await?;
+	assert!(ok && status.lines().any(|line| line.contains("w0") && line.contains(removed)), "{status}");
+	assert_eq!(status.matches(removed).count(), 1);
+	assert!(status.contains("w1"));
+
+	// Nothing left to run still counts as a successful registration. The stream can bring one agent back.
+	setup.office.person.archive_agent(&workspace, &runtime, "w1").await?;
+	setup.has_every_event().await?;
+	let before = setup.log()?.len();
+	setup.again(|settings| settings).await?;
+	until("the runner knows both removals", 30, async || {
+		Ok((setup.log()?[before..].matches(removed).count() == 2).then_some(()))
+	})
+	.await?;
+	let id = &setup.office.agents[0].id;
+	let gone = setup.office.person.get_agent(&workspace, id, &Default::default()).await?;
+	setup.office.person.restore_agent(&workspace, id, gone.revision, &random()).await?;
+	let back = setup.give(0, json!([["tool", "finish", {"summary":"Back"}]])).await?;
+	setup.reach(&back.id, Status::Completed, 40).await?;
+	assert_eq!(setup.log()?[before..].matches(removed).count(), 2);
+	setup.clean().await
+}

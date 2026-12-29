@@ -60,6 +60,9 @@ pub struct AgentChanged {
 	pub runtime_id: RuntimeId,
 	pub external_id: String,
 	pub state: AgentState,
+	/// A person removed this agent. Its next registration leaves it archived.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub removed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

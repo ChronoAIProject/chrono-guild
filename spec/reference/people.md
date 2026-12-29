@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 34 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 35 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Call | Does | Rules and who may call |
 | --- | --- | --- | --- |
@@ -22,6 +22,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `createDepartment` | `POST /v1/workspaces/{workspace_id}/departments` | Create a department | Workspace admins and above. Must be signed in as a person. |
 | `getDepartment` | `GET /v1/workspaces/{workspace_id}/departments/{department_id}` | Read a department | Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`. |
 | `updateDepartment` | `PATCH /v1/workspaces/{workspace_id}/departments/{department_id}` | Change a department | An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision. Workspace admins and above. Must be signed in as a person. |
+| `restoreAgent` | `POST /v1/workspaces/{workspace_id}/agents/{agent_id}/restore` | Bring back an agent that a person removed | Use the revision of the agent. It returns to the state its runtime registered. If the registration ended, the agent stays archived until registered again. This leaves every switch as it was. Workspace admins and above. Must be signed in as a person. |
 | `getWorkTree` | `GET /v1/workspaces/{workspace_id}/work-items/{work_item_id}/tree` | Read the tree that a work item is in | The root and everything below it, whichever of them the path names. A page has at most 100 work items. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `updateWorkItem` | `PATCH /v1/workspaces/{workspace_id}/work-items/{work_item_id}` | Change a work item's description or plan | The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open. The work item's originator, its department leader, or an admin. |
 | `startWorkItem` | `POST /v1/workspaces/{workspace_id}/work-items/{work_item_id}/start` | Move a work item from the backlog to the queue, or start failed work again | The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin. |

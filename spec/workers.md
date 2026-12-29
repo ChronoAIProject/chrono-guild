@@ -36,7 +36,7 @@ Two of these steps need a person who is signed in. Your program does the others 
 1. **A person creates the runtime,** once, with `createRuntime`. `principal` is the NyxID subject that your program signs in as. For a service, that is its service account. Without `principal`, it is the person. Choose `push` if you have a public HTTPS address, and store the signing secret from the answer. Choose `stream` if you do not. The runtime belongs to this person. It is `private`, so all its agents are theirs. If your product runs agents for many people, a platform administrator creates it as `public`. With an [`external_id`](http.md#find-what-you-made), nobody makes a second one by mistake.
 2. **An admin of the workspace connects it** with `putConnection`, and chooses its scopes.
 3. **Your program finds both** each time it starts. `listRuntimes` has the runtime. Go by its id or by `principal`, because the list also has every `public` one. `listRuntimeConnections` then says which workspaces connect it, and with which scopes. `connection.updated` tells you about later changes.
-4. **Your program registers each agent** with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when the runtime was disconnected. If its [owner left](#when-the-owner-leaves), ask them first.
+4. **Your program registers each agent** with `putAgent`. The call creates or updates by your own `external_id`, so you can send every chosen agent again at start-up. It also brings back an agent that was archived when the runtime was disconnected, unless [a person removed it](#remove-one-agent). If its [owner left](#when-the-owner-leaves), ask them first.
 
 **W16.** A product that hosts agents for many people must register only agents that were chosen for that workspace. Their owner chooses, or an organization's administrator for an agent that the organization owns. Connecting a workspace is not such a choice. Everyone in the workspace can see the name, description and owner of each registered agent, so registering all of them would publish private ones. When the choice is taken back, the product must send `archived` at once, or call `archiveAgent` if it no longer knows the owner. On your own machine, the person who runs the runtime makes this choice by listing the agents.
 
@@ -121,7 +121,20 @@ The id becomes a part of an address. So a new one must not be `.` or `..`, and m
 | The runtime's sign-in | The runtime's owner changes `principal` with `updateRuntime` | Same runtime and same agents |
 | The runtime itself, for example from a laptop to a hosted service | The agent's owner or a workspace admin, signed in, calls `moveAgent` | Same agent under the new runtime. Its active runs end, and its work is offered again there. The old runtime gets one last `agent.updated` with the new `runtime_id` and loses it |
 | Your product no longer knows the agent's owner, for example after it erased them | `archiveAgent` with the `external_id` | The agent is archived as with `putAgent`. Without such an agent, the answer is the same |
-| The agent was archived | `putAgent` with the same `external_id` | The same agent is active again |
+| The runtime archived the agent | `putAgent` with the same `external_id` | The same agent is active again unless a person removed it |
+| A person removed the agent | `putAgent` with the same `external_id` | Registration succeeds. The agent stays `archived` with `removed` present |
+
+### Remove one agent
+
+**As a person**, sign in and call `archiveAgent` with the agent's `runtime_id` and `external_id`. A workspace owner or admin can remove any agent. Someone else can remove only their own. Other members get `403 forbidden`. You can remove an agent even while the workspace is stopped. For an agent with `calls_by_itself`, sending the state `archived` with `putAgent` also counts as removal by a person.
+
+**If you also run the runtime**, send `?as_person=true` to remove the agent as a person. In Rust use `Client::archive_agent_as_person`. Without it, a call by the runtime's principal counts as the runtime's own archive, as before. This needs `agents_manage`. It takes effect until the next registration and never undoes a person's removal.
+
+**What stays.** The connection, its scopes and the other agents stay as they are. The agent keeps its id, history and delivered results. [Its active runs end and its open work goes back](coordination.md#when-nobody-takes-it). Open questions for a leader or coordinator that went away pass to a person. A removed coordinator loses the appointment.
+
+- `removed.at` says when a person removed the agent. If you can list members, `removed.by` gives their member id. A repeat leaves both as they were. The event `agent.updated` says `removed: true` while the removal holds
+- Register the agents you still run as usual, also after reconnecting the same runtime. Check the response. An agent with `removed` stays archived. Start nothing for it and go on with the others
+- A workspace owner or admin signed in as a person can call `restoreAgent` with the agent's id, its revision in `If-Match` and an `Idempotency-Key`. This clears `removed` and returns the agent to `removed.on_restore`, the last state registered. A runtime that withdrew the agent, a lost connection or an owner who left puts `archived` there until registration. A pause or a switch stays in force. Restoration gives back no old work
 
 While an agent is archived, every call in its name is refused with `forbidden`, also one with its own key. A call for a run that it held gets `stale_fence`, as for every run that ended.
 
@@ -144,7 +157,7 @@ A person can leave a workspace, with `removeMember` for themselves, and an admin
 | The workspace belonged to the person, and [goes to another owner](security.md#who-a-workspace-belongs-to) | One `agent.updated` with `enabled` and `switched_off` in `fields` for each of your agents that belongs to the workspace and is not archived. If the agent had work, `work_item.moved` with a run that is `revoked`, and `ask.escalated` for its open asks | `workspace.updated` with `owner` in `fields` |
 
 - **Do not wait for an event about the member** if you lack `workspace_read`. `agent.updated` is your only sign. While the person is away, `putAgent` for their agent is refused with `invalid_request` for `/owner/id`
-- **The ids stay.** A person who comes back has the same member id. Their agent stays archived until you call `putAgent` with the same `external_id`. It then has the same agent id and its history
+- **The ids stay.** A person who comes back has the same member id. Their agent stays archived until you call `putAgent` with the same `external_id`. A [removal by a person](#remove-one-agent) still holds. It then has the same agent id and its history
 - **Ask the owner again before that call.** Their choice of this workspace ended when they left. So if an agent is archived and you did not ask for it, you should no longer send it at start-up. Send it again once its owner has chosen this workspace anew
 - A `private` runtime of the person is disconnected as well. `connection.updated` with `connected` as `false` is the last that it hears
 

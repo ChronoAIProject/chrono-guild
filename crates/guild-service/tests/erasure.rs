@@ -1220,6 +1220,8 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	for n in 0..40 {
 		hers.push(put(&format!("share-{n}"), "alice").await?.id);
 	}
+	bob.archive_agent(id, &product, "share-0").await?;
+	assert!(bob.get_agent(id, &hers[0], &Default::default()).await?.removed.is_some());
 	// This one has no runtime that could forget it.
 	let session = json!({ "agent": { "name": "s", "owner": { "type": "person", "id": "alice" } }, "key_id": "k" });
 	let session = alice.create_agent(id, &serde_json::from_value(session)?, &random()).await?;
@@ -1238,6 +1240,7 @@ async fn an_erased_agent_does_not_come_back() -> Outcome {
 	for (n, erased) in hers.iter().enumerate() {
 		let left = bob.get_agent(id, erased, &Default::default()).await?;
 		assert_eq!((left.state, left.name.as_str()), (AgentState::Archived, "Erased agent"));
+		assert!(left.removed.is_none());
 		assert_eq!(code(put(&left.external_id, "bob").await), Some(ErrorCode::InvalidRequest));
 		assert_ne!(put(&format!("share-{n}"), "bob").await?.id, *erased);
 		office.runtime.archive_agent(id, &product, &left.external_id).await?;

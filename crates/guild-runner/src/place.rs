@@ -9,7 +9,7 @@ use guild_client::{
 		ids::{RuntimeId, WorkspaceId},
 		inbox::Me,
 		org::Lifecycle,
-		runtime::{AgentQuery, AgentState, NewAgentOwner, PutAgent, Runtime, RuntimeVisibility},
+		runtime::{Agent, AgentQuery, AgentState, NewAgentOwner, PutAgent, Runtime, RuntimeVisibility},
 	},
 };
 
@@ -60,6 +60,40 @@ impl Place {
 		Ok(place)
 	}
 
+	async fn registered(&self, guild: &Guild, workspace: &WorkspaceId) -> Result<Vec<Agent>, Failure> {
+		let runtime = &self.runtime;
+		let read = |c: Client, cursor| async move {
+			let query = AgentQuery { limit: Some(200), cursor, ..Default::default() };
+			c.as_runtime(runtime).list_agents(workspace, &query).await
+		};
+		let mut known = guild.every(Duration::ZERO, read).await?;
+		known.retain(|agent| agent.runtime_id == self.runtime);
+		Ok(known)
+	}
+
+	/// Read the state of the configured agents without registering any of them.
+	pub async fn status(&self, guild: &Guild, settings: &Settings) -> Result<(), Failure> {
+		for workspace in self.agents.iter().map(|at| &at.workspace).collect::<BTreeSet<_>>() {
+			let known = self.registered(guild, workspace).await?;
+			for (agent, at) in settings.agents.iter().zip(&self.agents) {
+				if &at.workspace != workspace {
+					continue;
+				}
+				let state = match known.iter().find(|known| known.external_id == agent.id) {
+					None => "not registered",
+					Some(known) if known.removed.is_some() => "removed from the workspace by a person",
+					Some(known) if known.state == AgentState::Archived => "archived",
+					Some(known) if !known.enabled => "switched off",
+					Some(known) if known.state == AgentState::Paused => "paused",
+					Some(known) if known.state == AgentState::Active => "active",
+					Some(_) => "unknown",
+				};
+				println!("`{}` in {workspace} is {state}.", agent.id);
+			}
+		}
+		Ok(())
+	}
+
 	/// Agents of this runtime that no settings name, and that share their name with one in the settings. The `id`
 	/// there is most likely not the one that somebody registered the agent with, so Guild holds it for a new one.
 	/// It is only a hint, so it asks once.
@@ -67,15 +101,10 @@ impl Place {
 		let mine: Vec<_> = settings.agents.iter().zip(&self.agents).map(|(agent, at)| (&at.workspace, agent)).collect();
 		let mut said = vec![];
 		for workspace in mine.iter().map(|(workspace, _)| *workspace).collect::<BTreeSet<_>>() {
-			let runtime = &self.runtime;
-			let read = |c: Client, cursor| async move {
-				let query = AgentQuery { limit: Some(200), cursor, ..Default::default() };
-				c.as_runtime(runtime).list_agents(workspace, &query).await
-			};
-			let known = guild.every(Duration::ZERO, read).await?;
+			let known = self.registered(guild, workspace).await?;
 			for known in known.iter().filter(|known| known.state != AgentState::Archived) {
 				let here = || mine.iter().filter(|(at, _)| *at == workspace).map(|(_, agent)| agent);
-				if known.runtime_id != self.runtime || here().any(|agent| agent.id == known.external_id) {
+				if here().any(|agent| agent.id == known.external_id) {
 					continue;
 				}
 				said.extend(here().filter(|agent| agent.name == known.name).map(|agent| {

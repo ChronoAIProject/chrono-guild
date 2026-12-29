@@ -167,6 +167,9 @@ fn who(operation: &Operation) -> String {
 		Access::Admin => "Workspace admins and above.",
 		Access::RuntimeOwner => "The runtime's owner.",
 		Access::Runtime => "The runtime's own principal.",
+		Access::RuntimeOrAgentOwner => {
+			"The runtime's own principal, or the agent's owner or a workspace admin signed in as a person."
+		}
 		Access::RuntimeOrOwner => "The runtime's own principal, or the owner of a `private` runtime.",
 		Access::Holder => "The run's holder, with the run's fence.",
 		Access::Addressee => "The agent the ask is put to, or the person, signed in.",

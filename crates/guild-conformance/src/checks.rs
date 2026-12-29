@@ -578,6 +578,19 @@ async fn a_runtime_archives_an_agent_by_its_id(kit: Arc<Kit>) -> Outcome {
 	);
 	let back = desk.hire("worker", &kit.person.0).await?;
 	ensure!(back.id == office.agent.id && back.state == AgentState::Active, "it came back as {back:?}");
+
+	let person = office.person();
+	person.archive_agent_as_person(id, runtime, "worker").await?;
+	let still = desk.hire("worker", &kit.person.0).await?;
+	ensure!(
+		still.id == back.id && still.state == AgentState::Archived && still.removed.is_some(),
+		"registration brought back a removed agent"
+	);
+	let restore = key();
+	let active = person.restore_agent(id, &back.id, still.revision, &restore).await?;
+	ensure!(active.state == AgentState::Active && active.removed.is_none(), "the agent did not return");
+	let again = person.restore_agent(id, &back.id, still.revision, &restore).await?;
+	ensure!(active == again, "the repeated restoration gave another answer");
 	Ok(())
 }
 

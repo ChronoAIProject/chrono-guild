@@ -33,8 +33,9 @@ use guild_contract::{
 		UpdateProject, UpdateWorkspace, Workspace,
 	},
 	runtime::{
-		Acknowledge, Agent, AgentQuery, ConfirmStream, Connection, CreateAgent, CreateRuntime, IssuedSecret, MoveAgent,
-		PutAgent, PutConnection, RotateSecret, Runtime, RuntimeAndSecret, SeekConnection, UpdateAgent, UpdateRuntime,
+		Acknowledge, Agent, AgentQuery, ArchiveAgentQuery, ConfirmStream, Connection, CreateAgent, CreateRuntime,
+		IssuedSecret, MoveAgent, PutAgent, PutConnection, RotateSecret, Runtime, RuntimeAndSecret, SeekConnection,
+		UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
@@ -685,9 +686,29 @@ impl Client {
 		self.call("putAgent", &[id.as_str(), runtime.as_str(), external_id]).body(body).json().await
 	}
 
-	/// For a product that no longer knows the agent's owner. It also succeeds if there is no such agent.
+	/// A runtime archives until registration. An agent's owner or workspace admin removes until restoration.
+	/// Use [`Self::archive_agent_as_person`] when the same person is also the runtime's principal.
 	pub async fn archive_agent(&self, id: &WorkspaceId, runtime: &RuntimeId, external_id: &str) -> Reply<()> {
 		self.call("archiveAgent", &[id.as_str(), runtime.as_str(), external_id]).empty().await
+	}
+
+	/// Remove one agent as a person, even if you are also the runtime's principal.
+	pub async fn archive_agent_as_person(&self, id: &WorkspaceId, runtime: &RuntimeId, external_id: &str) -> Reply<()> {
+		self.call("archiveAgent", &[id.as_str(), runtime.as_str(), external_id])
+			.query(&ArchiveAgentQuery { as_person: Some(true) })
+			.empty()
+			.await
+	}
+
+	/// A workspace owner or admin can lift a removal at the revision they saw.
+	pub async fn restore_agent(
+		&self,
+		id: &WorkspaceId,
+		agent: &AgentId,
+		revision: Revision,
+		key: &str,
+	) -> Reply<Agent> {
+		self.call("restoreAgent", &[id.as_str(), agent.as_str()]).revision(revision).key(key).json().await
 	}
 
 	/// An agent needs [`Client::during`] with the run of the parent.

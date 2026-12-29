@@ -63,6 +63,10 @@ impl Sight {
 		}
 		let mut event = with_newer_fields(doc.event.clone());
 		clear(&mut event, |spender| own.contains(spender));
+		if doc.actor_needs_directory && !scopes.contains(&Scope::WorkspaceRead) && !scopes.contains(&Scope::WorkPerform)
+		{
+			event.actorid = None;
+		}
 		if let EventBody::WorkItemOffered(offer) = &mut event.body {
 			offer.candidates.retain(|c| own.contains(party_id(c)));
 		}

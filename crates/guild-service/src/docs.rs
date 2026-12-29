@@ -714,6 +714,9 @@ pub struct LogEndDoc {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EventDoc {
 	pub event: Event,
+	/// Who removed an agent is visible with the members, also on the work that changed in the same step.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub actor_needs_directory: bool,
 	/// Agents, and runtimes, that may see it without `workspace_read`.
 	pub visible_to: BTreeSet<String>,
 	#[serde(default)]

@@ -99,6 +99,7 @@ impl Cx<'_> {
 			runtime_id: agent.runtime_id.clone(),
 			external_id: agent.external_id.clone(),
 			state: agent.state,
+			removed: agent.removed.is_some(),
 		});
 		let id = agent.id.to_string();
 		self.emit(&id, BTreeSet::from([id.clone()]), body).await?;
@@ -285,15 +286,42 @@ impl Cx<'_> {
 
 	/// Ends the agent's runs and takes its open work away. Its id and history stay.
 	pub async fn archive_agent(&mut self, mut doc: AgentDoc) -> Result<(), Fault> {
+		if let Some(removed) = &mut doc.agent.removed {
+			// Its runtime withdrew it, the connection ended or its owner left.
+			if removed.on_restore != AgentState::Archived {
+				removed.on_restore = AgentState::Archived;
+				self.save_agent_state(&mut doc, vec!["removed".into()]).await?;
+			}
+			return Ok(());
+		}
 		if doc.agent.state == AgentState::Archived {
 			return Ok(());
 		}
-		doc.agent.state = AgentState::Archived;
-		doc.archived_at = Some(self.time());
+		self.archive(doc, vec![]).await
+	}
+
+	async fn remove_agent(&mut self, mut doc: AgentDoc, by: MemberId) -> Result<(), Fault> {
+		doc.agent.removed = Some(AgentRemoval { at: self.time(), by: Some(by), on_restore: doc.agent.state });
+		self.changed_fields.push("removed".into());
+		if doc.agent.state == AgentState::Archived {
+			return self.save_agent_state(&mut doc, vec!["removed".into()]).await;
+		}
+		self.changed_fields.push("state".into());
+		self.archive(doc, vec!["removed".into()]).await
+	}
+
+	async fn save_agent_state(&mut self, doc: &mut AgentDoc, fields: Vec<String>) -> Result<(), Fault> {
 		doc.agent.revision = next(doc.agent.revision);
 		doc.agent.updated_at = self.time();
-		self.tx.put(&doc).await?;
-		self.agent_changed(&doc.agent, vec!["state".into()]).await?;
+		self.tx.put(doc).await?;
+		self.agent_changed(&doc.agent, fields).await
+	}
+
+	async fn archive(&mut self, mut doc: AgentDoc, mut fields: Vec<String>) -> Result<(), Fault> {
+		doc.agent.state = AgentState::Archived;
+		doc.archived_at = Some(self.time());
+		fields.push("state".into());
+		self.save_agent_state(&mut doc, fields).await?;
 		if self.workspace().workspace.coordinator.as_ref() == Some(&doc.agent.id) {
 			self.change_workspace().workspace.coordinator = None;
 			workspace_changed(self, &["coordinator"]).await?;
@@ -1213,7 +1241,7 @@ fn differences<T: serde::Serialize>(old: &T, new: &T) -> Vec<String> {
 }
 
 /// The runtime in the path, for its own principal and only while it may manage its agents here.
-async fn agents_runtime(cx: &mut Cx<'_>) -> Result<Runtime, Fault> {
+async fn agents_runtime(cx: &mut Cx<'_>) -> Result<(Runtime, Connection), Fault> {
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	let runtime = cx.own_runtime(&runtime_id).await?;
@@ -1223,7 +1251,7 @@ async fn agents_runtime(cx: &mut Cx<'_>) -> Result<Runtime, Fault> {
 		return Err(forbidden("The connection has no `agents_manage` scope."));
 	}
 	cx.actor = Actor::Runtime(runtime_id);
-	Ok(runtime)
+	Ok((runtime, connection.connection))
 }
 
 /// The agent that this runtime registered under the `external_id` in the path.
@@ -1234,24 +1262,76 @@ async fn registered(cx: &mut Cx<'_>, runtime: &RuntimeId) -> Result<Option<Agent
 	Ok(found.into_iter().next().map(|doc| cx.with_new_owner(doc)))
 }
 
-/// The runtime may have forgotten everything about the agent but its id. So it hears nothing else here, not
-/// even whether there was one.
+/// A person may also be the principal. Keep a runtime's existing calls temporary unless the person says otherwise.
 pub async fn archive_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let doc = match itself(cx) {
-		Some(id) => Some(changes_itself(cx, &id).await?.0),
-		None => {
-			let runtime = agents_runtime(cx).await?;
-			registered(cx, &runtime.id).await?
+	let query: ArchiveAgentQuery = cx.query()?;
+	let runtime: RuntimeId = cx.path_id("runtime_id")?;
+	let caller = &cx.call().caller;
+	let as_runtime = query.as_person != Some(true)
+		&& caller.agent_key.is_none()
+		&& cx.header("acting-as").is_none_or(|id| id == runtime.as_str())
+		&& cx
+			.tx
+			.get::<RuntimeDoc>(runtime.as_str())
+			.await?
+			.is_some_and(|doc| doc.runtime.principal.as_ref() == Some(&caller.subject));
+	if as_runtime {
+		agents_runtime(cx).await?;
+		// A product can have forgotten everything but the id. It learns nothing about the registration.
+		if let Some(doc) = registered(cx, &runtime).await? {
+			cx.target = Some(doc.agent.id.to_string());
+			if doc.agent.state != AgentState::Archived {
+				cx.changed_fields.push("state".into());
+			} else if doc.agent.removed.as_ref().is_some_and(|r| r.on_restore != AgentState::Archived) {
+				cx.changed_fields.push("removed".into());
+			}
+			cx.archive_agent(doc).await?;
 		}
-	};
-	if let Some(doc) = doc {
+	} else {
+		let who = cx.enter().await?;
+		cx.need_member(&who)?;
+		let Who::Member(member) = who else { unreachable!() };
+		let doc = registered(cx, &runtime)
+			.await?
+			.filter(|d| !d.agent.external_id.starts_with(ERASED))
+			.ok_or_else(not_found)?;
+		if member.role < Role::Admin && doc.agent.owner != AgentOwner::Member(member.id.clone()) {
+			return Err(forbidden("Only the agent's owner or a workspace admin can remove it."));
+		}
 		cx.target = Some(doc.agent.id.to_string());
-		if doc.agent.state != AgentState::Archived {
-			cx.changed_fields.push("state".into());
+		if doc.agent.removed.is_none() {
+			cx.remove_agent(doc, member.id).await?;
 		}
-		cx.archive_agent(doc).await?;
 	}
 	Ok(Reply::empty())
+}
+
+/// Only lifts the person's removal. Any later withdrawal by a runtime, or a switch, still counts.
+pub async fn restore_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	cx.enter_as(Role::Admin).await?;
+	let id = cx.path_id("agent_id")?;
+	let mut doc = cx.agent(&id).await?;
+	cx.if_match(doc.agent.revision)?;
+	cx.target = Some(id.to_string());
+	if let Some(removed) = doc.agent.removed.take() {
+		let mut fields = vec!["removed".to_owned()];
+		if removed.on_restore != AgentState::Archived {
+			cx.room_here::<AgentDoc>(StopReason::AgentsPerWorkspace).await?;
+			if let AgentOwner::Member(owner) = &doc.agent.owner
+				&& !cx.able(owner).await?
+			{
+				return Err(refuse(ErrorCode::InvalidState, "The agent's owner cannot work here."));
+			}
+			doc.agent.state = removed.on_restore;
+			doc.archived_at = None;
+			fields.push("state".into());
+		}
+		cx.changed_fields.extend(fields.clone());
+		cx.save_agent_state(&mut doc, fields).await?;
+		cx.recheck_queue_of(id.as_str()).await?;
+		cx.recheck_teams_of(id.as_str()).await?;
+	}
+	Reply::json(200, &doc.agent)
 }
 
 /// The agent in the path, if it is one that calls by itself.
@@ -1319,7 +1399,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		};
 		return Reply::json(200, &register(cx, registration, owner, wanted).await?);
 	}
-	let runtime = agents_runtime(cx).await?;
+	let (runtime, connection) = agents_runtime(cx).await?;
 	let wanted: PutAgent = cx.body()?;
 	if wanted.scopes.is_some() {
 		let why = "is only for an agent with `calls_by_itself`. For this one, the connection of its runtime has them";
@@ -1345,7 +1425,9 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let id = old.as_ref().map_or_else(|| cx.id(), |doc| doc.agent.id.clone());
 	let registration = Registration { id, runtime_id: runtime.id, external_id, old, scopes: None, key_id: None };
-	Reply::json(200, &register(cx, registration, owner, wanted).await?)
+	let mut agent = register(cx, registration, owner, wanted).await?;
+	hide_remover(&Who::Runtime(Box::new(connection)), &mut agent);
+	Reply::json(200, &agent)
 }
 
 /// Registers an agent that no runtime runs, together with its key.
@@ -1416,7 +1498,24 @@ async fn register(
 	{
 		return Err(refuse(ErrorCode::InvalidState, "The agent is being erased. Later, this registers a new one."));
 	}
-	let state = wanted.state.unwrap_or(AgentState::Active);
+	let mut state = wanted.state.unwrap_or(AgentState::Active);
+	let mut removed = old.as_ref().and_then(|doc| doc.agent.removed.clone());
+	if state == AgentState::Archived
+		&& scopes.is_some()
+		&& let Some(old) = &old
+	{
+		// Only a person can change the registration of an agent that calls by itself.
+		if let Actor::Member(by) = &cx.actor {
+			removed.get_or_insert_with(|| AgentRemoval {
+				at: cx.time(),
+				by: Some(by.clone()),
+				on_restore: old.agent.state,
+			});
+		}
+	} else if let Some(removed) = &mut removed {
+		removed.on_restore = state;
+		state = AgentState::Archived;
+	}
 	if state != AgentState::Archived && old.as_ref().is_none_or(|d| d.agent.state == AgentState::Archived) {
 		cx.room_here::<AgentDoc>(StopReason::AgentsPerWorkspace).await?;
 	}
@@ -1431,6 +1530,7 @@ async fn register(
 		owner,
 		access: wanted.access.unwrap_or(AgentAccess::Owner),
 		state,
+		removed,
 		enabled: old.as_ref().is_none_or(|d| d.agent.enabled),
 		switched_off: old.as_ref().and_then(|d| d.agent.switched_off.clone()),
 		calls_by_itself: scopes.is_some(),
@@ -1478,7 +1578,8 @@ async fn register(
 			let doc = AgentDoc { workspace_id, agent, archived_at: None, also_off };
 			cx.tx.put(&doc).await?;
 			let id = doc.agent.id.clone();
-			cx.archive_agent(doc).await?;
+			let fields = if doc.agent.removed.is_some() { vec!["removed".into()] } else { vec![] };
+			cx.archive(doc, fields).await?;
 			return Ok(cx.agent(&id).await?.agent);
 		}
 		Some(old) => {
@@ -1512,7 +1613,16 @@ async fn register(
 	Ok(cx.agent(&agent.id).await?.agent)
 }
 
+fn hide_remover(who: &Who, agent: &mut Agent) {
+	if !who.reads_directory()
+		&& let Some(removal) = &mut agent.removed
+	{
+		removal.by = None;
+	}
+}
+
 fn hide_resources(who: &Who, agent: &mut Agent) {
+	hide_remover(who, agent);
 	let own = match who {
 		Who::Member(member) => member.role >= Role::Admin || agent.owner == AgentOwner::Member(member.id.clone()),
 		Who::Agent(caller, _) => caller.id == agent.id,

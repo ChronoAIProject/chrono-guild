@@ -90,7 +90,7 @@ impl Who {
 
 	/// Whether the caller may read who and what is in the workspace. A runtime needs it to do work or to follow
 	/// all of it, and not to register agents or to create work.
-	fn reads_directory(&self) -> bool {
+	pub fn reads_directory(&self) -> bool {
 		let reads = |scope: &Scope| matches!(scope, Scope::WorkPerform | Scope::WorkspaceRead);
 		self.connection().is_none_or(|connection| connection.scopes.iter().any(reads))
 	}
@@ -516,7 +516,12 @@ impl<'a> Cx<'a> {
 		// A run of an archived agent has ended, and its worker hears that from the check of the run.
 		if agent.agent.state == AgentState::Archived && self.call().operation.access != Access::Holder {
 			self.acting(&agent.agent).await?;
-			return Err(refuse(ErrorCode::Forbidden, "The agent is archived. `putAgent` makes it active again."));
+			let why = if agent.agent.removed.is_some() {
+				"A person removed this agent. A workspace owner or admin can restore it."
+			} else {
+				"The agent is archived. `putAgent` makes it active again."
+			};
+			return Err(refuse(ErrorCode::Forbidden, why));
 		}
 		// The same with the runs of an agent whose owner got a lower role.
 		if self.call().operation.access != Access::Holder && !self.idle(&[&agent.agent]).await?.is_empty() {
@@ -872,7 +877,10 @@ impl<'a> Cx<'a> {
 			body,
 		};
 		let about = Some(boxed(|| about(&mut self.tx, &event)).await?);
-		let doc = EventDoc { event, visible_to, place, about };
+		let actor_needs_directory = event.actortype == ActorType::Member
+			&& self.call.is_some_and(|call| matches!(call.operation.id, "archiveAgent" | "putAgent" | "restoreAgent"))
+			&& self.changed_fields.iter().any(|field| field == "removed");
+		let doc = EventDoc { event, actor_needs_directory, visible_to, place, about };
 		self.tx.put(&doc).await?;
 		self.events.push(doc);
 		Ok(sequence)

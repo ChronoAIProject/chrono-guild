@@ -542,9 +542,7 @@ async fn a_runtime_archives_only_its_own_agents() -> Outcome {
 	for external_id in ["w1", "nobody", "erased:w0"] {
 		office.runtime.archive_agent(id, mine, external_id).await?;
 	}
-	for (who, caller) in [("another runtime", &other), ("the owner", person)] {
-		assert_eq!(code(caller.archive_agent(id, mine, "w0").await), Some(ErrorCode::NotFound), "{who}");
-	}
+	assert_eq!(code(other.archive_agent(id, mine, "w0").await), Some(ErrorCode::NotFound));
 	let states = async || {
 		let agents = person.list_agents(id, &AgentQuery::default()).await?.items;
 		let state = |one: &Agent| agents.iter().find(|agent| agent.id == one.id).map(|agent| agent.state);
@@ -617,5 +615,43 @@ async fn an_offline_leader_or_coordinator_is_passed_over() -> Outcome {
 	alice.answer_ask(id, &ask.id, &good, &random()).await?;
 	assert_eq!(read(&office, &second).await?.status, Status::Completed);
 	assert_eq!(reviewed(ReviewPolicy::Leader).await?.1, (leader, None, None));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_removes_a_leader_who_is_also_the_coordinator() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, &office.agents[0]);
+	let research = department(&office, 0, 1, Routing::Leader).await?;
+	appoint(&office, Some(worker)).await?;
+	let done = office.assign(0).await?;
+	let finished = take(&office, 0, &done).await?;
+	submit(&office, 0, &finished).await?;
+	let delivered = read(&office, &done).await?;
+	assert_eq!(delivered.status, Status::Completed);
+	let active = office.assign(0).await?;
+	let run = take(&office, 0, &active).await?;
+	let offered = office.assign(0).await?;
+	let led = create(&office, |task| task.department_id = Some(research.id.clone())).await?;
+	let routed = create(&office, |_| ()).await?;
+	for choice in [&led, &routed] {
+		asked_of(&office, choice, &agent(&office, 0)).await?;
+	}
+
+	person.archive_agent(id, &office.runtime_id, &worker.external_id).await?;
+	assert_eq!(person.get_run(id, &run.run_id).await?.state, RunState::Revoked);
+	assert_eq!(person.get_workspace(id).await?.coordinator, None);
+	for left in [&active, &offered, &led, &routed] {
+		assert_eq!(read(&office, left).await?.assignee, None);
+		asked_of(&office, left, &contact(&office)).await?;
+	}
+	assert_eq!(read(&office, &done).await?, delivered);
+	assert_eq!(person.get_run(id, &finished.run_id).await?.result, delivered.result);
+	assert_eq!(
+		code(office.worker(0).claim_work_item(id, &offered.id, &claim(None), &random()).await),
+		Some(ErrorCode::Forbidden)
+	);
+	assert_eq!(code(person.create_work_item(id, &office.task(0), &random()).await), Some(ErrorCode::InvalidRequest));
 	guild.clean().await
 }

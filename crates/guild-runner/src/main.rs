@@ -57,6 +57,8 @@ struct Args {
 /// What it does in place of work.
 #[derive(Subcommand)]
 enum Only {
+	/// Show the state of each configured agent without registering it.
+	Status,
 	/// Sign in to NyxID with the browser. The runner then stays signed in as you.
 	SignIn,
 	/// End that sign-in, here and at NyxID.
@@ -81,6 +83,11 @@ async fn start(args: Args) -> Result<(), Failure> {
 	match args.only {
 		Some(Only::SignIn) => return SignIn::new(&settings)?.begin().await,
 		Some(Only::SignOut) => return SignIn::new(&settings)?.end().await,
+		Some(Only::Status) => {
+			let guild = guild::Guild::new(&settings)?;
+			let place = place::Place::find(&guild, &settings).await?;
+			return place.status(&guild, &settings).await;
+		}
 		None => {}
 	}
 	let guild = Arc::new(guild::Guild::new(&settings)?);

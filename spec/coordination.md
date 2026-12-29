@@ -109,7 +109,7 @@ Work of an `open` department can be on offer to people and to no agent, for exam
 
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
-An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A person can [remove a single agent](workers.md#remove-one-agent) even on a runtime shared by many agents. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
 
 ## Split work
 

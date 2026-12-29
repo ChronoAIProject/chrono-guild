@@ -749,6 +749,7 @@ async fn forget_agent(cx: &mut Cx<'_>, doc: AgentDoc) -> Result<(), Fault> {
 	boxed(|| cx.archive_agent(doc)).await?;
 	let mut doc = cx.agent(&id).await?;
 	let agent = &mut doc.agent;
+	agent.removed = None;
 	agent.external_id = nobody;
 	agent.name = "Erased agent".into();
 	agent.description = String::new();
