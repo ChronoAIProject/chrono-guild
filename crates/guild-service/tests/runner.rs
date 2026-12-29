@@ -2546,6 +2546,33 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn look_keeps_the_approval_when_long_answers_do_not_fit() -> Outcome {
+	let setup = Setup::new().await?;
+	let agents = &setup.office.agents;
+	let answer = json!([["repeat", "long", 7_000], ["tool", "answer", { "text": "$long" }]]);
+	let mut steps = vec![];
+	for _ in 0..6 {
+		steps.push(json!(["tool", "ask", { "to": agents[0].id, "text": answer.to_string() }]));
+		steps.push(json!(["hear"]));
+	}
+	steps.push(json!(["tool", "finish", { "summary": "Ready" }]));
+	let write = json!({ "first": steps, "review": [[["tool", "review", { "approve": true }]]] });
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": agents[1].id, "reviewer": "me" }],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": look_at_part(),
+	});
+	let done = setup.reach(&setup.give(0, goal).await?.id, Status::Completed, 60).await?;
+	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
+	assert_eq!(look["work_item"]["status"], "completed");
+	assert!(look["earlier_questions_note"].is_string());
+	assert_eq!(look["accepted"]["by"], json!(Party::Agent(agents[0].id.clone())));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn give_work_explains_a_missing_or_private_reviewer() -> Outcome {
 	let setup = Setup::new().await?;
 	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
@@ -2573,7 +2600,8 @@ async fn give_work_explains_a_missing_or_private_reviewer() -> Outcome {
 	);
 	assert_eq!(
 		setup.committed(&done, "private.txt"),
-		"refused: No part was created because Guild refused `to` or `reviewer`, so choose another agent for one of them."
+		"refused: No part was created. The agent's `access` does not allow this person to give it work. \
+		This may concern `to` or `reviewer`, so choose another agent for one of them."
 	);
 	assert!(setup.committed(&done, "worker.txt").starts_with("refused: forbidden (403)"));
 	setup.clean().await

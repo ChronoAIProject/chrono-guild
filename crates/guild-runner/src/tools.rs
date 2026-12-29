@@ -1066,7 +1066,10 @@ pub mod tests {
 			[json!(parent.originator), json!("dep_01k6z0000000000000000000aa"), json!("team"), json!(true), Value::Null]
 		{
 			fields["reviewer"] = wrong;
-			assert_eq!(make(&fields).unwrap_err().to_string(), "`reviewer` must be one agent id (`agt_…`) or `me`.");
+			assert_eq!(
+				make(&fields).unwrap_err().to_string(),
+				"`reviewer` must be `me` or one agent id (`agt_…`) from `directory`, which lists the agents."
+			);
 		}
 	}
 
