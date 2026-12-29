@@ -2,7 +2,7 @@
 
 Each row is a promise of the service with the condition under which its test passes. If you change how one of them works, extend its test. [AGENTS.md](../AGENTS.md#choose-a-test) says how to choose one.
 
-`tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes, repeated delivery and the write rate, on real processes. `tests/valkey.rs` proves those about the shared limit, the lost replica and Valkey stopping. The conformance checks also run there, with every request going to the other replica than the one before.
+`tests/replicas.rs` and `tests/failover.rs` in the service prove the rows about claims, crashes and repeated delivery, on real processes. `tests/valkey.rs` proves those about the shared limit, the lost replica and Valkey stopping. The conformance checks also run there, with every request going to the other replica than the one before.
 
 They use a real MongoDB and a real Valkey. Those marked with a star run at least two replicas.
 
@@ -113,5 +113,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | The first hour with the mock | The calls that [the kit](kit.md#call-it-without-rust) shows with `curl` run as they are written there, and the work is completed. The first push comes after the secret that checks it. A call of the sample's program that names no agent is refused |
 | Time from commit to send * | The target in [Event delivery](../spec/delivery.md#how-fast) is measured |
 | Write rate of one workspace * | The number is measured and written into [decision 4](decisions/0004-workspace-order.md) |
+
+A plain `cargo test` skips the measurements in the last two rows, so run [`tests/measure.rs`](../crates/guild-service/tests/measure.rs) with `cargo test --release -p guild-service --test measure -- --ignored --nocapture`.
 
 `tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/runtimes.rs` proves those about an agent that moves. `tests/own_ids.rs` proves that an `external_id` names one thing, also when many requests come at once. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.

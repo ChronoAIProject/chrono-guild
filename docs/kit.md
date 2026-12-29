@@ -211,7 +211,7 @@ Two callers are not needed for a product, so you can leave them out with an empt
 
 | Option | Who it is | Without it |
 | --- | --- | --- |
-| `--administrator` | A platform administrator who is signed in | The kit does not check stopping a workspace, erasing a person and clearing a sign-in |
+| `--administrator` | A platform administrator who is signed in | The kit does not check stopping a workspace, erasing a person or clearing a sign-in. It also skips the check that a new owner agrees to pay |
 | `--spend-reporter` | A service account that may call `reportSpend` | It does not check reports of spend |
 
 A check that cannot run shows as `skip`, with the reason, and does not count as a failure. With an administrator, one check erases the second person from a workspace that it made. The person keeps everything outside that workspace. On a Guild with a database, this check alone takes more than two minutes, because Guild waits until no older request can write there any more.
