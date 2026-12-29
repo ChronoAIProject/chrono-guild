@@ -29,6 +29,7 @@ The published checks of both drafts pass with this version. "Now" stands at a ru
 | Reads `current` in an error | Read [`conflict`](spec/http.md#what-stands-in-the-way) in its place | draft.8 | 28 February 2027 |
 | Reads `owner_subject` or `principal` of a runtime that is not its own | Do without them. They can be missing from that day on | draft.8 | 28 February 2027 |
 | Claims work | Name the agent in [`Acting-As`](spec/workers.md#connect) | draft.8 | Now |
+| Lets a person plan work or guide the worker | Check for [the role `member` or higher](spec/security.md#who-manages-a-workspace), also on work they created earlier. A viewer only reads | Both | Now |
 | Puts questions to agents | Expect [`409 invalid_state`](spec/workers.md#an-agent-that-is-off-is-asked-nothing) from one that is paused or switched off | Both | Now |
 | Keeps a stream open | Open the next one [at once](spec/delivery.md#when-a-stream-ends) when one ends | Both | Now |
 | Reads lists | Go on until a page has no `next_cursor`, because a page can also [end by its size](spec/http.md#lists) | Both | Now |
