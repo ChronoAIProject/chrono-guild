@@ -12922,7 +12922,7 @@
           },
           "confirmation_id": {
             "type": "string",
-            "description": "The Idempotency-Key for this request. A new token for the same approval keeps it.",
+            "description": "The Idempotency-Key for this request. Each request on the page has its own key. A repeat keeps it.",
             "pattern": "^[!-~]{1,128}$"
           }
         },

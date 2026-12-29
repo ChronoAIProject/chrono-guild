@@ -189,7 +189,7 @@ For example, your product needs its own runtime. Your server can receive the sig
 1. Prepare the request. For a `public` runtime a platform administrator must see the name, visibility, principal and push address. For a department update read its current revision first.
 2. Keep the exact bytes you will send. NyxID shows the person the whole request, records their approval and gives your server a short-lived token for that request. An agent cannot sign the approval.
 3. Send those bytes with `Authorization: Bearer` and the confirmation id as `Idempotency-Key`. Leave out `Acting-As`. Store any secret directly in your secret store. Keep it out of the page, logs and agent messages.
-4. If you lose the response, repeat with the same bytes and confirmation id. Get a fresh token for that approval if needed. A changed request needs a new approval. On `revision_mismatch`, show the person what changed first.
+4. If you lose the response, repeat with the same bytes and confirmation id. If you need a fresh token, [ask before the approval ends and within 7 days of its first token](../spec/integrations/nyxid.md#approval-on-a-page). A changed request needs a new approval. On `revision_mismatch`, show the person what changed first.
 
 In Rust, keep the `RequestToConfirm` value. Its `confirmed` method builds [the entry](../spec/security.md#one-request-approved-on-a-page) for the issuer. With a client using the token issued for that entry, `send_approved` returns the ordinary result of the call.
 

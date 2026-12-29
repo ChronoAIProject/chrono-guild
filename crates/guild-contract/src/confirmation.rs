@@ -109,7 +109,7 @@ pub struct ConfirmedRequest {
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub body_sha256: String,
 	pub confirmed_by: RequestConfirmation,
-	/// The Idempotency-Key for this request. A new token for the same approval keeps it.
+	/// The Idempotency-Key for this request. Each request on the page has its own key. A repeat keeps it.
 	#[schemars(regex(pattern = "^[!-~]{1,128}$"))]
 	pub confirmation_id: String,
 }

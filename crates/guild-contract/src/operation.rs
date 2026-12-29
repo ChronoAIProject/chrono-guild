@@ -699,7 +699,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Delivery starts with the event that records the connection.")
 	.body(of::<PutConnection>)
 	.ok(of::<Connection>)
-    .errors(&[E::IdempotencyConflict,E::IdempotencyInFlight]),
+	.errors(&[E::IdempotencyConflict, E::IdempotencyInFlight]),
 	op(
 		"removeConnection",
 		Delete,

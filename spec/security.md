@@ -123,6 +123,8 @@ Send `confirmation_id` as the `Idempotency-Key`. If the first answer of Guild is
 
 A program can prepare a request and let a person approve it on a page of NyxID. NyxID shows the whole request, including who gets access and where events go. The program gets the response directly. This keeps a new signing secret out of the page.
 
+A person can approve several exact requests together if the page shows all of them. Each request gets its own token with one entry and a different `confirmation_id`. Guild checks each request separately.
+
 For example, a person approves this body of `updateDepartment`, without a line break at the end.
 
 ```json
@@ -156,13 +158,13 @@ Only `createRuntime`, `rotateRuntimeSecret`, `putConnection`, `createDepartment`
 | The program calls the approved operation | `person_required` for a call that needs a person, otherwise `forbidden` |
 | The path matches exactly, with no query. The body matches byte for byte. There is no `Acting-As` | `person_required` |
 | The program sends `confirmation_id` as `Idempotency-Key`, also with `putConnection`. Only for `updateDepartment` it sends `If-Match` with the quoted revision, here `"7"` | `person_required` |
-| The approved revision is still current when making the change | `revision_mismatch` |
+| The approved revision is still current when making the change | `412 revision_mismatch` with the current `conflict.revision`. Show the change and ask for a new approval |
 | A department change keeps or lowers each limit. It can add a ceiling. It cannot raise or remove one, or raise `max_concurrent_runs` above the default of 10 on creation | `person_required` |
 | The person has the rights for the call now. Approval to create a `public` runtime or rotate its secret needs a current platform administrator | As for someone signed in |
 
-The approval replaces only the proof that the person is present. All other checks still apply. The token cannot even read the result later. For a lost response, [repeat the same request](http.md#repeat-a-request-safely) with the same key, also with a new token for that approval. A repeat of `createRuntime` or `rotateRuntimeSecret` gets the very same signing secret if the original response carried one. No second secret is made.
+The approval replaces only the proof that the person is present. All other checks still apply. The token cannot even read the result later. For a lost response, [repeat the same request](http.md#repeat-a-request-safely) with the same key. The issuer may renew the token only while the approval is open and less than 7 days have passed since its first token. A repeat of `createRuntime` or `rotateRuntimeSecret` gets the very same signing secret if the original response carried one. No second secret is made.
 
-Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each approval. The [audit](#audit) records the person and the confirmation as `{"by":"page","id":"setup-7f3a"}`.
+Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each approved request. The [audit](#audit) records the person and the confirmation as `{"by":"page","id":"setup-7f3a"}`.
 
 
 ## Agents

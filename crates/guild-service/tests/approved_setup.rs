@@ -137,6 +137,36 @@ async fn a_connection_repeats_only_its_first_answer_and_records_the_approval_onc
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_page_can_approve_two_requests_each_with_its_own_token() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let path = format!("/v1/workspaces/{}/departments", office.workspace.id);
+	let leader = Leader::Agent(office.agents[0].id.clone());
+	let requests = [("Support", "page-7-1"), ("Sales", "page-7-2")].map(|(name, key)| {
+		let body = json!({"name":name,"leader":leader,"routing":"open"}).to_string();
+		let details = entry("createDepartment", &path, &body, key);
+		let token = page.nyxid.sign(&claims("alice", &details));
+		(body, key, token)
+	});
+	let send = |body: &str, key: &str, token: &str| page.send(Method::POST, &path, body, key).bearer_auth(token);
+	for (i, (body, key, token)) in requests.iter().enumerate() {
+		let (other_body, other_key, other_token) = &requests[1 - i];
+		response(send(body, key, other_token), 403, "person_required").await?;
+		response(send(other_body, key, token), 403, "person_required").await?;
+		response(send(body, other_key, token), 403, "person_required").await?;
+	}
+	let [(first, first_key, first_token), (second, second_key, second_token)] = &requests;
+	let support = response(send(first, first_key, first_token), 201, "").await?;
+	let sales = response(send(second, second_key, second_token), 201, "").await?;
+	assert_ne!(support["id"], sales["id"]);
+	assert_eq!(support["name"], "Support");
+	assert_eq!(sales["name"], "Sales");
+	response(send(first, first_key, second_token), 403, "person_required").await?;
+	response(send(second, second_key, first_token), 403, "person_required").await?;
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_page_can_lower_department_limits_but_only_a_person_can_raise_them() -> Outcome {
 	let page = Page::open().await?;
 	let office = &page.office;
@@ -167,7 +197,8 @@ async fn a_page_can_lower_department_limits_but_only_a_person_can_raise_them() -
 	let changed = response(update(lower, 1), 200, "").await?;
 	assert_eq!(changed["revision"], 2);
 	assert_eq!(changed["limits"]["max_depth"], 2);
-	response(update(json!({"name":"Other"}), 1), 412, "revision_mismatch").await?;
+	let stale = response(update(json!({"name":"Other"}), 1), 412, "revision_mismatch").await?;
+	assert_eq!(stale["conflict"]["revision"], changed["revision"]);
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let body = r#"{"name":"Another"}"#;
 	let mut details = entry("updateDepartment", &path, body, "bob-1");

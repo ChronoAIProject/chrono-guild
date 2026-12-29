@@ -137,8 +137,11 @@ A person can answer an ask in their private chat. NyxID's server sees the confir
 
 NyxID can let a signed-in person approve [one exact set-up request](../security.md#one-request-approved-on-a-page). Keep the bytes on the server. Show the operation, workspace, target, current revision where required, and the complete effect of the body. For a public runtime include its name, visibility, principal and push address. Show every scope of a connection and every change to a department. Sign only after the person approves what they saw.
 
+One approval can cover several exact requests. Show them all on the same page. Then sign a separate token for each request, each with one entry and a different `confirmation_id`.
+
 - Issue an access token for Guild, valid for at most one minute, with the person's `sub`, `token_type` of `access`, `delegated` set to `true` and the `client_id` of a client in `GUILD_NYXID_REQUEST_CLIENTS`. This list is independent of the one for answers
 - Put exactly one `guild_request` entry in `authorization_details`. Build it from the stored request and the recorded approval. Set `confirmed_by` to `page`. Keep the same `confirmation_id` when issuing a fresh token for a lost response
+- Issue a fresh token only while Guild [keeps the result](../http.md#repeat-a-request-safely), less than 7 days after the first token for that approval. A repeat does not extend this time. Make the token expire by that deadline. Issue no token for an older or finished approval. After Guild forgets the result, the same request could rotate a secret again or register a second runtime
 - For each call, including a repeat, Guild asks `POST /oauth/introspect` with its confidential client. Return `active: true`, the person's `sub`, `token_type: "access"`, the same `authorization_details` and the person's current `roles`. If the approval or token has ended, return `active: false`
 - To approve creating a `public` runtime or rotating its secret, the person's current `roles` must include the role named by `GUILD_NYXID_OPERATOR_ROLE`. Without that setting or that role there is no approval for either request. An earlier role in a token cannot supply it
 
