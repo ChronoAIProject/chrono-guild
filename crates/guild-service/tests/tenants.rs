@@ -650,3 +650,28 @@ fn named_anywhere() -> impl Iterator<Item = (&'static str, &'static str)> {
 	]
 	.into_iter()
 }
+
+/// Even a platform administrator's approval counts only for the call it names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_for_one_request_is_refused_everywhere_else() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
+	guild.settings.push(("GUILD_NYXID_REQUEST_CLIENTS", "chat".into()));
+	guild.add().await?;
+	let ids = with_nyxid(&nyxid, &guild).await?;
+	let entry = json!({
+		"type":"guild_request","operation":"createRuntime","path":"/v1/runtimes",
+		"body_sha256":body_digest(b"{}"),"confirmed_by":"page","confirmation_id":"page-1",
+	});
+	let token = nyxid.sign(&NyxId::confirmed_claims("alice", json!([entry])));
+	let caller = Caller::new("", &token, None);
+	for operation in OPERATIONS.iter().filter(|op| !matches!(op.access, Access::Public | Access::Signed)) {
+		// Even createRuntime here has other headers and a different body.
+		let expected = if operation.person { ErrorCode::PersonRequired } else { ErrorCode::Forbidden };
+		let (status, text) = call(&guild.url, &caller, operation, &ids, "").await?;
+		assert_eq!(status.as_u16(), 403, "{}", operation.id);
+		assert_eq!(serde_json::from_str::<Value>(&text)?["code"], expected.as_str(), "{}", operation.id);
+	}
+	guild.clean().await
+}

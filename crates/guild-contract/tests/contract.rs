@@ -578,3 +578,34 @@ fn a_model_that_nobody_named_is_not_sent() {
 		assert!(sent.get("model").is_none(), "{sent}");
 	}
 }
+
+#[test]
+fn only_these_operations_take_a_request_confirmed_on_a_page() {
+	let mut found = vec![];
+	let document = openapi::document();
+	for operation in OPERATIONS {
+		let method = format!("{:?}", operation.method).to_lowercase();
+		let call = &document["paths"][operation.path][method];
+		if call["x-guild-request"] == true {
+			assert!(operation.person);
+			let headers = call["parameters"].as_array().unwrap();
+			let key = headers.iter().find(|h| h["name"] == "Idempotency-Key").unwrap();
+			assert_eq!(key["required"], operation.id != "putConnection");
+			found.push(operation.id);
+		}
+	}
+	found.sort();
+	assert_eq!(
+		found,
+		["createDepartment", "createRuntime", "putConnection", "rotateRuntimeSecret", "updateDepartment"]
+	);
+	let schema = &document["components"]["schemas"]["ConfirmedRequest"];
+	assert_eq!(schema["additionalProperties"], false);
+	assert_eq!(schema["properties"]["operation"]["enum"].as_array().unwrap().len(), 5);
+	assert_eq!(schema["properties"]["confirmed_by"]["enum"], serde_json::json!(["page"]));
+	let schemas = &document["components"]["schemas"];
+	assert_eq!(schemas["ConfirmedAnswer"]["properties"]["confirmed_by"]["const"], "private_chat");
+	assert_eq!(schema["if"]["properties"]["operation"]["const"], "updateDepartment");
+	assert_eq!(schema["then"]["required"], json!(["revision"]));
+	assert_eq!(schema["else"]["not"]["required"], json!(["revision"]));
+}

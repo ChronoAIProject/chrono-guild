@@ -470,6 +470,9 @@ pub async fn get_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter_as(Role::Admin).await?;
 	let wanted: CreateDepartment = cx.body()?;
+	if wanted.max_concurrent_runs.is_some_and(|n| n > DEFAULT_CONCURRENT_RUNS) {
+		cx.need_person()?;
+	}
 	Clean::default().name("/name", &wanted.name)?;
 	cx.open_workspace()?;
 	cx.free_name::<DepartmentDoc>(&wanted.name, "department").await?;
@@ -505,6 +508,14 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let old = &mut doc.department;
 	cx.if_match(old.revision)?;
 	frozen(old.state, wanted.state, "department")?;
+	if wanted.max_concurrent_runs.is_some_and(|n| n > old.max_concurrent_runs)
+		|| wanted
+			.limits
+			.as_ref()
+			.is_some_and(|change| crate::work::raises(&old.limits, &change.clone().on(&old.limits)))
+	{
+		cx.need_person()?;
+	}
 	if let Some(name) = wanted.name.as_ref().filter(|name| **name != old.name) {
 		Clean::default().name("/name", name)?;
 		cx.free_name::<DepartmentDoc>(name, "department").await?;

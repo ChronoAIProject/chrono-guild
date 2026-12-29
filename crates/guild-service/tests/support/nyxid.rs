@@ -457,6 +457,10 @@ impl NyxId {
 		self.state.lock().unwrap().operators.insert(subject.into());
 	}
 
+	pub fn remove_operator(&self, subject: &str) {
+		self.state.lock().unwrap().operators.remove(subject);
+	}
+
 	/// Lets Guild ask who belongs to an organization, or not.
 	pub fn allow_roles(&self, approved: bool) {
 		self.state.lock().unwrap().approved = approved;

@@ -1004,13 +1004,18 @@ pub async fn list_connections(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.page(connections, query.limit, query.cursor, |doc: ConnectionDoc| Some(doc.connection)).await
 }
 
-pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let wanted: CreateRuntime = cx.body()?;
-	Clean::default().name("/name", &wanted.name)?;
-	let visibility = wanted.visibility.unwrap_or(RuntimeVisibility::Private);
+pub(crate) fn check_visibility(cx: &Cx<'_>, visibility: Option<RuntimeVisibility>) -> Result<RuntimeVisibility, Fault> {
+	let visibility = visibility.unwrap_or(RuntimeVisibility::Private);
 	if visibility == RuntimeVisibility::Public && !cx.call().caller.operator {
 		return Err(forbidden("Only a platform administrator can create a `public` runtime."));
 	}
+	Ok(visibility)
+}
+
+pub async fn create_runtime(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let wanted: CreateRuntime = cx.body()?;
+	Clean::default().name("/name", &wanted.name)?;
+	let visibility = check_visibility(cx, wanted.visibility)?;
 	cx.app.push.check(&wanted.delivery)?;
 	let subject = cx.call().caller.subject.clone();
 	if visibility == RuntimeVisibility::Private {

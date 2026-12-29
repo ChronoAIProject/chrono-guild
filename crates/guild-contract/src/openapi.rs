@@ -4,7 +4,7 @@ use serde_json::{Map, Value, json};
 use crate::{
 	CONTRACT_VERSION, PRODUCT_NAME,
 	common::HIGHEST,
-	confirmation::ConfirmedAnswer,
+	confirmation::{ConfirmedAnswer, ConfirmedRequest, RequestOperation},
 	error::{ErrorCode, Problem},
 	ids::StreamId,
 	operation::*,
@@ -21,6 +21,7 @@ pub fn document() -> Value {
 	generator.subschema_for::<GithubIssue>();
 	// The same. It stands in a token.
 	generator.subschema_for::<ConfirmedAnswer>();
+	generator.subschema_for::<ConfirmedRequest>();
 
 	let mut paths = json!({});
 	for operation in OPERATIONS {
@@ -68,7 +69,7 @@ pub fn document() -> Value {
 					"type": "http",
 					"scheme": "bearer",
 					"bearerFormat": "JWT",
-					"description": "A NyxID access token issued to a client that this deployment lists. One from an interactive sign-in is required where a person must be present. A NyxID agent key that is tied to an agent is also accepted, and proves only that agent.",
+					"description": "A NyxID access token issued to a client that this deployment lists. Where a person must be present, use an interactive sign-in. Operations with x-guild-request also accept one exact request approved on a page. A NyxID agent key that is tied to an agent is also accepted, and proves only that agent.",
 				},
 			},
 		},
@@ -127,6 +128,9 @@ fn describe(operation: &Operation, generator: &mut SchemaGenerator) -> Value {
 		"parameters": parameters,
 		"responses": responses(operation, generator),
 	});
+	if RequestOperation::named(operation.id).is_some() {
+		value["x-guild-request"] = json!(true);
+	}
 	if CORE_OPERATIONS.contains(&operation.id) {
 		value["x-core"] = json!(true);
 	}
@@ -184,7 +188,20 @@ fn who(operation: &Operation) -> String {
 			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent."
 		}
 	};
-	if operation.person { format!("{who} Must be signed in as a person.") } else { who.into() }
+	if let Some(approved) = RequestOperation::named(operation.id) {
+		let limits = if matches!(approved, RequestOperation::CreateDepartment | RequestOperation::UpdateDepartment) {
+			" Raising a limit still needs a signed-in person."
+		} else {
+			""
+		};
+		format!(
+			"{who} Sign in as a person or send the exact request approved on a page with a `guild_request` token.{limits}"
+		)
+	} else if operation.person {
+		format!("{who} Must be signed in as a person.")
+	} else {
+		who.into()
+	}
 }
 
 fn path_names(path: &str) -> impl Iterator<Item = &str> {
@@ -231,6 +248,14 @@ fn header_parameters(operation: &Operation) -> Vec<Value> {
 			true,
 			"Makes a repeat safe. The same key and request return the first response for 7 days.",
 			json!({ "type": "string", "pattern": "^[!-~]{1,255}$" }),
+		));
+	}
+	if operation.id == "putConnection" {
+		headers.push(header(
+			"Idempotency-Key",
+			false,
+			"Required with a guild_request token. Send its confirmation_id. Other callers need no key.",
+			json!({ "type":"string", "pattern":"^[!-~]{1,128}$" }),
 		));
 	}
 	if operation.repeat == Repeat::KeyAndRevision || operation.may_match {

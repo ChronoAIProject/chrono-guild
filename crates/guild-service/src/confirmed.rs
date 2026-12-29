@@ -1,14 +1,20 @@
-//! A token for one answer that a person confirmed outside Guild. What such a token may do is decided here and in
-//! `answer_ask`, and nowhere else.
+//! Check the approval before looking up a stored response. The current revision and the person's role
+//! in the workspace are checked in the transaction.
 
-use guild_contract::error::ErrorCode;
+use guild_contract::{
+	confirmation::{ConfirmedRequest, body_digest},
+	error::ErrorCode,
+};
 
 use crate::cx::Call;
 
-/// Whether the token fits the request, if it is one for a single answer. What it says of the revision of the ask
-/// can only be compared in the transaction that answers.
-pub fn fits(call: &Call) -> Result<(), (ErrorCode, &'static str)> {
-	let Some(only) = &call.caller.confirmed else { return Ok(()) };
+type Refusal = (ErrorCode, &'static str);
+
+pub fn fits(call: &Call) -> Result<(), Refusal> {
+	if let Some(request) = call.caller.approved_request() {
+		return exact(call, request);
+	}
+	let Some(only) = call.caller.approved_answer() else { return Ok(()) };
 	if call.operation.id != "answerAsk" {
 		return Err((ErrorCode::Forbidden, "This token is for one confirmed answer and for nothing else."));
 	}
@@ -23,4 +29,32 @@ pub fn fits(call: &Call) -> Result<(), (ErrorCode, &'static str)> {
 		return Ok(());
 	};
 	Err((ErrorCode::PersonRequired, why))
+}
+
+fn exact(call: &Call, request: &ConfirmedRequest) -> Result<(), Refusal> {
+	if call.operation.id != request.operation.id() {
+		let code = if call.operation.person { ErrorCode::PersonRequired } else { ErrorCode::Forbidden };
+		return Err((code, "This token is for another operation."));
+	}
+	// Compare the path as sent. The route parameters alone would lose the spelling and the query.
+	if call.uri.path() != request.path || call.uri.query().is_some() {
+		return Err((ErrorCode::PersonRequired, "Send the approved path without a query."));
+	}
+	if ["acting-as", "acting-run", "fencing-token"].iter().any(|name| call.headers.contains_key(*name)) {
+		return Err((ErrorCode::PersonRequired, "An approved request cannot act for an agent, a runtime or a run."));
+	}
+	let matches = |name: &str, value: Option<&str>| {
+		call.headers.get_all(name).iter().map(|h| h.as_bytes()).eq(value.into_iter().map(str::as_bytes))
+	};
+	let revision = request.revision.map(|r| format!("\"{}\"", r.0));
+	if !matches("if-match", revision.as_deref()) {
+		return Err((ErrorCode::PersonRequired, "Send If-Match only for the exact revision the person approved."));
+	}
+	if !matches("idempotency-key", Some(&request.confirmation_id)) {
+		return Err((ErrorCode::PersonRequired, "Use the confirmation_id as the Idempotency-Key."));
+	}
+	if request.body_sha256 != body_digest(&call.body) {
+		return Err((ErrorCode::PersonRequired, "Send the approved body byte for byte."));
+	}
+	Ok(())
 }

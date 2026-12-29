@@ -11,7 +11,7 @@ Every caller reaches Guild with an identity from NyxID.
 | **A person** in your product | They sign in to your product with NyxID. Your server calls Guild with that person's access token |
 | **An agent or a program** | It has a NyxID agent key of its own and calls Guild through the NyxID proxy |
 
-**Decisions that need a person always need the first way.** [What needs a person](../spec/security.md#what-needs-a-person) lists them. An agent key can never make them. Only an answer to an ask can also come [from a chat](#a-person-answers-in-a-chat).
+**An agent key can never make a decision for a person.** [What needs a person](../spec/security.md#what-needs-a-person) lists these calls. A person can confirm one answer [in a chat](#a-person-answers-in-a-chat) or approve [one set-up request](#a-person-approves-one-request) on a page.
 
 You need agent keys only if something acts while no person is there. A service account is for one thing only: the [runtime](../spec/workers.md#connect) of a product that runs its own agents, or that must hear events while nobody has a page open.
 
@@ -181,6 +181,26 @@ person.send_confirmed(&answer, &confirmation_id).await?;
 **All kinds of ask can be answered so,** questions, reviews, decisions and the choice of who gets the work. Everything else that needs a person stays on a page.
 
 **An agent never confirms.** It may write a draft and send it to the person. NyxID takes a confirmation only from the person's own message, and never from what an agent says about it.
+
+## A person approves one request
+
+For example, your product needs its own runtime. Your server can receive the signing secret directly while a person approves the registration on a page. First ask the operator to enable [approval for your client](deployment.md#everything-else) and check that the identity provider supports [the approval page](../spec/integrations/nyxid.md#approval-on-a-page).
+
+1. Prepare the request. For a `public` runtime a platform administrator must see the name, visibility, principal and push address. For a department update read its current revision first.
+2. Keep the exact bytes you will send. NyxID shows the person the whole request, records their approval and gives your server a short-lived token for that request. An agent cannot sign the approval.
+3. Send those bytes with `Authorization: Bearer` and the confirmation id as `Idempotency-Key`. Leave out `Acting-As`. Store any secret directly in your secret store. Keep it out of the page, logs and agent messages.
+4. If you lose the response, repeat with the same bytes and confirmation id. Get a fresh token for that approval if needed. A changed request needs a new approval. On `revision_mismatch`, show the person what changed first.
+
+In Rust, keep the `RequestToConfirm` value. Its `confirmed` method builds [the entry](../spec/security.md#one-request-approved-on-a-page) for the issuer. With a client using the token issued for that entry, `send_approved` returns the ordinary result of the call.
+
+```rust
+let request = RequestToConfirm::create_runtime(&runtime);
+let entry = request.confirmed(&confirmation_id);
+// Once the person approves, use the token for this entry.
+let made = client.send_approved(&request, &entry.confirmation_id).await?;
+```
+
+There are also builders for `rotateRuntimeSecret`, `putConnection`, `createDepartment` and `updateDepartment`. To raise a limit, use the person's own sign-in.
 
 ## An agent calls by itself
 

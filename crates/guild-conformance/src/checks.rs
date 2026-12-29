@@ -12,11 +12,11 @@ use std::{
 use anyhow::{Context, bail, ensure};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use guild_client::{
-	AnswerToConfirm, Client, Credential, Events, Heard, Held,
+	AnswerToConfirm, Client, Credential, Events, Heard, Held, RequestToConfirm,
 	contract::{
 		ask::*,
 		common::*,
-		confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy},
+		confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy, ConfirmedRequest},
 		erasure::*,
 		error::ErrorCode as E,
 		event::*,
@@ -101,6 +101,7 @@ checks! {
 	questions
 	questions_end
 	a_person_answers_elsewhere
+	a_person_approves_one_request
 	pauses
 	comments_and_artifacts
 	agents_talk_about_work_of_others
@@ -1688,6 +1689,75 @@ async fn a_person_answers_elsewhere(kit: Arc<Kit>) -> Outcome {
 	let told = told.and_then(|one| one.confirmation.clone());
 	let meant = Confirmation { by: ConfirmedBy::PrivateChat, id: entry.confirmation_id.clone() };
 	ensure!(told.as_ref() == Some(&meant), "the audit has the confirmation {told:?}");
+	Ok(())
+}
+
+async fn a_person_approves_one_request(kit: Arc<Kit>) -> Outcome {
+	let person = &kit.person.0;
+	if !person.token().starts_with("dev-person-") {
+		return Err(Skipped("only the mock lets the kit issue an approval").into());
+	}
+	let approved = |entry: &ConfirmedRequest| {
+		let entry = BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(entry)?);
+		anyhow::Ok(kit.anonymous.with(Credential::Bearer(format!("dev-request-{entry}.{}", person.subject))))
+	};
+	let office = kit.office().await?;
+	let id = &office.workspace.id;
+	let request = RequestToConfirm::create_runtime(&CreateRuntime {
+		name: "Shared".into(),
+		visibility: Some(RuntimeVisibility::Public),
+		principal: Some(kit.runtime.0.subject.clone()),
+		delivery: Delivery::Stream,
+		external_id: None,
+	});
+	let entry = request.confirmed(key());
+	let sender = approved(&entry)?;
+	refused("reading with an approval", sender.get_workspace(id).await, E::Forbidden)?;
+	refused("another key", sender.send_approved(&request, &key()).await, E::PersonRequired)?;
+	let made = sender.send_approved(&request, &entry.confirmation_id).await?;
+	let again = approved(&entry)?.send_approved(&request, &entry.confirmation_id).await?;
+	ensure!(made == again, "registration did not repeat");
+	let runtime = &made.runtime;
+	let connect = RequestToConfirm::put_connection(id, &runtime.id, &PutConnection::new(vec![Scope::WorkPerform]));
+	let entry = connect.confirmed(key());
+	approved(&entry)?.send_approved(&connect, &entry.confirmation_id).await?;
+
+	let team = RequestToConfirm::create_department(
+		id,
+		&serde_json::from_value(json!({
+			"name":"Support","leader":Leader::Agent(office.agent.id.clone()),"routing":"open","max_concurrent_runs":3,
+		}))?,
+	);
+	let entry = team.confirmed(key());
+	let made = approved(&entry)?.send_approved(&team, &entry.confirmation_id).await?;
+	let change = |n| {
+		RequestToConfirm::update_department(
+			id,
+			&made.id,
+			made.revision,
+			&UpdateDepartment { max_concurrent_runs: Some(n), ..Default::default() },
+		)
+	};
+	let entry = change(4).confirmed(key());
+	let raised = approved(&entry)?.send_approved(&change(4), &entry.confirmation_id).await;
+	refused("a higher department limit", raised, E::PersonRequired)?;
+	let entry = change(2).confirmed(key());
+	let new = approved(&entry)?.send_approved(&change(2), &entry.confirmation_id).await?;
+	ensure!(new.max_concurrent_runs == 2, "the department limit did not change");
+	let records = office.person().list_audit(id, &first_page()).await?.items;
+	let meant = Confirmation { by: ConfirmedBy::Page, id: entry.confirmation_id };
+	ensure!(
+		records.iter().any(|r| r.confirmation.as_ref() == Some(&meant) && r.outcome == AuditOutcome::Allowed),
+		"the audit lacks the approval"
+	);
+	let rotate = RequestToConfirm::rotate_runtime_secret(&office.desk.runtime.id, &RotateSecret::default());
+	let entry = rotate.confirmed(key());
+	let issued = approved(&entry)?.send_approved(&rotate, &entry.confirmation_id).await?;
+	let repeat = approved(&entry)?.send_approved(&rotate, &entry.confirmation_id).await?;
+	ensure!(issued == repeat, "a repeat changed the signing secret");
+	office.person().remove_connection(id, &runtime.id).await?;
+	let archive = UpdateRuntime { state: Some(Lifecycle::Archived), ..Default::default() };
+	office.person().update_runtime(&runtime.id, runtime.revision, &archive, &key()).await?;
 	Ok(())
 }
 

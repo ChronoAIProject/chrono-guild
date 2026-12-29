@@ -104,6 +104,7 @@ impl Who {
 /// What was asked, before anyone checked it.
 pub struct Call {
 	pub operation: &'static Operation,
+	pub uri: axum::http::Uri,
 	pub path: BTreeMap<String, String>,
 	pub query: String,
 	pub headers: HeaderMap,

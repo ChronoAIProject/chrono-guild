@@ -18,7 +18,6 @@ use axum::{
 use guild_contract::{
 	CONTRACT_VERSION,
 	common::{Actor, Timestamp},
-	confirmation::ConfirmedAnswer,
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
@@ -31,7 +30,7 @@ use tokio::sync::{MutexGuard, RwLockWriteGuard};
 use crate::{
 	app::{App, Shared},
 	asks,
-	auth::{Called, Caller},
+	auth::{Approved, Called, Caller},
 	bills, board,
 	boxed::boxed,
 	confirmed,
@@ -450,6 +449,7 @@ async fn run(
 	let arrived = jiff::Timestamp::now().round(jiff::Unit::Millisecond).map_err(Fault::internal)?;
 	let request_id = request_id.to_owned();
 	let call = Call {
+		uri: parts.uri,
 		operation,
 		path,
 		query,
@@ -537,7 +537,7 @@ async fn asking<T>(call: &Call, question: impl Future<Output = T>) -> T {
 
 async fn perform(app: &Shared, call: &Call) -> Result<Reply, Fault> {
 	let operation = call.operation;
-	if operation.person && !call.caller.person_present {
+	if operation.person && !call.caller.person_present && call.caller.approved_request().is_none() {
 		let refusal = refuse(ErrorCode::PersonRequired, "Sign in as a person to do this.");
 		boxed(|| record_denial(app, call, ErrorCode::PersonRequired)).await?;
 		return Err(refusal);
@@ -659,7 +659,9 @@ struct ReplayKey {
 /// The caller is the subject together with `Acting-As`. Everything else that changes what the request
 /// means is part of the request.
 fn replay_key(call: &Call) -> Result<Option<ReplayKey>, Fault> {
-	if !matches!(call.operation.repeat, Repeat::Key | Repeat::KeyAndRevision) {
+	if !matches!(call.operation.repeat, Repeat::Key | Repeat::KeyAndRevision)
+		&& call.caller.approved_request().is_none()
+	{
 		return Ok(None);
 	}
 	let bytes = |name: &str| call.headers.get(name).map_or(&b""[..], HeaderValue::as_bytes);
@@ -796,8 +798,20 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 	if stored.fingerprint != replay.fingerprint {
 		return Err(refuse(ErrorCode::IdempotencyConflict, "This key was used for a different request."));
 	}
-	if stored.status < 300 && cx.call().path.contains_key("workspace_id") {
-		may_still(cx).await?;
+	if stored.status < 300 {
+		if cx.call().path.contains_key("workspace_id") {
+			may_still(cx).await?;
+		} else if cx.call().caller.approved_request().is_some() {
+			match cx.call().operation.id {
+				"createRuntime" => {
+					org::check_visibility(cx, cx.body::<guild_contract::runtime::CreateRuntime>()?.visibility)?;
+				}
+				"rotateRuntimeSecret" => {
+					cx.owned_runtime().await?;
+				}
+				_ => {}
+			}
+		}
 	}
 	if let Some((workspace, run)) = &stored.run_id {
 		let run: Option<RunDoc> = cx.tx.get(&within(workspace, run)).await?;
@@ -900,7 +914,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		moved: cx.moved.clone(),
 		owner_change: cx.owner_change.clone(),
 		reason: cx.reason.clone(),
-		confirmation: call.caller.confirmed.as_ref().map(ConfirmedAnswer::confirmation),
+		confirmation: call.caller.confirmed.as_ref().map(Approved::confirmation),
 	};
 	if !by_operator {
 		return cx.tx.put(&AuditDoc { workspace_id, record }).await;

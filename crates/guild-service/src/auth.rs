@@ -7,7 +7,7 @@ use axum::http::HeaderMap;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use guild_contract::{
 	common::{breaks_a_line, name_problem},
-	confirmation::ConfirmedAnswer,
+	confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy, ConfirmedRequest},
 	error::ErrorCode,
 	org::MyOrganization,
 };
@@ -24,6 +24,22 @@ use crate::{
 
 const LONGEST_NAME: usize = 100;
 
+/// An approval never makes the caller a signed-in person for any other call.
+#[derive(Clone, Debug)]
+pub enum Approved {
+	Answer(ConfirmedAnswer),
+	Request(ConfirmedRequest),
+}
+
+impl Approved {
+	pub fn confirmation(&self) -> Confirmation {
+		match self {
+			Self::Answer(answer) => answer.confirmation(),
+			Self::Request(request) => Confirmation { by: ConfirmedBy::Page, id: request.confirmation_id.clone() },
+		}
+	}
+}
+
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
@@ -38,11 +54,25 @@ pub struct Caller {
 	pub expires: Option<i64>,
 	/// The caller is an agent with a key of its own.
 	pub agent_key: Option<AgentKey>,
-	/// The token is for this one answer and for nothing else. The person is not there, so `person_present` is false.
-	pub confirmed: Option<ConfirmedAnswer>,
+	/// A token for this call only. `person_present` remains false.
+	pub confirmed: Option<Approved>,
 }
 
 impl Caller {
+	pub fn approved_request(&self) -> Option<&ConfirmedRequest> {
+		match &self.confirmed {
+			Some(Approved::Request(request)) => Some(request),
+			_ => None,
+		}
+	}
+
+	pub fn approved_answer(&self) -> Option<&ConfirmedAnswer> {
+		match &self.confirmed {
+			Some(Approved::Answer(answer)) => Some(answer),
+			_ => None,
+		}
+	}
+
 	/// Its subject is that of nobody, so nothing can take the key for its owner.
 	pub fn with_key(key: AgentKey, expires: Option<i64>) -> Self {
 		let subject = format!("agent-key/{}", key.id);
@@ -120,6 +150,7 @@ pub enum Identity {
 	/// `X-NyxID-Identity-Token: dev-<subject>` is what the NyxID proxy would add. After `dev-agent-key-` it
 	/// names an agent key in the same way.
 	/// `Authorization: Bearer dev-answer-<entry>.<subject>` is a token for one answer that this person confirmed.
+	/// `dev-request-<entry>.<subject>` works the same way for one request approved on a page.
 	/// The entry of its `authorization_details` is there as base64url of the JSON.
 	#[cfg(feature = "mock")]
 	Development(Box<Memberships>),
@@ -246,13 +277,19 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	if let Some(key) = key {
 		return Ok(Caller::with_key(key, None));
 	}
-	let confirmed = token.strip_prefix("dev-answer-").map(|text| {
+	let setup = token.strip_prefix("dev-request-");
+	let confirmed = setup.or_else(|| token.strip_prefix("dev-answer-")).map(|text| {
 		let read = || {
 			let (entry, subject) = text.split_once('.')?;
 			let details = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(entry).ok()?).ok()?;
-			Some((subject, ConfirmedAnswer::read(vec![details]).ok()??))
+			let approved = if setup.is_some() {
+				Approved::Request(ConfirmedRequest::read(vec![details]).ok()?)
+			} else {
+				Approved::Answer(ConfirmedAnswer::read(vec![details]).ok()??)
+			};
+			Some((subject, approved))
 		};
-		read().ok_or_else(|| unauthenticated("The token is not `dev-answer-<entry>.<subject>` with a known entry."))
+		read().ok_or_else(|| unauthenticated("The token needs one known entry and a subject."))
 	});
 	let confirmed = confirmed.transpose()?;
 	let (subject, person_present) = match (token.strip_prefix("dev-person-"), token.strip_prefix("dev-service-")) {
@@ -274,7 +311,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		subject: subject.to_owned(),
 		name: Called::by(name, jiff::Timestamp::now().as_millisecond()),
 		person_present,
-		operator: person_present,
+		operator: person_present || setup.is_some(),
 		product: !person_present && confirmed.is_none(),
 		expires: None,
 		agent_key: None,

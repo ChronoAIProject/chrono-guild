@@ -11,7 +11,7 @@ mod stream;
 
 use std::time::Duration;
 
-pub use confirm::AnswerToConfirm;
+pub use confirm::{AnswerToConfirm, RequestToConfirm};
 pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, PassAsk},

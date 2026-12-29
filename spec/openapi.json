@@ -2033,7 +2033,7 @@
           "Departments"
         ],
         "summary": "Create a department",
-        "description": "Workspace admins and above. Must be signed in as a person.",
+        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. Raising a limit still needs a signed-in person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2108,6 +2108,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-people": true,
         "requestBody": {
           "required": true,
@@ -2213,7 +2214,7 @@
           "Departments"
         ],
         "summary": "Change a department",
-        "description": "An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision. Workspace admins and above. Must be signed in as a person.",
+        "description": "An archived department takes no new work, and only `state` can bring it back. Runs go on. Work queued for it waits for a decision. Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. Raising a limit still needs a signed-in person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -2312,6 +2313,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-people": true,
         "requestBody": {
           "required": true,
@@ -2821,7 +2823,7 @@
           "Runtimes"
         ],
         "summary": "Register a runtime",
-        "description": "For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime. Any verified caller. Must be signed in as a person.",
+        "description": "For `push`, the response holds the signing secret. Only a repeat with the same key returns it again. Only a platform administrator can create a `public` runtime. Any verified caller. Sign in as a person or send the exact request approved on a page with a `guild_request` token.",
         "parameters": [
           {
             "name": "Idempotency-Key",
@@ -2886,6 +2888,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-core": true,
         "requestBody": {
           "required": true,
@@ -3075,7 +3078,7 @@
           "Runtimes"
         ],
         "summary": "Replace the signing secret",
-        "description": "During the overlap every push carries one signature for each secret. The runtime's owner. Must be signed in as a person.",
+        "description": "During the overlap every push carries one signature for each secret. A repeat with the same key returns the same secret. For a public runtime, approval on a page also needs a current platform administrator. The runtime's owner. Sign in as a person or send the exact request approved on a page with a `guild_request` token.",
         "parameters": [
           {
             "name": "runtime_id",
@@ -3150,6 +3153,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -3347,7 +3351,7 @@
           "Runtimes"
         ],
         "summary": "Connect a runtime or change its scopes",
-        "description": "Delivery starts with the event that records the connection. Workspace admins and above. Must be signed in as a person.",
+        "description": "Delivery starts with the event that records the connection. Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -3367,6 +3371,16 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "description": "Required with a guild_request token. Send its confirmation_id. Other callers need no key.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,128}$"
             }
           }
         ],
@@ -3399,7 +3413,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`invalid_state`, `limit_reached`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -3418,6 +3432,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-core": true,
         "requestBody": {
           "required": true,
@@ -12819,7 +12834,8 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "confirmed_by": {
-            "$ref": "#/components/schemas/ConfirmedBy"
+            "$ref": "#/components/schemas/ConfirmedBy",
+            "const": "private_chat"
           },
           "confirmation_id": {
             "type": "string",
@@ -12854,9 +12870,90 @@
             "type": "string",
             "const": "private_chat",
             "description": "By a message of their own in a private chat that NyxID ties to them. They wrote the answer there, or they\nconfirmed one that they were shown."
+          },
+          {
+            "type": "string",
+            "const": "page",
+            "description": "A person approved one exact request on a page."
           }
         ],
-        "description": "How a person confirmed an answer. This list can grow in v1."
+        "description": "How a person confirmed an answer or a request. This list can grow in v1."
+      },
+      "ConfirmedRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "guild_request"
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "createRuntime",
+              "rotateRuntimeSecret",
+              "putConnection",
+              "createDepartment",
+              "updateDepartment"
+            ],
+            "description": "The operations for which a person may approve one exact request on a page."
+          },
+          "path": {
+            "type": "string",
+            "description": "Exact path starting with /v1/, including all ids and without a query.",
+            "pattern": "^/v1/[a-z0-9_/-]+$"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "Required for updateDepartment. Absent for every other operation."
+          },
+          "body_sha256": {
+            "type": "string",
+            "description": "SHA-256 of the exact bytes of the request body.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "confirmed_by": {
+            "type": "string",
+            "enum": [
+              "page"
+            ]
+          },
+          "confirmation_id": {
+            "type": "string",
+            "description": "The Idempotency-Key for this request. A new token for the same approval keeps it.",
+            "pattern": "^[!-~]{1,128}$"
+          }
+        },
+        "required": [
+          "type",
+          "operation",
+          "path",
+          "body_sha256",
+          "confirmed_by",
+          "confirmation_id"
+        ],
+        "description": "One exact request approved on a page. The only entry in the token's `authorization_details`.",
+        "if": {
+          "properties": {
+            "operation": {
+              "const": "updateDepartment"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "revision"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "revision"
+            ]
+          }
+        }
       },
       "Me": {
         "type": "object",
@@ -15079,7 +15176,7 @@
                 "type": "null"
               }
             ],
-            "description": "Only if the person was not signed in at a page, and a product showed that they confirmed this answer."
+            "description": "Only for an answer confirmed elsewhere or a request approved on a page."
           }
         },
         "required": [
@@ -15261,7 +15358,7 @@
           "by",
           "id"
         ],
-        "description": "How a person confirmed an answer, and where to find that."
+        "description": "How a person confirmed an answer or a request, and where to find that."
       },
       "DepartmentPage": {
         "type": "object",
@@ -24794,7 +24891,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "A NyxID access token issued to a client that this deployment lists. One from an interactive sign-in is required where a person must be present. A NyxID agent key that is tied to an agent is also accepted, and proves only that agent."
+        "description": "A NyxID access token issued to a client that this deployment lists. Where a person must be present, use an interactive sign-in. Operations with x-guild-request also accept one exact request approved on a page. A NyxID agent key that is tied to an agent is also accepted, and proves only that agent."
       }
     }
   }

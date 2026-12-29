@@ -1,7 +1,7 @@
-//! An answer that a person confirmed outside Guild, such as in a private chat with a product.
+//! One answer or request that a person confirmed outside Guild.
 //!
 //! NyxID signs what they confirmed into a token, as one entry of `authorization_details` (RFC 9396). The token is
-//! good for this one answer and for nothing else.
+//! good for the approved call only.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,11 +9,136 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::{
-	common::Revision,
-	ids::{AskId, WorkspaceId},
+	common::{HIGHEST, Revision},
+	ids::{AskId, DepartmentId, RuntimeId, WorkspaceId},
 };
 
 const LONGEST_ID: usize = 128;
+
+/// The operations for which a person may approve one exact request on a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum RequestOperation {
+	CreateRuntime,
+	RotateRuntimeSecret,
+	PutConnection,
+	CreateDepartment,
+	UpdateDepartment,
+}
+
+impl RequestOperation {
+	pub fn named(id: &str) -> Option<Self> {
+		[
+			Self::CreateRuntime,
+			Self::RotateRuntimeSecret,
+			Self::PutConnection,
+			Self::CreateDepartment,
+			Self::UpdateDepartment,
+		]
+		.into_iter()
+		.find(|operation| operation.id() == id)
+	}
+
+	pub fn id(self) -> &'static str {
+		match self {
+			Self::CreateRuntime => "createRuntime",
+			Self::RotateRuntimeSecret => "rotateRuntimeSecret",
+			Self::PutConnection => "putConnection",
+			Self::CreateDepartment => "createDepartment",
+			Self::UpdateDepartment => "updateDepartment",
+		}
+	}
+
+	/// Checks the whole path, including the kind of every id. Returns the ids in path order.
+	pub fn arguments(self, path: &str) -> Result<Vec<&str>, UnknownDetails> {
+		let parts: Vec<_> = path.split('/').collect();
+		let workspace = |id: &str| WorkspaceId::try_from(id.to_owned()).is_ok();
+		let runtime = |id: &str| RuntimeId::try_from(id.to_owned()).is_ok();
+		match (self, parts.as_slice()) {
+			(Self::CreateRuntime, ["", "v1", "runtimes"]) => Ok(vec![]),
+			(Self::RotateRuntimeSecret, ["", "v1", "runtimes", id, "rotate-secret"]) if runtime(id) => Ok(vec![id]),
+			(Self::PutConnection, ["", "v1", "workspaces", w, "runtimes", r]) if workspace(w) && runtime(r) => {
+				Ok(vec![w, r])
+			}
+			(Self::CreateDepartment, ["", "v1", "workspaces", w, "departments"]) if workspace(w) => Ok(vec![w]),
+			(Self::UpdateDepartment, ["", "v1", "workspaces", w, "departments", d])
+				if workspace(w) && DepartmentId::try_from((*d).to_owned()).is_ok() =>
+			{
+				Ok(vec![w, d])
+			}
+			_ => Err(UnknownDetails),
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub enum RequestType {
+	#[serde(rename = "guild_request")]
+	GuildRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub enum RequestConfirmation {
+	#[serde(rename = "page")]
+	Page,
+}
+
+/// One exact request approved on a page. The only entry in the token's `authorization_details`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend(
+    "if" = {"properties":{"operation":{"const":"updateDepartment"}}},
+    "then" = {"required":["revision"]},
+    "else" = {"not":{"required":["revision"]}}
+))]
+pub struct ConfirmedRequest {
+	#[serde(rename = "type")]
+	pub kind: RequestType,
+	pub operation: RequestOperation,
+	/// Exact path starting with /v1/, including all ids and without a query.
+	#[schemars(regex(pattern = "^/v1/[a-z0-9_/-]+$"))]
+	pub path: String,
+	/// Required for updateDepartment. Absent for every other operation.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(with = "Revision")]
+	pub revision: Option<Revision>,
+	/// SHA-256 of the exact bytes of the request body.
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub body_sha256: String,
+	pub confirmed_by: RequestConfirmation,
+	/// The Idempotency-Key for this request. A new token for the same approval keeps it.
+	#[schemars(regex(pattern = "^[!-~]{1,128}$"))]
+	pub confirmation_id: String,
+}
+
+impl ConfirmedRequest {
+	pub fn read(mut details: Vec<Map<String, Value>>) -> Result<Self, UnknownDetails> {
+		let only = details.pop().ok_or(UnknownDetails)?;
+		if !details.is_empty() || only.get("revision") == Some(&Value::Null) {
+			return Err(UnknownDetails);
+		}
+		let request: Self = serde_json::from_value(Value::Object(only)).map_err(|_| UnknownDetails)?;
+		let needs_revision = request.operation == RequestOperation::UpdateDepartment;
+		let hash = &request.body_sha256;
+		if needs_revision != request.revision.is_some()
+			|| request.revision.is_some_and(|r| !(1..=HIGHEST).contains(&r.0))
+			|| !readable_id(&request.confirmation_id)
+			|| hash.len() != 64
+			|| !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+		{
+			return Err(UnknownDetails);
+		}
+		request.operation.arguments(&request.path)?;
+		Ok(request)
+	}
+}
+
+fn readable_id(id: &str) -> bool {
+	(1..=LONGEST_ID).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
 
 /// The one answer that a person confirmed. It is the only entry in the `authorization_details` of the token.
 ///
@@ -30,6 +155,7 @@ pub struct ConfirmedAnswer {
 	/// SHA-256 of the exact bytes of the request body, as 64 hexadecimal digits in lower case.
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub body_sha256: String,
+	#[schemars(extend("const" = "private_chat"))]
 	pub confirmed_by: ConfirmedBy,
 	/// Leads to the confirmation at the product that asked for it. Guild shows it in the audit list and does not
 	/// read anything from it. It has 1 to 128 visible ASCII characters.
@@ -44,20 +170,22 @@ pub enum DetailsType {
 	GuildAnswer,
 }
 
-/// How a person confirmed an answer.
+/// How a person confirmed an answer or a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfirmedBy {
 	/// By a message of their own in a private chat that NyxID ties to them. They wrote the answer there, or they
 	/// confirmed one that they were shown.
 	PrivateChat,
+	/// A person approved one exact request on a page.
+	Page,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]
 	#[schemars(skip)]
 	Unknown,
 }
 
-/// How a person confirmed an answer, and where to find that.
+/// How a person confirmed an answer or a request, and where to find that.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Confirmation {
 	pub by: ConfirmedBy,
@@ -67,7 +195,7 @@ pub struct Confirmation {
 
 /// The `authorization_details` say something that this version does not know, so the token does not count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the `authorization_details` are not one entry of the type `guild_answer` with exactly its fields")]
+#[error("the `authorization_details` are not one known entry with exactly its fields")]
 pub struct UnknownDetails;
 
 impl ConfirmedAnswer {
@@ -77,8 +205,8 @@ impl ConfirmedAnswer {
 		let Some(first) = details.next() else { return Ok(None) };
 		let only: Self = serde_json::from_value(Value::Object(first)).map_err(|_| UnknownDetails)?;
 		let id = &only.confirmation_id;
-		let readable = (1..=LONGEST_ID).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_graphic());
-		if details.next().is_some() || !readable || only.confirmed_by == ConfirmedBy::Unknown {
+		let readable = readable_id(id);
+		if details.next().is_some() || !readable || only.confirmed_by != ConfirmedBy::PrivateChat {
 			return Err(UnknownDetails);
 		}
 		Ok(Some(only))
@@ -161,6 +289,7 @@ mod tests {
 		for wrong in [
 			with("type", json!("guild_review")),
 			with("confirmed_by", json!("a_later_way")),
+			with("confirmed_by", json!("page")),
 			with("not_after", json!("2026-01-01T00:00:00Z")),
 			with("ask_revision", json!("1")),
 			with("workspace_id", json!("ask_01jgfj0000e8g9q8q8q8q8q8q8")),

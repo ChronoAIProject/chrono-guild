@@ -133,6 +133,17 @@ A person can answer an ask in their private chat. NyxID's server sees the confir
 - It lives for a minute at most. For a repeat, NyxID makes a new one for the same confirmation
 - `POST /oauth/introspect` answers with the same `authorization_details`. Guild asks each time, reads the entry from there, and takes no answer without it
 
+### Approval on a page
+
+NyxID can let a signed-in person approve [one exact set-up request](../security.md#one-request-approved-on-a-page). Keep the bytes on the server. Show the operation, workspace, target, current revision where required, and the complete effect of the body. For a public runtime include its name, visibility, principal and push address. Show every scope of a connection and every change to a department. Sign only after the person approves what they saw.
+
+- Issue an access token for Guild, valid for at most one minute, with the person's `sub`, `token_type` of `access`, `delegated` set to `true` and the `client_id` of a client in `GUILD_NYXID_REQUEST_CLIENTS`. This list is independent of the one for answers
+- Put exactly one `guild_request` entry in `authorization_details`. Build it from the stored request and the recorded approval. Set `confirmed_by` to `page`. Keep the same `confirmation_id` when issuing a fresh token for a lost response
+- For each call, including a repeat, Guild asks `POST /oauth/introspect` with its confidential client. Return `active: true`, the person's `sub`, `token_type: "access"`, the same `authorization_details` and the person's current `roles`. If the approval or token has ended, return `active: false`
+- To approve creating a `public` runtime or rotating its secret, the person's current `roles` must include the role named by `GUILD_NYXID_OPERATOR_ROLE`. Without that setting or that role there is no approval for either request. An earlier role in a token cannot supply it
+
+Give the token to the product's server. It sends the request to Guild and stores any signing secret from the response directly.
+
 ### Events for withdrawn access
 
 Guild remembers NyxID's answers for at most 60 seconds. An event ends that at once. If one is lost, the limits in [Security](../security.md#when-access-is-withdrawn) apply.

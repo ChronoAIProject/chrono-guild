@@ -645,7 +645,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<Page<Runtime>>),
 	op("createRuntime", Post, "/v1/runtimes", RUNTIMES, A::Subject, R::Key, "Register a runtime")
 		.person()
-		.notes("For `push`, the response holds the signing secret. It is not shown again. Only a platform administrator can create a `public` runtime.")
+		.notes("For `push`, the response holds the signing secret. Only a repeat with the same key returns it again. Only a platform administrator can create a `public` runtime.")
 		.body(of::<CreateRuntime>)
 		.created(of::<RuntimeAndSecret>)
 		.errors(&[E::LimitReached, E::AlreadyExists]),
@@ -668,7 +668,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Replace the signing secret",
 	)
 	.person()
-	.notes("During the overlap every push carries one signature for each secret.")
+	.notes("During the overlap every push carries one signature for each secret. A repeat with the same key returns the same secret. For a public runtime, approval on a page also needs a current platform administrator.")
 	.body(of::<RotateSecret>)
 	.ok(of::<IssuedSecret>)
 	.errors(&[E::LimitReached, E::InvalidState]),
@@ -698,7 +698,8 @@ pub const OPERATIONS: &[Operation] = &[
 	.person()
 	.notes("Delivery starts with the event that records the connection.")
 	.body(of::<PutConnection>)
-	.ok(of::<Connection>),
+	.ok(of::<Connection>)
+    .errors(&[E::IdempotencyConflict,E::IdempotencyInFlight]),
 	op(
 		"removeConnection",
 		Delete,

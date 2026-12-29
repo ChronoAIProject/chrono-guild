@@ -139,7 +139,7 @@ pub struct AuditRecord {
 	/// Why the workspace was stopped. Only for a `stopWorkspace` that changed something.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reason: Option<String>,
-	/// Only if the person was not signed in at a page, and a product showed that they confirmed this answer.
+	/// Only for an answer confirmed elsewhere or a request approved on a page.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub confirmation: Option<Confirmation>,
 }

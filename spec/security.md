@@ -14,6 +14,7 @@ A workspace is the tenant. A caller who is not a member, or not a connected runt
 | --- | --- | --- |
 | Person at the keyboard | Interactive NyxID access token | What their role allows |
 | Person who confirmed one answer elsewhere | Access token for [that answer](#an-answer-confirmed-elsewhere) | Give this answer to this ask |
+| Person who approved one request on a page | Access token for [that request](#one-request-approved-on-a-page) | Send this exact request |
 | Something that holds a person's NyxID identity | NyxID assertion | What the role allows, except operations that need a person |
 | Agent with a key of its own | Its NyxID agent key, sent to Guild or named in the assertion of the proxy | What that agent may do in this workspace, and nothing of its owner's |
 | Runtime | Its `principal` and `Acting-As` | What its connection's scopes allow, for its own agents |
@@ -24,7 +25,7 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 
 | Credential | Also required |
 | --- | --- |
-| Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts. If it has `authorization_details`, it is good for certain things only, and Guild takes it for [one confirmed answer](#an-answer-confirmed-elsewhere) or refuses it |
+| Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts. If it has `authorization_details`, it is good for certain things only, and Guild takes it for [one confirmed answer](#an-answer-confirmed-elsewhere) or [one approved request](#one-request-approved-on-a-page), or refuses it |
 | Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
 | Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions. It must say who made the call, with `principal_kind`. If it says that an agent called, it must name the agent key and its owner, and then the rules for an agent key hold. Without them it is refused, and never counts as the owner |
 | Agent key | NyxID's introspection says that it is active for Guild's service, or the proxy's assertion names it. Its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner. If a request has both an assertion that names a key and an access token or key, they must be the same key |
@@ -67,7 +68,7 @@ An access token counts as a signed-in person only if all of this holds.
 - It has none of `delegated`, `act`, `sa` and `relay`
 - NyxID confirms it at that moment, without any cache
 
-So a delegated token, a service account's token, a runner's token, an agent key and an assertion can never do what needs a person. A test covers each one. The only exception is a token for [one answer that the person confirmed](#an-answer-confirmed-elsewhere).
+A service account, a runner's ordinary token, an agent key or an assertion cannot prove that a person is there. A delegated token can carry [one confirmed answer](#an-answer-confirmed-elsewhere) or [one request approved on a page](#one-request-approved-on-a-page). Neither makes the caller a signed-in person.
 
 A token counts only as long as NyxID confirms it, and never past its own expiry. So give the clients for people a short token lifetime.
 
@@ -118,6 +119,52 @@ If NyxID does not answer, Guild refuses with `identity_unavailable`. The token o
 
 Send `confirmation_id` as the `Idempotency-Key`. If the first answer of Guild is lost, [the repeat](http.md#repeat-a-request-safely) gets it again, also with a new token for the same confirmation.
 
+### One request approved on a page
+
+A program can prepare a request and let a person approve it on a page of NyxID. NyxID shows the whole request, including who gets access and where events go. The program gets the response directly. This keeps a new signing secret out of the page.
+
+For example, a person approves this body of `updateDepartment`, without a line break at the end.
+
+```json
+{"name":"Support"}
+```
+
+The [token](integrations/nyxid.md#approval-on-a-page) has this one entry.
+
+```json
+"authorization_details": [
+	{
+		"type": "guild_request",
+		"operation": "updateDepartment",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/departments/dep_01jgfj0000e8g9q8q8q8q8q8q8",
+		"revision": 7,
+		"body_sha256": "907de762b51597f5ff13061d9379770e35010f1403d7351cb68d65de2503ff77",
+		"confirmed_by": "page",
+		"confirmation_id": "setup-7f3a"
+	}
+]
+```
+
+Only `createRuntime`, `rotateRuntimeSecret`, `putConnection`, `createDepartment` and `updateDepartment` take this approval. In [OpenAPI](openapi.json) they have `x-guild-request` set to true. A later version can add another operation without changing the form of the entry. An older server refuses what it does not know.
+
+| What has to hold | The answer if not |
+| --- | --- |
+| The access token passes [the usual checks](#which-tokens-count) and is delegated | `unauthenticated` |
+| Its client is in [`GUILD_NYXID_REQUEST_CLIENTS`](../docs/deployment.md). The list starts empty and is separate from the one for answers | `unauthenticated` |
+| There is one entry, with exactly the known fields and values. Only `page` counts. The operation and path agree. Only `updateDepartment` has a `revision` and it must have one | `unauthenticated` |
+| NyxID confirms the token and the same entry now, also on a repeat | `unauthenticated`, or `identity_unavailable` if it does not answer |
+| The program calls the approved operation | `person_required` for a call that needs a person, otherwise `forbidden` |
+| The path matches exactly, with no query. The body matches byte for byte. There is no `Acting-As` | `person_required` |
+| The program sends `confirmation_id` as `Idempotency-Key`, also with `putConnection`. Only for `updateDepartment` it sends `If-Match` with the quoted revision, here `"7"` | `person_required` |
+| The approved revision is still current when making the change | `revision_mismatch` |
+| A department change keeps or lowers each limit. It can add a ceiling. It cannot raise or remove one, or raise `max_concurrent_runs` above the default of 10 on creation | `person_required` |
+| The person has the rights for the call now. Approval to create a `public` runtime or rotate its secret needs a current platform administrator | As for someone signed in |
+
+The approval replaces only the proof that the person is present. All other checks still apply. The token cannot even read the result later. For a lost response, [repeat the same request](http.md#repeat-a-request-safely) with the same key, also with a new token for that approval. A repeat of `createRuntime` or `rotateRuntimeSecret` gets the very same signing secret if the original response carried one. No second secret is made.
+
+Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each approval. The [audit](#audit) records the person and the confirmation as `{"by":"page","id":"setup-7f3a"}`.
+
+
 ## Agents
 
 An agent has one lasting identity and no credentials in Guild. Work, comments and events never give it access. It reaches its own memory, files and services through NyxID with its own identity, so losing a run does not lose them and gaining a run does not add any.
@@ -128,7 +175,7 @@ Without `workspace_read`, an agent sees only work that it created or that it is 
 
 ## What needs a person
 
-A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough.
+A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough. For the five set-up calls above, [approval on a page](#one-request-approved-on-a-page) suffices. That approval never covers decisions, a change of review, a raised limit or a change of workspace membership.
 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
@@ -333,7 +380,7 @@ Push is the only outgoing request that a user can aim. [Delivery](delivery.md#ad
 
 ## Audit
 
-Every change to members, invitation links, departments, projects, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. If the workspace went to another owner, it holds both members and the workspace in `owner_change`, and also the erasure if it came with one. `fields` of the workspace's own record then has `owner`. For a [stopped workspace](#stop-a-workspace) it holds the reason. For an answer that a person [confirmed elsewhere](#an-answer-confirmed-elsewhere), `confirmation` says how, and where the product finds that. It never holds other content.
+Every change to members, invitation links, departments, projects, connections, runtimes, agents, triggers, limits and secrets writes an audit record in the same transaction. So does every refusal of such a change, if whoever asked is or was in the workspace or runs a runtime that is connected to it. Someone else gets `not_found` and leaves no record there. What Guild changes by itself is in the events and not in the audit, for example when it suspends a connection. `listAudit` shows a workspace's records to its admins, newest first, and `listOperatorAudit` shows what platform administrators did. A record holds the actor, the NyxID subject, the operation and the names of changed fields. For `moveAgent` it also holds the old and the new runtime in `moved`. If the workspace went to another owner, it holds both members and the workspace in `owner_change`, and also the erasure if it came with one. `fields` of the workspace's own record then has `owner`. For a [stopped workspace](#stop-a-workspace) it holds the reason. For an answer that a person [confirmed elsewhere](#an-answer-confirmed-elsewhere) or a [request approved on a page](#one-request-approved-on-a-page), `confirmation` says how, and where the product finds that. It never holds other content.
 
 ## Stop a workspace
 

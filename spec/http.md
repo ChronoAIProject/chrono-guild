@@ -4,20 +4,21 @@ The operations are in [openapi.json](openapi.json). This page holds the rules th
 
 ## Sign in
 
-Guild accepts four kinds of NyxID credential. It issues none of its own.
+Guild accepts five kinds of NyxID credential. It issues none of its own.
 
 | Token | Header | Proves |
 | --- | --- | --- |
 | Assertion that the NyxID proxy adds | `X-NyxID-Identity-Token` | Who the subject is. Not that a person is there |
 | NyxID access token | `Authorization: Bearer` | The subject. When its client is one that only people use, such as the web board, also that a person is there |
 | NyxID access token for one answer | `Authorization: Bearer` | That the subject [confirmed this answer](security.md#an-answer-confirmed-elsewhere) to an ask. Nothing else |
+| NyxID access token for one request | `Authorization: Bearer` | That the subject [approved this exact set-up request](security.md#one-request-approved-on-a-page) on a page |
 | NyxID agent key that is tied to an agent | `Authorization: Bearer` | Which agent it is. Never that a person is there |
 
 If both headers are present, they must name the same subject.
 
 Guild accepts an access token only if its `client_id` is on the deployment's list, such as the web board and the runner. An assertion must name Guild as the service it was made for. [Security](security.md#which-tokens-count) has the exact rules.
 
-Some operations need a person, and answer `person_required` without the second kind. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. They also give a person's own answer to an ask, for which the third kind is enough too. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
+Some operations need a person, and answer `person_required` without a sign-in or the matching approval. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. A person can confirm an answer to an ask elsewhere. For operations marked `x-guild-request`, a person can also approve the exact request on a page. Send its `confirmation_id` as `Idempotency-Key`, including for `putConnection`, which otherwise takes no key. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
 
 **Find the workspace.** Almost every address begins with the id of a workspace.
 

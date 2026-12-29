@@ -1,9 +1,11 @@
 # 5. Require proof of a person for some operations
 
-**Decision.** Everything that decides who has access, where events go, or how far agents may go needs a NyxID access token of a client that only people use, such as the web board. That covers workspaces, members, departments, runtimes, connections, triggers, their secrets, raised limits, relaxed reviews and every `decision`. The assertion from the NyxID proxy is not enough. Guild checks the token with NyxID at that moment.
+**Decision.** Everything that decides who has access, where events go or how far agents may go needs proof of a person's choice. Guild checks with NyxID at that moment. An assertion from a proxy alone cannot supply it.
 
-**Why.** A limit is only hard if an agent cannot lift it. An assertion says who the subject is. It does not say that a person is there, so it does not count for these operations. An agent that hits a limit must never be able to answer its own decision. An agent can also lead a department, so the rule covers every path that leads out of a stop, not only the answer.
+Normally the person signs in with a client that only people use, such as the web board. Two narrower proofs are available. A person can [confirm one answer](../../spec/security.md#an-answer-confirmed-elsewhere) in a private chat. On a page they can [approve one exact request](../../spec/security.md#one-request-approved-on-a-page) to register a runtime, rotate its secret, connect it or create or change a department. Each proof has its own list of clients, empty by default. The person's current rights still apply. A request approved on a page cannot raise a limit or relax a review.
 
-**Cost.** A page for people needs its own sign-in with NyxID. It cannot only go through the proxy. A person cannot answer a decision through a chat assistant alone. The assistant can link to the board. When NyxID is down, nobody can do these things.
+**Why.** A limit holds only if an agent cannot lift it. An assertion says who the subject is. The proof of one choice also says what the person approved. Guild can verify the exact call and its bytes. A product can receive a signing secret directly without putting the secret on the page.
 
-**What would change it.** A way for a person to approve one exact request, which Guild can verify.
+**Cost.** The issuer has to show and record the whole choice. The product must keep the approved bytes, send them unchanged and ask again if anything changes. If NyxID does not answer, Guild cannot use the approval.
+
+**What would change it.** Before adding another operation, decide what the person must see and which checks still need a signed-in person. An operation whose effect can change between approval and use needs a revision or another way to bind that choice.

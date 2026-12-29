@@ -1868,7 +1868,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: AnswerAsk = cx.body()?;
 	let (ask, read) = cx.ask_to_answer(&who).await?;
-	let confirmed = cx.call().caller.confirmed.as_ref();
+	let confirmed = cx.call().caller.approved_answer();
 	if matches!(who, Who::Member(_)) {
 		if confirmed.is_none() {
 			cx.need_person()?;

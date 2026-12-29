@@ -29,11 +29,20 @@ const OVERLAP_SECONDS: u32 = 86_400;
 impl Cx<'_> {
 	/// Only its owner may change a runtime. Its principal may not, because a stolen sign-in could then keep
 	/// itself in.
-	async fn owned_runtime(&mut self) -> Result<RuntimeDoc, Fault> {
+	pub(crate) async fn owned_runtime(&mut self) -> Result<RuntimeDoc, Fault> {
 		let id: RuntimeId = self.path_id("runtime_id")?;
 		let doc: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let subject = &self.call().caller.subject;
-		doc.filter(|doc| doc.runtime.owner_subject.as_ref() == Some(subject)).ok_or_else(not_found)
+		let owned = doc.filter(|doc| doc.runtime.owner_subject.as_ref() == Some(subject)).ok_or_else(not_found)?;
+		if self.call().caller.approved_request().is_some()
+			&& owned.runtime.visibility == RuntimeVisibility::Public
+			&& !self.call().caller.operator
+		{
+			return Err(forbidden(
+				"Only a platform administrator can approve replacing the secret of a public runtime.",
+			));
+		}
+		Ok(owned)
 	}
 
 	fn sealed_secret(&self, id: &RuntimeId, secret: &str) -> Result<SealedSecret, Fault> {

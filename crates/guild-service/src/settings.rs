@@ -396,6 +396,9 @@ pub struct Serve {
 	/// Those of the clients that may show that a person confirmed an answer elsewhere, such as in a private chat.
 	#[arg(long, env = "GUILD_NYXID_CONFIRMING_CLIENTS", value_delimiter = ',')]
 	nyxid_confirming_clients: Vec<String>,
+	/// Clients for which a person may approve one exact set-up request on a page.
+	#[arg(long, env = "GUILD_NYXID_REQUEST_CLIENTS", value_delimiter = ',')]
+	nyxid_request_clients: Vec<String>,
 	/// Service accounts whose tokens count, separated by commas.
 	#[arg(long, env = "GUILD_NYXID_SERVICE_ACCOUNTS", value_delimiter = ',')]
 	nyxid_service_accounts: Vec<String>,
@@ -513,6 +516,10 @@ impl Serve {
 		if !confirming_clients.is_subset(&clients) {
 			return Err("GUILD_NYXID_CONFIRMING_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
 		}
+		let request_clients = list(self.nyxid_request_clients);
+		if !request_clients.is_subset(&clients) {
+			return Err("GUILD_NYXID_REQUEST_CLIENTS names a client that GUILD_NYXID_CLIENTS does not".into());
+		}
 		if clients.is_empty() {
 			tracing::warn!("GUILD_NYXID_CLIENTS is empty, so no person can sign in");
 		}
@@ -553,6 +560,7 @@ impl Serve {
 			accepted,
 			people_clients,
 			confirming_clients,
+			request_clients,
 			operator_role: some(self.nyxid_operator_role),
 		};
 		let ring = Arc::default();

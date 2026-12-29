@@ -81,6 +81,10 @@ Steps marked **core** make the first integration. A CMA agent can then take work
 
 CMA needs no change to its public API for this. Everything can run inside the agent manager, beside its command worker.
 
+### Set up with approval on a page
+
+Where the deployment allows it, CMA can prepare the exact request for a platform administrator to register the public runtime. Follow [approval on a page](nyxid.md#approval-on-a-page). The server of CMA sends the approved bytes and stores the returned signing secret directly. A workspace admin can approve a connection or department in the same way. Each request needs its own approval. The runtime's service account keeps its ordinary role.
+
 ## How long a run may wait
 
 Guild has no longest time for a run. A run that waits with heartbeats stays active, and [Workers](../workers.md#how-long-a-run-may-wait) lists everything that ends it. For CMA this matters most:

@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | Did NyxID make this token for Guild? | `access_token` | [`NyxId::own`] |
 //! | Does the token still count, and who is it? | `confirm` | [`NyxId::ask`] |
-//! | Is the token for one answer that a person confirmed? | `AccessToken::details` | [`NyxId::own`] |
+//! | Is the token for one approved call? | `AccessToken::details` | [`NyxId::own`] |
 //! | Who made this call through NyxID? | `identity` | [`NyxId::assertion`] |
 //! | Which agent has this key? | `agent_key` | [`NyxId::ask_key`] |
 //! | What does the person call themselves, and what are their organizations? | `profile` | [`NyxId::profile`] |
@@ -31,7 +31,11 @@ use std::{
 };
 
 use axum::http::HeaderMap;
-use guild_contract::{confirmation::ConfirmedAnswer, error::ErrorCode, org::MyOrganization};
+use guild_contract::{
+	confirmation::{ConfirmedAnswer, ConfirmedRequest},
+	error::ErrorCode,
+	org::MyOrganization,
+};
 use guild_valkey::{Answers, Everything, Place, Valkey};
 use nyxid_client::{
 	Accepted, AccessToken, Agent, AgentKey, Client, Error, Holder, Refusal, Service, bearer, identity_token,
@@ -42,7 +46,7 @@ use tokio::sync::{Notify, OnceCell, OwnedSemaphorePermit, watch};
 use self::room::{Guesses, Places, Refusals};
 use crate::{
 	app::Shared,
-	auth::{Called, Caller, Named, Profile, display_name},
+	auth::{Approved, Called, Caller, Named, Profile, display_name},
 	fault::{Fault, refuse},
 	limits::Counts,
 	memberships::{Memberships, role},
@@ -69,6 +73,8 @@ pub struct Settings {
 	pub people_clients: BTreeSet<String>,
 	/// Those of the clients whose delegated tokens can carry an answer that a person confirmed.
 	pub confirming_clients: BTreeSet<String>,
+	/// Clients whose delegated tokens can carry one request approved on a page.
+	pub request_clients: BTreeSet<String>,
 	/// The NyxID role of a platform administrator.
 	pub operator_role: Option<String>,
 }
@@ -411,25 +417,30 @@ impl NyxId {
 		}
 	}
 
-	/// A token that NyxID made for Guild, and the one answer that it is good for if it is limited to that. A token with
+	/// A token that NyxID made for Guild, and the approval that it carries if it is limited to that. A token with
 	/// any other limit never gets further.
-	async fn own(&self, token: &str) -> Result<(AccessToken, Option<ConfirmedAnswer>), Fault> {
+	async fn own(&self, token: &str) -> Result<(AccessToken, Option<Approved>), Fault> {
 		let token = self.checked(self.library.access_token(&self.settings.accepted, token).await)?;
 		if token.details.is_empty() {
 			return Ok((token, None));
 		}
-		let listed = token.client.as_ref().is_some_and(|id| self.settings.confirming_clients.contains(id));
-		if !listed || token.holder != Holder::Delegated {
+		let listed = |clients: &BTreeSet<String>| {
+			token.holder == Holder::Delegated && token.client.as_ref().is_some_and(|id| clients.contains(id))
+		};
+		let approved = if listed(&self.settings.request_clients)
+			&& let Ok(request) = ConfirmedRequest::read(token.details.clone())
+		{
+			Approved::Request(request)
+		} else if listed(&self.settings.confirming_clients)
+			&& let Ok(Some(answer)) = ConfirmedAnswer::read(token.details.clone())
+		{
+			Approved::Answer(answer)
+		} else {
 			return Err(refused(
-				"The token is good for certain things only, and this Guild takes no such token from its client.",
+				"This Guild needs one known approval from a client listed for it. See `authorization_details`.",
 			));
-		}
-		match ConfirmedAnswer::read(token.details.clone()) {
-			Ok(confirmed) => Ok((token, confirmed)),
-			Err(_) => Err(refused(
-				"The token is for something that this version of Guild does not know. See `authorization_details`.",
-			)),
-		}
+		};
+		Ok((token, Some(approved)))
 	}
 
 	async fn access(
@@ -463,6 +474,9 @@ impl NyxId {
 			Answer::Refused => Err(ended()),
 			Answer::Active { operator, name } if person => {
 				Ok(Caller { name, person_present: changes, operator, ..caller })
+			}
+			Answer::Active { operator, name } if now && caller.approved_request().is_some() => {
+				Ok(Caller { operator, name, ..caller })
 			}
 			Answer::Active { .. } => Ok(caller),
 		}
@@ -817,6 +831,7 @@ mod tests {
 			accepted: Accepted::default(),
 			people_clients: BTreeSet::new(),
 			confirming_clients: BTreeSet::new(),
+			request_clients: BTreeSet::new(),
 			operator_role: None,
 		};
 		NyxId::new(library, settings, None)

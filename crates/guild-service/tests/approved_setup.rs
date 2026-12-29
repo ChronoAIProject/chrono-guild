@@ -1,0 +1,326 @@
+//! One exact request approved on a page. Two replicas use a stand-in for the identity provider.
+
+mod support;
+
+use guild_client::contract::{common::*, confirmation::body_digest, org::*, runtime::*};
+use reqwest::{Method, RequestBuilder};
+use serde_json::{Value, json};
+use support::{nyxid::NyxId, *};
+
+struct Page {
+	nyxid: NyxId,
+	guild: Guild,
+	office: Office,
+}
+
+fn entry(operation: &str, path: &str, body: &str, key: &str) -> Value {
+	json!({
+		"type": "guild_request", "operation": operation, "path": path,
+		"body_sha256": body_digest(body.as_bytes()), "confirmed_by": "page", "confirmation_id": key,
+	})
+}
+
+async fn response(request: RequestBuilder, status: u16, code: &str) -> Outcome<Value> {
+	let reply = request.send().await?;
+	let received = reply.status().as_u16();
+	let value: Value = serde_json::from_slice(&reply.bytes().await?)?;
+	assert_eq!(received, status, "expected {code}, got {}", value["code"]);
+	if status >= 400 {
+		assert_eq!(value["code"], code);
+	}
+	Ok(value)
+}
+
+fn claims(subject: &str, details: &Value) -> Value {
+	let mut claims = NyxId::confirmed_claims(subject, json!([details]));
+	claims["client_id"] = json!("setup");
+	claims
+}
+
+impl Page {
+	async fn open() -> Outcome<Self> {
+		let nyxid = NyxId::start().await?;
+		let mut guild = Guild::serve(&nyxid).await?;
+		guild.settings.extend([
+			("GUILD_NYXID_CLIENTS", "board,runner,chat,setup".into()),
+			("GUILD_NYXID_CONFIRMING_CLIENTS", "chat".into()),
+			("GUILD_NYXID_REQUEST_CLIENTS", "setup".into()),
+			("GUILD_NYXID_SERVICE_ACCOUNTS", "svc".into()),
+		]);
+		guild.add().await?;
+		guild.add().await?;
+		let callers = [client(&guild.url, &nyxid.person("alice")), client(&guild.url, &nyxid.service("svc"))];
+		let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+		Ok(Self { nyxid, guild, office })
+	}
+
+	fn send(&self, method: Method, path: &str, body: &str, key: &str) -> RequestBuilder {
+		reqwest::Client::new()
+			.request(method, format!("{}{path}", self.guild.url))
+			.header("content-type", "application/json")
+			.header("idempotency-key", key)
+			.body(body.to_owned())
+	}
+
+	fn approved(&self, method: Method, details: &Value, body: &str) -> RequestBuilder {
+		let path = details["path"].as_str().unwrap();
+		let key = details["confirmation_id"].as_str().unwrap();
+		let token = self.nyxid.sign(&claims("alice", details));
+		let call = self.send(method, path, body, key).bearer_auth(token);
+		match details.get("revision") {
+			Some(revision) => call.header("if-match", format!("\"{revision}\"")),
+			None => call,
+		}
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_approves_a_public_runtime_and_the_sender_can_recover_the_secret() -> Outcome {
+	let page = Page::open().await?;
+	let body = json!({"name":"Shared","visibility":"public","principal":"svc",
+        "delivery":{"type":"push","url":"https://example.org/events"}})
+	.to_string();
+	let first = entry("createRuntime", "/v1/runtimes", &body, "public-1");
+	let make = |details| page.approved(Method::POST, details, &body);
+	response(make(&first), 403, "forbidden").await?;
+	page.nyxid.make_operator("alice");
+	let approved = entry("createRuntime", "/v1/runtimes", &body, "public-2");
+	let made = response(make(&approved), 201, "").await?;
+	assert!(made["signing_secret"]["secret"].is_string());
+	let again = response(make(&approved), 201, "").await?;
+	assert!(made == again);
+	let id = made["runtime"]["id"].as_str().unwrap();
+	let path = format!("/v1/runtimes/{id}/rotate-secret");
+	let rotate = entry("rotateRuntimeSecret", &path, "{}", "rotate-1");
+	let send = || page.approved(Method::POST, &rotate, "{}");
+	let changed = response(send(), 200, "").await?;
+	assert!(changed["secret"].is_string() && changed["secret"] != made["signing_secret"]["secret"]);
+	assert!(response(send(), 200, "").await? == changed);
+
+	let current = page.nyxid.sign(&claims("alice", &approved));
+	let replay = || page.send(Method::POST, "/v1/runtimes", &body, "public-2").bearer_auth(&current);
+	assert!(response(replay(), 201, "").await? == made);
+	page.nyxid.remove_operator("alice");
+	response(replay(), 403, "forbidden").await?;
+	response(make(&approved), 403, "forbidden").await?;
+	let other = entry("createRuntime", "/v1/runtimes", &body, "public-3");
+	response(make(&other), 403, "forbidden").await?;
+	response(send(), 403, "forbidden").await?;
+	let next = entry("rotateRuntimeSecret", &path, "{}", "rotate-2");
+	response(page.approved(Method::POST, &next, "{}"), 403, "forbidden").await?;
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_repeats_only_its_first_answer_and_records_the_approval_once() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}/runtimes/{}", office.runtime_id);
+	let body = json!(PutConnection::new(vec![Scope::WorkPerform])).to_string();
+	let details = entry("putConnection", &path, &body, "connect-1");
+	let put = || page.approved(Method::PUT, &details, &body);
+	let changed = response(put(), 200, "").await?;
+	let next = PutConnection::new(vec![Scope::WorkPerform, Scope::AgentsManage]);
+	let current = office.person.put_connection(id, &office.runtime_id, &next).await?;
+	assert!(changed != json!(current));
+	assert_eq!(response(put(), 200, "").await?, changed);
+	assert_eq!(office.person.put_connection(id, &office.runtime_id, &next).await?, current);
+
+	let records = office.person.list_audit(id, &Default::default()).await?.items;
+	let record = records.iter().find(|r| r.confirmation.is_some()).unwrap();
+	assert_eq!(record.subject, "alice");
+	assert_eq!(record.operation, "putConnection");
+	assert_eq!(json!(record.confirmation), json!({"by":"page","id":"connect-1"}));
+	assert_eq!(records.iter().filter(|r| r.confirmation.is_some()).count(), 1);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_lower_department_limits_but_only_a_person_can_raise_them() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}/departments");
+	let mut team = json!({"name":"Desk","leader":Leader::Agent(office.agents[0].id.clone()),"routing":"open",
+        "max_concurrent_runs":11,"limits":{"max_depth":3,"max_spend_micros_per_root":160}});
+	let create = |body: &str| page.approved(Method::POST, &entry("createDepartment", &path, body, &random()), body);
+	response(create(&team.to_string()), 403, "person_required").await?;
+	team["max_concurrent_runs"] = json!(6);
+	let made = response(create(&team.to_string()), 201, "").await?;
+	let path = format!("{path}/{}", made["id"].as_str().unwrap());
+	let update = |change: Value, revision: u64| {
+		let body = change.to_string();
+		let mut details = entry("updateDepartment", &path, &body, &random());
+		details["revision"] = revision.into();
+		page.approved(Method::PATCH, &details, &body)
+	};
+	for change in [
+		json!({"max_concurrent_runs":7}),
+		json!({"limits":{"max_depth":null}}),
+		json!({"limits":{"max_depth":4}}),
+		json!({"limits":{"max_spend_micros_per_root":161,"max_depth":1}}),
+	] {
+		response(update(change, 1), 403, "person_required").await?;
+	}
+	let lower = json!({"max_concurrent_runs":4,"limits":{"max_depth":2,"max_runs_per_period":5}});
+	let changed = response(update(lower, 1), 200, "").await?;
+	assert_eq!(changed["revision"], 2);
+	assert_eq!(changed["limits"]["max_depth"], 2);
+	response(update(json!({"name":"Other"}), 1), 412, "revision_mismatch").await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	let body = r#"{"name":"Another"}"#;
+	let mut details = entry("updateDepartment", &path, body, "bob-1");
+	details["revision"] = json!(2);
+	let ask = || {
+		page.send(Method::PATCH, &path, body, "bob-1")
+			.header("if-match", "\"2\"")
+			.bearer_auth(page.nyxid.sign(&claims("bob", &details)))
+	};
+	response(ask(), 200, "").await?;
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	response(ask(), 403, "forbidden").await?;
+	office.person.remove_member(id, "bob").await?;
+	response(ask(), 404, "not_found").await?;
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
+	let page = Page::open().await?;
+	let path = "/v1/runtimes";
+	let body = r#"{"name":"Here","delivery":{"type":"stream"}}"#;
+	let key = "one";
+	let details = entry("createRuntime", path, body, key);
+	let good = claims("alice", &details);
+	let send = |token: &str| page.send(Method::POST, path, body, key).bearer_auth(token);
+	let token = page.nyxid.sign(&good);
+	let other = |path: &str, body: &str, key: &str| page.send(Method::POST, path, body, key).bearer_auth(&token);
+	let workspace = &page.office.workspace.id;
+	let teams = format!("/v1/workspaces/{workspace}/departments");
+	for call in [
+		other(&teams, body, key),
+		other("/v1/workspaces", body, key),
+		other("/v1/runtimes?extra=1", body, key),
+		other(path, &format!("{body}\n"), key),
+		other(path, body, "two"),
+		send(&token).header("acting-as", page.office.runtime_id.as_str()),
+		send(&token).header("acting-run", "run"),
+		send(&token).header("fencing-token", "1"),
+		send(&token).header("idempotency-key", "another"),
+		reqwest::Client::new()
+			.post(format!("{}{path}", page.guild.url))
+			.body(body)
+			.header("content-type", "application/json")
+			.bearer_auth(&token),
+		send(&token).header("if-match", "\"1\""),
+	] {
+		response(call, 403, "person_required").await?;
+	}
+	let read = page.send(Method::GET, path, "", key).bearer_auth(&token);
+	response(read, 403, "forbidden").await?;
+	for (field, value) in [
+		("client_id", json!("chat")),
+		("client_id", json!("runner")),
+		("delegated", json!(false)),
+		("exp", json!(1)),
+		("authorization_details", json!([details, details])),
+	] {
+		let mut changed = good.clone();
+		changed[field] = value;
+		response(send(&page.nyxid.sign(&changed)), 401, "unauthenticated").await?;
+	}
+	for (field, value) in [
+		("type", json!("guild_other")),
+		("operation", json!("updateWorkspace")),
+		("unknown", json!(true)),
+		("confirmed_by", json!("private_chat")),
+		("confirmed_by", json!("other")),
+		("revision", json!(1)),
+		("revision", Value::Null),
+		("confirmation_id", json!("")),
+		("confirmation_id", json!("a b")),
+		("confirmation_id", json!("a".repeat(129))),
+		("body_sha256", json!("other")),
+		("body_sha256", json!("A".repeat(64))),
+		("path", json!("/v1/workspaces")),
+		("path", json!("/v1/runtimes/")),
+		("path", json!("/v1/runtimes?extra=1")),
+	] {
+		let mut changed = details.clone();
+		changed[field] = value;
+		response(send(&page.nyxid.sign(&claims("alice", &changed))), 401, "unauthenticated").await?;
+	}
+	let withdrawn = page.nyxid.sign(&claims("alice", &details));
+	page.nyxid.revoke_token(&withdrawn);
+	response(send(&withdrawn), 401, "unauthenticated").await?;
+	let different = entry("createRuntime", path, body, "other");
+	for reported in [json!([]), json!([different])] {
+		let changed = page.nyxid.sign(&claims("alice", &details));
+		page.nyxid.says_details(&changed, reported);
+		response(send(&changed), 401, "unauthenticated").await?;
+	}
+	response(send(&token), 201, "").await?;
+	let request = page.approved(Method::POST, &entry("createRuntime", path, body, "fresh"), body);
+	page.nyxid.answer_instead(Some((503, "")));
+	response(request, 503, "identity_unavailable").await?;
+	page.nyxid.answer_instead(None);
+	page.nyxid.revoke_token(&token);
+	response(send(&token), 401, "unauthenticated").await?;
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_client_list_for_set_up_counts() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_NYXID_REQUEST_CLIENTS", "setup".into()));
+	assert!(guild.add().await.is_err(), "setup must be in GUILD_NYXID_CLIENTS");
+	guild.settings.extend([
+		("GUILD_NYXID_CLIENTS", "board,runner,setup".into()),
+		("GUILD_NYXID_REQUEST_CLIENTS", String::new()),
+		("GUILD_NYXID_CONFIRMING_CLIENTS", "setup".into()),
+	]);
+	guild.add().await?;
+	let path = "/v1/runtimes";
+	let body = r#"{"name":"Desk","delivery":{"type":"stream"}}"#;
+	let details = entry("createRuntime", path, body, "one");
+	let token = nyxid.sign(&claims("alice", &details));
+	let call = reqwest::Client::new()
+		.post(format!("{}{path}", guild.url))
+		.bearer_auth(token)
+		.header("content-type", "application/json")
+		.header("idempotency-key", "one")
+		.body(body);
+	response(call, 401, "unauthenticated").await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_binds_the_path_and_the_revision_before_any_replay() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}/departments");
+	let make = |name| json!({"name":name,"leader":Leader::Agent(office.agents[0].id.clone()),"routing":"open"});
+	let one = office.person.create_department(id, &serde_json::from_value(make("First"))?, &random()).await?;
+	let two = office.person.create_department(id, &serde_json::from_value(make("Second"))?, &random()).await?;
+	let here = format!("{path}/{}", one.id);
+	let there = format!("{path}/{}", two.id);
+	let body = r#"{"name":"Support"}"#;
+	let mut details = entry("updateDepartment", &here, body, "one");
+	let send = |request: &Value, target: &str| {
+		page.send(Method::PATCH, target, body, "one").bearer_auth(page.nyxid.sign(&claims("alice", request)))
+	};
+	response(send(&details, &here), 401, "unauthenticated").await?;
+	details["revision"] = json!(1);
+	response(send(&details, &here), 403, "person_required").await?;
+	response(send(&details, &there).header("if-match", "\"1\""), 403, "person_required").await?;
+	response(send(&details, &here).header("if-match", "\"2\""), 403, "person_required").await?;
+	let correct = || send(&details, &here).header("if-match", "\"1\"");
+	let saved = response(correct(), 200, "").await?;
+	assert_eq!(response(correct(), 200, "").await?, saved);
+	response(send(&details, &here).header("if-match", "\"2\""), 403, "person_required").await?;
+	assert_eq!(office.person.get_department(id, &two.id).await?, two);
+	page.guild.clean().await
+}
