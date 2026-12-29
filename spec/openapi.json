@@ -5192,7 +5192,7 @@
           "Work items"
         ],
         "summary": "Change a work item's description or plan",
-        "description": "The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. Raising or removing a limit, or changing a review that is already set, needs a signed-in person. So does every change while a decision is open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5436,7 +5436,7 @@
           "Work items"
         ],
         "summary": "Move a work item from the backlog to the queue, or start failed work again",
-        "description": "The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5561,7 +5561,7 @@
           "Work items"
         ],
         "summary": "Move a queued work item back to the backlog",
-        "description": "The work item's originator, its department leader, or an admin.",
+        "description": "The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5675,7 +5675,7 @@
           "Work items"
         ],
         "summary": "Assign or reassign a work item",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5942,7 +5942,7 @@
           "Work items"
         ],
         "summary": "End an authorization or time pause",
-        "description": "Only the runtime that paused, or a signed-in person. Refused while a decision is open. The work item's originator, its department leader, or an admin.",
+        "description": "Only the runtime that paused, or a signed-in person. Refused while a decision is open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6071,7 +6071,7 @@
           "Work items"
         ],
         "summary": "Cancel or reject a work item and its open descendants",
-        "description": "The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6210,7 +6210,7 @@
           "Work items"
         ],
         "summary": "Make a work item wait for another",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6332,7 +6332,7 @@
           "Work items"
         ],
         "summary": "Stop waiting for another work item",
-        "description": "The holder of the parent may also call this. An agent may remove only a blocker that an agent added. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "The holder of the parent may also call this. An agent may remove only a blocker that an agent added. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6456,7 +6456,7 @@
           "Comments and artifacts"
         ],
         "summary": "Let an agent take part in the conversation on a work item",
-        "description": "`participant_id` is the id of an agent, or of a department for all of its agents. The `access` of the agent must allow it, as for a question. The agent reads the work item and comments on it while it is open. This starts nobody. An agent cannot name itself. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "`participant_id` is the id of an agent, or of a department for all of its agents. The `access` of the agent must allow it, as for a question. The agent reads the work item and comments on it while it is open. This starts nobody. An agent cannot name itself. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6564,7 +6564,7 @@
           "Comments and artifacts"
         ],
         "summary": "Take an agent out of the conversation on a work item",
-        "description": "The agent's comments stay. If nothing else connects it with the work item, it cannot read it any more. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin.",
+        "description": "The agent's comments stay. If nothing else connects it with the work item, it cannot read it any more. While a decision is open it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8219,7 +8219,7 @@
           "Runs"
         ],
         "summary": "Send a message about work that is under way",
-        "description": "It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent.",
+        "description": "It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -9271,7 +9271,7 @@
           "Asks"
         ],
         "summary": "Withdraw a question",
-        "description": "An agent that asked may also call this while it holds the work item. Whoever asked the coordinator may withdraw that question. Only a `question` can be withdrawn. The work item's originator, its department leader, or an admin.",
+        "description": "An agent that asked may also call this while it holds the work item. Whoever asked the coordinator may withdraw that question. Only a `question` can be withdrawn. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",

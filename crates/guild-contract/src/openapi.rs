@@ -182,10 +182,12 @@ fn who(operation: &Operation) -> String {
 		Access::OrganizationAdmin => "An admin of the organization in NyxID.",
 		Access::Picker => "A service account that this deployment lets ask about people.",
 		Access::Reporter => "A service account that this deployment accepts spend from.",
-		Access::Planner => "The work item's originator, its department leader, or an admin.",
+		Access::Planner => {
+			"The work item's originator, its department leader, or an admin. A person needs the role `member` or higher."
+		}
 		Access::Receiver => "The agent that the message is put to. Without `recipient`, the worker.",
 		Access::Messenger => {
-			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent."
+			"The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher."
 		}
 	};
 	if let Some(approved) = RequestOperation::named(operation.id) {

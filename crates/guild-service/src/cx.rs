@@ -17,6 +17,7 @@ use guild_contract::{
 	org::*,
 	request,
 	runtime::*,
+	work::{Recipient, SendGuidance},
 };
 use nyxid_client::AgentKey;
 use serde::{Serialize, de::DeserializeOwned};
@@ -421,6 +422,17 @@ impl<'a> Cx<'a> {
 	pub async fn enter(&mut self) -> Result<Who, Fault> {
 		let who = self.come_in().await?;
 		self.may_go_on()?;
+		// Check here so that the same role is needed on a repeat. A worker can still reply to the requester.
+		if matches!(&who, Who::Member(member) if member.role < Role::Member) {
+			let planning = match self.call().operation.access {
+				Access::Planner => true,
+				Access::Messenger => self.body::<SendGuidance>()?.to == Recipient::Worker,
+				_ => false,
+			};
+			if planning {
+				return Err(refuse(ErrorCode::Forbidden, "This needs the role `member` or higher."));
+			}
+		}
 		Ok(who)
 	}
 

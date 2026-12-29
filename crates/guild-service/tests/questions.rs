@@ -183,6 +183,12 @@ async fn a_question_ends_with_whoever_can_answer_or_asked() -> Outcome {
 	let alice = Party::Member(office.workspace.escalation_contact.clone());
 	appoint(&office, Some(0)).await?;
 
+	let own = ask(&office, &bobs).await?;
+	add(&office, "bob", Role::Viewer).await?;
+	assert_eq!(code(bobs.cancel_ask(id, &own.id, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(office.person.cancel_ask(id, &own.id, &random()).await?.state, AskState::Canceled);
+	add(&office, "bob", Role::Member).await?;
+
 	// Another coordinator gets it with the same id.
 	let asked = ask(&office, &bobs).await?;
 	appoint(&office, Some(1)).await?;

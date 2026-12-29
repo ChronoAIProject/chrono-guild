@@ -655,6 +655,87 @@ async fn the_records_name_what_really_changed() -> Outcome {
 	setup.done().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_needs_the_member_role_again_to_repeat_a_change() -> Outcome {
+	let setup = Setup::new(&[("dan", Role::Member)]).await?;
+	let (id, alice, dan) = (&setup.id, setup.person("alice"), setup.person("dan"));
+	let plan = serde_json::from_value(json!({ "title": "First", "goal": "G" }))?;
+	let item = dan.create_work_item(id, &plan, &random()).await?;
+	let title = UpdateWorkItem { title: Some("Second".into()), ..Default::default() };
+	let note = SendGuidance { text: "Check the size".into(), to: Recipient::Worker, restart: false };
+	let (edit_key, send_key) = (random(), random());
+	let edit = async || dan.update_work_item(id, &item.id, item.revision, &title, &edit_key).await;
+	let send = async || dan.send_guidance(id, &item.id, &note, &send_key).await;
+	let (edited, sent) = (edit().await?, send().await?);
+
+	alice.put_member(id, "dan", &role(Role::Viewer)).await?;
+	assert_eq!(code(edit().await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(send().await), Some(ErrorCode::Forbidden));
+	alice.put_member(id, "dan", &role(Role::Member)).await?;
+	assert_eq!(edit().await?, edited);
+	assert_eq!(send().await?, sent);
+	setup.done().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_leader_and_admin_can_plan_work_after_its_author_becomes_a_viewer() -> Outcome {
+	let setup = Setup::new(&[("bob", Role::Admin), ("dan", Role::Member)]).await?;
+	let (id, bob, dan) = (&setup.id, setup.person("bob"), setup.person("dan"));
+	let (lead, agent) = (setup.agent_of("bob").await?, setup.agent_of("alice").await?);
+	let to = |agent: &Agent| Party::Agent(agent.id.clone());
+	let team = json!({ "name": "Desk", "leader": to(&lead), "members": [to(&agent)], "routing": "open" });
+	let team = bob.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let plan = json!({ "title": "T", "goal": "G", "department_id": team.id, "assignee": to(&agent), "start": true });
+	let item = dan.create_work_item(id, &serde_json::from_value(plan)?, &random()).await?.id;
+	let ask = dan.create_ask(id, &item, &question(to(&lead)), &random()).await?;
+	let worker = setup.runtime.as_agent(&agent.id);
+	let run = Held::from(&worker.claim_work_item(id, &item, &claim(None), &random()).await?);
+	bob.put_member(id, "dan", &role(Role::Viewer)).await?;
+
+	let resume = Resume { run_id: Some(run.run_id.clone()), note: String::new() };
+	let note = SendGuidance { text: "Try again".into(), to: Recipient::Worker, restart: true };
+	assert_eq!(code(dan.cancel_ask(id, &ask.id, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(dan.resume_work_item(id, &item, &resume, &random()).await), Some(ErrorCode::Forbidden));
+	assert_eq!(code(dan.send_guidance(id, &item, &note, &random()).await), Some(ErrorCode::Forbidden));
+	worker.heartbeat_run(&run, &Heartbeat::default()).await?;
+	assert_eq!(bob.cancel_ask(id, &ask.id, &random()).await?.state, AskState::Canceled);
+
+	let leader = setup.runtime.as_agent(&lead.id);
+	let now = dan.get_work_item(id, item.as_str()).await?;
+	let title = UpdateWorkItem { title: Some("Next".into()), ..Default::default() };
+	let edited = leader.update_work_item(id, &item, now.revision, &title, &random()).await?;
+	let change = UpdateWorkItem { title: Some("Last".into()), ..Default::default() };
+	bob.update_work_item(id, &item, edited.revision, &change, &random()).await?;
+	worker.heartbeat_run(&run, &Heartbeat::default()).await?;
+	bob.send_guidance(id, &item, &note, &random()).await?;
+	assert_eq!(code(worker.heartbeat_run(&run, &Heartbeat::default()).await), Some(ErrorCode::StaleFence));
+	let cancel = Close { outcome: CloseAs::Canceled, reason: "Done".into() };
+	assert_eq!(bob.close_work_item(id, &item, &cancel, &random()).await?.status, Status::Canceled);
+	setup.done().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_viewer_holding_a_run_can_still_reply_to_the_requester() -> Outcome {
+	let setup = Setup::new(&[("dan", Role::Member)]).await?;
+	let (id, alice, dan) = (&setup.id, setup.person("alice"), setup.person("dan"));
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	alice.put_connection(id, &setup.runtime_id, &scopes).await?;
+	let agent = setup.agent_of("alice").await?;
+	let requester = setup.runtime.as_agent(&agent.id);
+	let assignee = Party::Member(setup.member("alice", "dan").await?.id);
+	let plan = json!({ "title": "T", "goal": "G", "start": true, "assignee": assignee });
+	let item = requester.create_work_item(id, &serde_json::from_value(plan)?, &random()).await?.id;
+	let run = Held::from(&dan.claim_work_item(id, &item, &claim(None), &random()).await?);
+	alice.put_member(id, "dan", &role(Role::Viewer)).await?;
+	let note = SendGuidance { text: "Almost done".into(), to: Recipient::Requester, restart: false };
+	let key = random();
+	let sent = dan.send_guidance(id, &item, &note, &key).await?;
+	assert_eq!(sent.to, Some(agent.id));
+	assert_eq!(dan.send_guidance(id, &item, &note, &key).await?, sent);
+	dan.heartbeat_run(&run, &Heartbeat::default()).await?;
+	setup.done().await
+}
+
 /// Dan may only read now, and so his agent stops. Nobody switched it off, so nobody has to switch it on.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_agent_of_a_viewer_does_nothing_until_they_work_here_again() -> Outcome {

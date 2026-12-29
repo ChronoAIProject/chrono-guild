@@ -228,7 +228,7 @@ A platform administrator can make Guild forget one user, one organization or eve
 
 Only an owner can make someone an admin or an owner, or take that from them. An admin can still step down or leave by themselves. In a workspace of an organization, its admins can also make someone an admin and take that back, but not with an invitation link. Each of them is an admin of the organization in NyxID too. An admin there who is only a `member` here asks an owner, or uses [`recoverWorkspace`](#organizations).
 
-**Who gets a lower role.** If the escalation contact gets a role below `member`, someone else takes this place at once, and gets the open questions that were put to them. That is the admin who changed the role. If the person did it themselves, it is an owner.
+**Who gets a lower role.** Even the originator needs the role `member` or higher to plan work or send guidance to the worker, including on a repeat (`403 forbidden`). If the escalation contact gets a role below `member`, someone else takes this place at once, and gets the open questions that were put to them. That is the admin who changed the role. If the person did it themselves, it is an owner.
 
 **Everyone can leave,** with `removeMember` for themselves. That needs no role. So it also works for someone whose role [in NyxID](#organizations) is lower now or gone, and while NyxID does not say which one they have. They still have to be signed in. Only the last owner gets `invalid_state`, and makes someone else an owner first. The [same things end](workers.md#when-the-owner-leaves) as when an admin removes them. What someone else stopped or switched off stays as it is.
 

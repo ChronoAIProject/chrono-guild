@@ -130,6 +130,7 @@ checks! {
 	a_link_lets_a_person_join
 	a_new_owner_agrees_to_pay
 	an_admin_has_the_last_word
+	a_viewer_can_read_work_they_created_as_a_member
 	the_agent_of_a_viewer_does_nothing
 	labels_find_work
 	a_list_begins_at_either_end
@@ -2944,6 +2945,34 @@ async fn an_admin_has_the_last_word(kit: Arc<Kit>) -> Outcome {
 	bob.1.put_member(id, &alice.0.subject, &PutMember::new("First", Role::Admin)).await?;
 	let made = alice.1.put_member(id, &key(), &PutMember::new("Third", Role::Admin)).await;
 	refused("an admin who makes someone an admin", made, E::Forbidden)
+}
+
+async fn a_viewer_can_read_work_they_created_as_a_member(kit: Arc<Kit>) -> Outcome {
+	let (owner, (login, author)) = (&kit.person.1, &kit.other_person);
+	let id = &owner.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let set = async |role| owner.put_member(id, &login.subject, &PutMember::new("Author", role)).await;
+	set(Role::Member).await?;
+	let plan = CreateWorkItem { start: false, ..task(None) };
+	let created = author.create_work_item(id, &plan, &key()).await?;
+	set(Role::Viewer).await?;
+	let item = author.get_work_item(id, created.id.as_str()).await?;
+
+	let title = UpdateWorkItem { title: Some("New title".into()), ..Default::default() };
+	let note = SendGuidance { text: "Check the size".into(), to: Recipient::Worker, restart: false };
+	let cancel = Close { outcome: CloseAs::Canceled, reason: "No longer needed".into() };
+	let update = author.update_work_item(id, &item.id, item.revision, &title, &key()).await;
+	refused("a viewer changing the title", update, E::Forbidden)?;
+	refused("a viewer sending guidance", author.send_guidance(id, &item.id, &note, &key()).await, E::Forbidden)?;
+	refused("a viewer canceling work", author.close_work_item(id, &item.id, &cancel, &key()).await, E::Forbidden)?;
+	ensure!(author.get_work_item(id, item.id.as_str()).await? == item, "the work item changed");
+	let notes = owner.list_guidance(id, &item.id, &GuidanceQuery::default()).await?;
+	ensure!(notes.items.is_empty(), "the worker received guidance");
+
+	owner.update_work_item(id, &item.id, item.revision, &title, &key()).await?;
+	owner.send_guidance(id, &item.id, &note, &key()).await?;
+	let closed = owner.close_work_item(id, &item.id, &cancel, &key()).await?;
+	ensure!(closed.status == Status::Canceled, "the work item is still open");
+	Ok(())
 }
 
 async fn the_agent_of_a_viewer_does_nothing(kit: Arc<Kit>) -> Outcome {

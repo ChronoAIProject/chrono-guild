@@ -842,6 +842,7 @@ async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 		}
 		Access::Admin => Role::Admin,
 		Access::Member | Access::Worker => Role::Member,
+		// enter checks the role for planning and for guidance to the worker.
 		_ => Role::Viewer,
 	};
 	match cx.enter().await? {
