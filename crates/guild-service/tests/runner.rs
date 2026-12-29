@@ -32,7 +32,8 @@ use guild_client::contract::{
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, PutMember, Role, StopWorkspace, UpdateWorkspace},
 	runtime::{
-		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, Scope, UpdateAgent, UpdateRuntime,
+		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, RuntimeVisibility, Scope,
+		UpdateAgent, UpdateRuntime,
 	},
 	signing::{GITHUB_HEADER, sign_for_github},
 	trigger::Firing,
@@ -1301,6 +1302,55 @@ async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
 	let (voice, _) = text.split_once("<others-").unwrap();
 	assert!(voice.contains("`saved_input` holds the saved material"));
 	assert!(voice.contains("Whoever gave you this part wrote `work_item.goal`"));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_for_another_owner_does_not_get_saved_input() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (id, person) = (setup.office.workspace.id.clone(), setup.office.person.clone());
+	let runtime = person.get_runtime(&setup.office.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	person.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	person.put_member(&id, "other", &PutMember::new("Other", Role::Member)).await?;
+	setup
+		.again(|settings| {
+			let (_, worker) = settings.rsplit_once("[[agents]]").unwrap();
+			let shared = without(worker, &["id", "name", "owner"]);
+			settings
+				+ "[[agents]]\nid = \"extra\"\nname = \"Extra\"\nowner = \"other\"\noffered_by = \"workspace\"\n"
+				+ &shared
+		})
+		.await?;
+	let other = until("the other owner's agent registers", 30, async || {
+		let agents = person.list_agents(&id, &Default::default()).await?.items;
+		Ok(agents.into_iter().find(|a| a.external_id == "extra"))
+	})
+	.await?;
+	assert_ne!(other.owner, setup.office.agents[0].owner);
+
+	let input = json!({ "sign": "blue", "letters": "white" });
+	let goal = json!([
+		["write", "told.json", "$told"],
+		["write", "text.txt", "$text"],
+		["tool", "finish", { "summary": "Checked" }],
+	]);
+	let root =
+		CreateWorkItem { goal: give_part(&other.id, goal).to_string(), input: Some(input), ..setup.office.task(0) };
+	let root = person.create_work_item(&id, &root, &random()).await?;
+	setup.reach(&root.id, Status::Completed, 60).await?;
+	let part = only_part(&setup, &root).await?;
+	assert_eq!(part.input, None);
+	assert_eq!(json!(part.extensions), json!({ "guild-runner/input-from": { "passed_on": false } }));
+	let told: Value = serde_json::from_str(&setup.committed(&part, "told.json"))?;
+	assert!(told["work_item"].get("input").is_none());
+	assert!(told["work_item"]["extensions"].get("guild-runner/input-from").is_none());
+	let text = setup.committed(&part, "text.txt");
+	let (voice, _) = text.split_once("<others-").unwrap();
+	assert!(voice.lines().any(|line| line == "Material was saved above this work item. Whoever gave you this part did not pass it on. Ask them if you need it."));
+	for hidden in ["blue", "white", root.id.as_str(), &root.key, root.originator.as_str(), "saved_input"] {
+		assert!(!text.contains(hidden), "{hidden} in {text}");
+	}
 	setup.clean().await
 }
 
