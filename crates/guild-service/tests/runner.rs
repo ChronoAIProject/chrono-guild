@@ -2501,7 +2501,10 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 			[["tool", "review", { "approve": true }]],
 		],
 	});
-	let give = |who: &AgentId| json!(["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": worker, "reviewer": who }]);
+	let give = |who: &AgentId| {
+		let part = json!({ "title": "Write", "goal": write.to_string(), "to": worker, "reviewer": who });
+		json!(["tool", "give_work", part])
+	};
 	let goal = json!({
 		"first": [
 			give(worker), ["write", "refused.txt", "$give_work"],
@@ -2510,12 +2513,12 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 		"again": look_at_part(),
 	});
 	let root = setup.give(0, goal).await?;
-	let refused = setup.wait_for_file(&root.id, "refused.txt").await?;
-	assert_eq!(
-		fs::read_to_string(refused)?,
-		"refused: No part was created because nobody reviews their own work, so give the part to somebody else or name another reviewer."
-	);
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	assert_eq!(
+		setup.committed(&done, "refused.txt"),
+		"refused: No part was created because nobody reviews their own work, so give the part to somebody else \
+		or name another reviewer."
+	);
 	let part = only_part(&setup, &done).await?;
 	let reviewer = Party::Agent(reviewer.clone());
 	assert_eq!(part.review, ReviewPolicy::Reviewer { reviewer: reviewer.clone() });
@@ -2529,7 +2532,9 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 	assert_eq!(look["work_item"]["result"]["summary"], "Short version");
 	let answers = look["earlier_questions"].as_array().unwrap();
 	assert_eq!(answers.len(), 2);
+	assert_eq!(answers[0]["answer"]["verdict"], "request_changes");
 	assert_eq!(answers[1]["answer"]["verdict"], "approve");
+	assert_eq!(answers[1]["question"]["run_id"], json!(runs[1].id));
 	assert_eq!(
 		look["accepted"],
 		json!({
@@ -2537,6 +2542,40 @@ async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 			"run": { "id": runs[1].id, "holder": worker, "ended_at": runs[1].ended_at },
 		})
 	);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn give_work_explains_a_missing_or_private_reviewer() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let runtime = person.get_runtime(&setup.office.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	person.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	person.put_member(id, "other", &PutMember::new("Other", Role::Member)).await?;
+	let agent = serde_json::from_value(json!({ "name": "Private", "owner": NewAgentOwner::Person("other".into()) }))?;
+	let private = setup.office.runtime.put_agent(id, &runtime.id, "private", &agent).await?.id;
+	let worker = &setup.office.agents[1].id;
+	let goal = json!([
+		["tool", "give_work", { "title": "Write", "goal": "Write", "to": worker, "reviewer": "agt_01k6z0000000000000000000aa" }],
+		["write", "missing.txt", "$give_work"],
+		["tool", "give_work", { "title": "Write", "goal": "Write", "to": worker, "reviewer": private }],
+		["write", "private.txt", "$give_work"],
+		["tool", "give_work", { "title": "Write", "goal": "Write", "to": private }],
+		["write", "worker.txt", "$give_work"],
+		["tool", "finish", { "summary": "No part created" }],
+	]);
+	let done = setup.reach(&setup.give(0, goal).await?.id, Status::Completed, 60).await?;
+	assert_eq!(
+		setup.committed(&done, "missing.txt"),
+		"refused: No part was created because `reviewer` is not an active agent or member of this workspace, \
+		so choose another agent from `directory` or leave `reviewer` out."
+	);
+	assert_eq!(
+		setup.committed(&done, "private.txt"),
+		"refused: No part was created because Guild refused `to` or `reviewer`, so choose another agent for one of them."
+	);
+	assert!(setup.committed(&done, "worker.txt").starts_with("refused: forbidden (403)"));
 	setup.clean().await
 }
 
@@ -2569,6 +2608,8 @@ async fn a_lead_sees_who_accepted_a_part_after_a_stop() -> Outcome {
 	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
 	let runs = setup.runs(&part.id).await?;
 	assert_eq!(runs.len(), 1);
+	assert_eq!(look["earlier_questions"][0]["by_you"], true);
+	assert_eq!(look["earlier_questions"][0]["answer"]["verdict"], "request_changes");
 	assert_eq!(look["work_item"]["result"], json!(runs[0].result));
 	assert_eq!(
 		look["accepted"],

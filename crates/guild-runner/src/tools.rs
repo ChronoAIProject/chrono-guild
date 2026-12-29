@@ -19,7 +19,9 @@ use axum::{
 };
 use guild_client::{
 	Client, Held,
-	contract::{ask::*, common::*, ids::*, lifecycle::Status, runtime::AgentQuery, values::*, work::*},
+	contract::{
+		ask::*, common::*, error::ErrorCode, ids::*, lifecycle::Status, runtime::AgentQuery, values::*, work::*,
+	},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -291,7 +293,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		),
 		tool(
 			"look",
-			"Read a work item with its status, result and newest comments, and with the questions about it that have an answer. Where `for_you` is true, the comment names you.",
+			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
 			json!({
 				"work_item": text("Its id. Leave it out for the one that you work on"),
 				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
@@ -353,7 +355,7 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. You hear when it ends. Use `wait` for `children` before you finish, and do not stay to look at it again and again. While your turn goes on, you may get no other work, also if that part needs you.",
+				"Create a part of this work for somebody else. If your goal calls for independent review, set `reviewer` here. Use `wait` for `children` before you finish so you are free if the part needs you. Do not check again and again. You hear when it ends. Then use `look` to see who accepted the result.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
@@ -384,6 +386,7 @@ fn offered(task: &Task) -> Vec<Value> {
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
 					"to": text(who),
+					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself. Whoever reviews it cannot work on it or any part below it. Leave out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -475,6 +478,8 @@ struct Fields {
 	#[serde(default)]
 	blocked_by: Vec<WorkItemId>,
 	pass_material: Option<bool>,
+	#[serde(default, deserialize_with = "provided")]
+	reviewer: Option<Value>,
 	name: Option<String>,
 	uri: Option<String>,
 	#[serde(default)]
@@ -485,6 +490,10 @@ struct Fields {
 	about: Option<String>,
 	next: Option<String>,
 	comments_before: Option<String>,
+}
+
+fn provided<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
+	Value::deserialize(input).map(Some)
 }
 
 fn given(value: Option<String>, name: &str) -> Result<String, Failure> {
@@ -608,6 +617,9 @@ async fn call_once(
 		return Err(format!("there is no tool `{name}` here").into());
 	}
 	let f = given_fields;
+	if name != "give_work" && f.reviewer.is_some() {
+		return Err("Only `give_work` takes a `reviewer`.".into());
+	}
 	if name != "finish" && f.values.is_some() {
 		return Err(format!("`{name}` takes no `values`, only `finish` does. Say here in words what matters").into());
 	}
@@ -678,7 +690,7 @@ async fn call_once(
 			let prepare = async {
 				let pass = f.pass_material;
 				let parent = read(own()?).await?;
-				let mut body = part(&parent.id, f)?;
+				let mut body = part(&parent.id, f, &desk.agent)?;
 				let same = match (&body.assignee, pass, &parent.input) {
 					(Some(Assignee::Agent(to)), None, Some(_)) if !held_back(&parent) => {
 						same_owner(guild, desk, to, patience).await?
@@ -696,7 +708,7 @@ async fn call_once(
 			let create = guild.settle(patience, |c: Client| async move {
 				desk.client(c).create_work_item(id, &request.body, key).await
 			});
-			let made = within(patience, create).await?;
+			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body.review))?;
 			let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
 			if let Some(material) = request.material {
 				answer["material"] = material.into();
@@ -747,9 +759,36 @@ async fn call_once(
 				comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, f.comments_before).await?;
 				return Ok(told);
 			}
-			prompt::show_work(&mut told, &read(at).await?);
-			comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, None).await?;
-			earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
+			let item = read(at).await?;
+			prompt::show_work(&mut told, &item);
+			let completed = item.status == Status::Completed;
+			let private = |error: &Failure| {
+				matches!(
+					error.downcast_ref().and_then(guild_client::Error::code),
+					Some(ErrorCode::NotFound | ErrorCode::Forbidden)
+				)
+			};
+			if let Err(error) = comments::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent, None).await {
+				if !completed || !private(&error) {
+					return Err(error);
+				}
+				told["comments_note"] = "You cannot read the comments on this work item.".into();
+			}
+			let asks = earlier::add(&mut told, guild, |c| desk.client(c), id, at, &desk.agent).await?;
+			if completed {
+				let list = |c: Client, cursor| async move {
+					desk.client(c).list_runs(id, at, &PageQuery { limit: Some(200), cursor }).await
+				};
+				let runs = match guild.every(patience, list).await {
+					Ok(runs) => Some(runs),
+					Err(error) if private(&error) => None,
+					Err(error) => return Err(error),
+				};
+				match earlier::accepted(&item, asks.as_deref(), runs.as_deref(), &desk.agent) {
+					Ok(value) => told["accepted"] = value,
+					Err(note) => told["accepted_note"] = note.into(),
+				}
+			}
 			Ok(told)
 		}
 		"overview" => {
@@ -900,7 +939,39 @@ fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Res
 	}
 }
 
-fn part(parent: &WorkItemId, f: Fields) -> Result<CreateWorkItem, Failure> {
+fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
+	let Some(guild_client::Error::Refused(refusal)) = error.downcast_ref() else { return error };
+	let problem = &refusal.problem;
+	let field = problem.errors.iter().find(|e| e.field == "/review/reviewer/id");
+	match (problem.code, field) {
+		(ErrorCode::InvalidRequest, Some(wrong)) => format!(
+			"No part was created because `reviewer` {}, so choose another agent from `directory` or leave `reviewer` out.",
+			wrong.message
+		)
+		.into(),
+		(ErrorCode::NotIndependent, _) => "No part was created because nobody reviews their own work, so give \
+			the part to somebody else or name another reviewer."
+			.into(),
+		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => {
+			"No part was created because Guild refused `to` or `reviewer`, so choose another agent for one of them."
+				.into()
+		}
+		_ => error,
+	}
+}
+
+fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkItem, Failure> {
+	let review = match f.reviewer {
+		None => ReviewPolicy::None,
+		Some(value) => {
+			let id = if value == "me" {
+				agent.clone()
+			} else {
+				serde_json::from_value(value).map_err(|_| "`reviewer` must be one agent id (`agt_…`) or `me`.")?
+			};
+			ReviewPolicy::Reviewer { reviewer: Party::Agent(id) }
+		}
+	};
 	Ok(CreateWorkItem {
 		title: given(f.title, "title")?,
 		goal: given(f.goal, "goal")?,
@@ -917,7 +988,7 @@ fn part(parent: &WorkItemId, f: Fields) -> Result<CreateWorkItem, Failure> {
 		originator_subject: None,
 		creator_ref: None,
 		follows_id: None,
-		review: Default::default(),
+		review,
 		due_at: None,
 		not_before: None,
 		resources: vec![],
@@ -985,11 +1056,27 @@ pub mod tests {
 	}
 
 	#[test]
+	fn a_part_needs_no_review_unless_the_lead_asks_for_one() {
+		let parent = work_item();
+		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let mut fields = json!({ "title": "Sign", "goal": "Paint it", "to": parent.originator });
+		let make = |fields: &Value| part(&parent.id, serde_json::from_value(fields.clone()).unwrap(), &agent);
+		assert_eq!(make(&fields).unwrap().review, ReviewPolicy::None);
+		for wrong in
+			[json!(parent.originator), json!("dep_01k6z0000000000000000000aa"), json!("team"), json!(true), Value::Null]
+		{
+			fields["reviewer"] = wrong;
+			assert_eq!(make(&fields).unwrap_err().to_string(), "`reviewer` must be one agent id (`agt_…`) or `me`.");
+		}
+	}
+
+	#[test]
 	fn a_part_carries_only_the_input_and_its_source() {
 		let mut parent = work_item();
 		let make = |parent: &WorkItem| {
 			let fields = json!({ "title": "Sign", "goal": "Paint it", "to": parent.originator });
-			part(&parent.id, serde_json::from_value(fields).unwrap()).unwrap()
+			let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+			part(&parent.id, serde_json::from_value(fields).unwrap(), &agent).unwrap()
 		};
 		let source = json!({ "work_item": parent.id, "key": parent.key, "created_by": parent.created_by });
 		let earlier = json!({ "key": "T-0", "extra": [] });

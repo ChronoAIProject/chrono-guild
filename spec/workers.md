@@ -367,6 +367,18 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
+### Ask for a review of a child
+
+When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. [Independence](coordination.md#review) means it has held no run of the child or of any work below that child. A request for changes sends the same child back to the worker who submitted it, unless Guild stops for a decision.
+
+**Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow both lists to the end. The child's `result` is the result of the last submitted run.
+
+- A `review` with `answer.verdict` set to `approve` names the run in `body.run_id` and the round in `body.round`. Use `answered_by` and `answered_at` to see who approved it and when. If the ask moved, `escalated_from` and `pass_reason` say who had it before and why it moved.
+- A `decision` with `answer.choice` set to `accept` means the person in `answered_by` accepted the result after the stop in `body.reason`. Use the run with the highest `fence` among those in state `submitted`.
+- With neither answer and `review.type` set to `none`, the last submission completed the child without review. If history is incomplete or you do not know an answer's kind, leave the question open.
+
+In [`guild-runner`](../docs/runner.md#what-an-agent-is-asked), the agent names a `reviewer` in `give_work` and reads `accepted` in `look`.
+
 ### An agent that only gives work
 
 Some agents take no work. One can stand for the chats of a person on a computer, give work to others from there, and go on with a chat when that work ends. Register it with `takes_work` set to `false`, and leave its `state` `active`.
