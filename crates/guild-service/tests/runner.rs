@@ -1256,6 +1256,57 @@ async fn a_part_waits_for_another_one_and_gets_its_result() -> Outcome {
 	setup.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_part_gets_the_saved_input_separately_from_the_goal() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, person) = (&setup.office.workspace.id, &setup.office.person);
+	let second = &setup.office.agents[1].id;
+	let input = json!({ "sign": "blue", "letters": "white", "notes": [] });
+	let goal = json!([
+		["say", "The sign is red"],
+		["write", "told.json", "$told"],
+		["write", "text.txt", "$text"],
+		["tool", "look", { "work_item": "$work.parent_id" }],
+		["write", "look.txt", "$look"],
+		["tool", "finish", { "summary": "Checked" }],
+	])
+	.to_string();
+	let lead = json!({
+		"first": [
+			["tool", "give_work", { "title": "Check", "goal": goal, "to": second, "input": "red" }],
+			["write", "refused.txt", "$give_work"],
+			["tool", "give_work", { "title": "Check", "goal": goal, "to": second }],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let task = CreateWorkItem { goal: lead.to_string(), input: Some(input.clone()), ..setup.office.task(0) };
+	let root = person.create_work_item(id, &task, &random()).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let query = WorkItemQuery { parent_id: Some(root.id.clone()), ..Default::default() };
+	let parts = person.list_work_items(id, &query).await?.items;
+	assert_eq!(parts.len(), 1);
+	let part = &parts[0];
+	assert_eq!(part.input, task.input);
+	let source = json!({ "work_item": root.id, "key": root.key, "created_by": root.created_by });
+	assert_eq!(json!(part.extensions), json!({ "guild-runner/input-from": source }));
+	assert!(setup.committed(&done, "refused.txt").starts_with("refused: unknown field `input`"));
+	assert!(setup.committed(part, "look.txt").starts_with("refused: not_found (404)"));
+
+	let told: Value = serde_json::from_str(&setup.committed(part, "told.json"))?;
+	assert_eq!(told["saved_input"], json!({ "from": source, "input": input }));
+	assert_eq!(told["work_item"]["goal"], goal);
+	assert!(told["work_item"].get("input").is_none());
+	assert!(told["work_item"]["extensions"].get("guild-runner/input-from").is_none());
+	let text = setup.committed(part, "text.txt");
+	assert_eq!(text.matches("blue").count(), 1);
+	assert_eq!(text.matches("The sign is red").count(), 1);
+	let (voice, _) = text.split_once("<others-").unwrap();
+	assert!(voice.contains("`saved_input` holds the saved material"));
+	assert!(voice.contains("Whoever gave you this part wrote `work_item.goal`"));
+	setup.clean().await
+}
+
 /// What the runner says at the start of a run if other parts go on.
 const STILL_OPEN: &str = "Some parts that you gave away have not ended yet";
 
