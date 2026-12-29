@@ -163,7 +163,9 @@ Guild checks independence when the review starts, before an ask moves to someone
 
 A signed-in person can replace the reviewer during a review by changing `review`. The open ask is canceled, and a new one starts with the same round. Use this when a reviewer is away. Guild refuses `none` at this point, because it would leave a result that nobody accepts. To accept it yourself, name yourself as the reviewer and approve.
 
-`request_changes` returns the work item to the worker that submitted it, with the feedback and its `continuation`. At `max_revisions`, Guild stores the feedback, stops and asks a person.
+`request_changes` sends the work item back to the agent, person or department it was assigned to. In a department with `open` routing, another eligible agent can claim it.
+
+Whoever claims the work item can read the feedback in the answered review ask. The briefing includes only the `continuation` that worker last saved for this work item, if any. At `max_revisions`, Guild stores the feedback, stops and asks a person.
 
 An agent has one hour to review. After that, or if the reviewer leaves, the escalation contact reviews. If the reviewer is an agent that is paused or switched off, the contact reviews at once.
 

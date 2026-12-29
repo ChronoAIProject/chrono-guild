@@ -369,7 +369,7 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 ### Ask for a review of a child
 
-When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. [Independence](coordination.md#review) means it has held no run of the child or of any work below that child. A request for changes sends the same child back to the worker who submitted it, unless Guild stops for a decision.
+When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child. A [request for changes](coordination.md#review) sends the child back to its assigned worker or department unless Guild stops for a decision.
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 

@@ -388,7 +388,7 @@ fn offered(task: &Task) -> Vec<Value> {
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
 					"to": text(who),
-					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. Whoever reviews it cannot work on it or any part below it. Leave out for no review"),
+					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -951,8 +951,9 @@ fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 			wrong.message
 		)
 		.into(),
-		(ErrorCode::NotIndependent, _) => "No part was created because nobody reviews their own work, so give \
-			the part to somebody else or name another reviewer."
+		(ErrorCode::NotIndependent, _) => "No part was created. If `to` reviews your work or any work above it, give \
+			the part to somebody else. If `to` is only this part's reviewer, you can also name another reviewer or \
+			leave `reviewer` out."
 			.into(),
 		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => format!(
 			"No part was created. {} This may concern `to` or `reviewer`, so choose another agent for one of them.",
