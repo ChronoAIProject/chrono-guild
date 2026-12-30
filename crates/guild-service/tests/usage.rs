@@ -677,3 +677,227 @@ async fn a_root_keeps_to_its_limit_whatever_the_counts_hold() -> Outcome {
 	}
 	guild.clean().await
 }
+
+fn stats(by: WorkStatsBy) -> WorkStatsQuery {
+	WorkStatsQuery { by, from: None, to: None, all: Some(true), id: None, limit: None, cursor: None }
+}
+
+fn submit() -> Submit {
+	let result = Submission { summary: "Done".into(), output: None };
+	Submit { result, artifacts: vec![], model: None, usage: None, continuation: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_count_only_leaves_and_use_the_department_at_closure() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let place = place(&guild).await?;
+	let office = &place.office;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let agent = stats(WorkStatsBy::Agent);
+	let department = stats(WorkStatsBy::Department);
+	assert_eq!(code(office.worker(0).get_work_stats(id, &agent).await), Some(ErrorCode::Forbidden));
+	assert_eq!(
+		code(office.runtime.as_runtime(&office.runtime_id).get_work_stats(id, &agent).await),
+		Some(ErrorCode::Forbidden)
+	);
+	assert!(person.get_work_stats(id, &agent).await?.items.is_empty());
+
+	let [root, part, own] = &place.runs;
+	office.worker(0).submit_run(part, &submit(), &random()).await?;
+	office.worker(1).submit_run(root, &submit(), &random()).await?;
+	office.worker(1).submit_run(own, &submit(), &random()).await?;
+	let rows = person.get_work_stats(id, &agent).await?;
+	let viewer = client(&guild.url, "dev-person-viewer");
+	assert_eq!(code(viewer.get_work_stats(id, &agent).await), Some(ErrorCode::NotFound));
+	person.put_member(id, "viewer", &PutMember::new("Viewer", Role::Viewer)).await?;
+	assert_eq!(rows, viewer.get_work_stats(id, &agent).await?);
+	assert_eq!(rows.items.len(), 2);
+	for row in &rows.items {
+		assert_eq!((row.completed, row.timed), (1, 1));
+		assert_eq!(row.mean_ms, row.median_ms);
+		assert!(!row.name.is_empty());
+	}
+	let first = person.get_work_stats(id, &WorkStatsQuery { limit: Some(1), ..agent.clone() }).await?;
+	assert_eq!(first.items, rows.items[..1]);
+	assert!(first.next_cursor.is_some());
+	let next = WorkStatsQuery { cursor: first.next_cursor, limit: Some(1), ..agent.clone() };
+	let last = person.get_work_stats(id, &next).await?;
+	assert_eq!(last.items, rows.items[1..]);
+	assert_eq!(last.next_cursor, None);
+	let rows = person.get_work_stats(id, &department).await?.items;
+	assert_eq!(rows.len(), 2);
+	assert_eq!((&*rows[0].id, &*rows[0].name, rows[0].completed), (place.department.as_str(), "Research", 1));
+	assert_eq!((&*rows[1].id, rows[1].completed), ("unattributed", 1));
+	let only = WorkStatsQuery { id: Some(place.department.to_string()), ..department };
+	assert_eq!(person.get_work_stats(id, &only).await?.items, rows[..1]);
+	let scope = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkspaceRead]);
+	person.put_connection(id, &office.runtime_id, &scope).await?;
+	let runtime = office.runtime.as_runtime(&office.runtime_id);
+	assert_eq!(runtime.get_work_stats(id, &only).await?.items, rows[..1]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_keep_a_persons_work_separate_and_do_not_start_the_clock() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, .. } = place(&guild).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let assignee = Some(Assignee::Member(office.workspace.escalation_contact.clone()));
+	let task = CreateWorkItem { assignee, ..office.task(0) };
+	let item = person.create_work_item(id, &task, &random()).await?;
+	let held = take(person, id, &item).await?;
+	let done = person.submit_run(&held, &submit(), &random()).await?;
+	assert_eq!(done.first_agent_started_at, None);
+	let rows = person.get_work_stats(id, &stats(WorkStatsBy::Agent)).await?.items;
+	assert_eq!(rows.len(), 1);
+	let row = &rows[0];
+	assert_eq!((&*row.id, row.completed, row.timed, row.mean_ms, row.median_ms), ("unattributed", 1, 0, None, None));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_wait_for_writers_and_recover_an_older_writers_child_link() -> Outcome {
+	let mut guild = Guild::with(1, vec![("GUILD_WORK_STATS", "false".into())]).await?;
+	let Place { office, root, part, runs, .. } = place(&guild).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let query = stats(WorkStatsBy::Agent);
+	let child = office.worker(0).submit_run(&runs[1], &submit(), &random()).await?;
+	let parent = office.worker(1).submit_run(&runs[0], &submit(), &random()).await?;
+	assert_eq!(code(person.get_work_stats(id, &query).await), Some(ErrorCode::Unavailable));
+
+	guild.replicas[0].kill().await;
+	let items = guild.data().await?.collection::<Document>("work_items");
+	let root_key = format!("{id}/{}", root.id);
+	let part_key = format!("{id}/{}", part.id);
+	guild.edit("work_items", &root_key, |doc| doc["timing"]["has_children"] = false.into()).await?;
+	let end = parent.closed_at.unwrap().0.as_millisecond();
+	items.update_one(doc! { "_id": root_key }, doc! { "$set": { "i.closed_ms": end } }).await?;
+	guild
+		.edit("work_items", &part_key, |doc| {
+			doc.as_object_mut().unwrap().remove("timing");
+			doc["item"].as_object_mut().unwrap().remove("first_agent_started_at");
+		})
+		.await?;
+	let old = doc! { "$set": { "i.v": 4_i64 }, "$unset": { "i.closed_ms": "", "i.started_ms": "", "i.credited": "" } };
+	items.update_one(doc! { "_id": &part_key }, old).await?;
+	let mut held = items.client().start_session().await?;
+	held.start_transaction().await?;
+	items.update_one(doc! { "_id": part_key }, doc! { "$inc": { "held": 1 } }).session(&mut held).await?;
+	guild.settings.clear();
+	guild.add().await?;
+	assert_eq!(code(person.get_work_stats(id, &query).await), Some(ErrorCode::Unavailable));
+	held.abort_transaction().await?;
+	let rows = until("the child link is back", 30, async || match person.get_work_stats(id, &query).await {
+		Err(error) if error.code() == Some(ErrorCode::Unavailable) => Ok(None),
+		result => Ok(Some(result?.items)),
+	})
+	.await?;
+	assert_eq!(rows.len(), 1);
+	assert_eq!((&*rows[0].id, rows[0].completed, rows[0].timed), (office.agents[0].id.as_str(), 1, 1));
+	let restored = person.get_work_item(id, part.id.as_str()).await?;
+	assert_eq!(restored.first_agent_started_at, child.first_agent_started_at);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_replace_a_failure_on_reopening_and_keep_the_start_even_after_expiry() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, part, runs, .. } = place(&guild).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let query = stats(WorkStatsBy::Agent);
+	let start = person.get_run(id, &runs[1].run_id).await?.started_at;
+	let key = format!("{id}/{}", runs[1].run_id);
+	let past = start.0 - jiff::SignedDuration::from_secs(60);
+	guild
+		.edit_due(("runs", "i.lease"), &key, past, |doc| {
+			doc["run"]["lease_expires_at"] = past.to_string().into();
+		})
+		.await?;
+	until("the lease expires", 20, async || {
+		Ok((person.get_run(id, &runs[1].run_id).await?.state == RunState::Expired).then_some(()))
+	})
+	.await?;
+	let attempt = take_again(&worker, id, &part).await?;
+	let failure = Failure { code: "failed".into(), message: "No result".into() };
+	worker.fail_run(&attempt, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	let failed = person.get_work_stats(id, &query).await?.items;
+	assert_eq!(failed.len(), 1);
+	assert_eq!((&*failed[0].id, failed[0].failed, failed[0].timed), (office.agents[0].id.as_str(), 1, 0));
+	assert_eq!((failed[0].mean_ms, failed[0].median_ms), (None, None));
+	let again = person.start_work_item(id, &part.id, &random()).await?;
+	assert_eq!(again.first_agent_started_at, Some(start));
+	assert!(person.get_work_stats(id, &query).await?.items.is_empty());
+	let held = take_again(&worker, id, &part).await?;
+	let done = worker.submit_run(&held, &submit(), &random()).await?;
+	let elapsed = done.closed_at.unwrap().0.as_millisecond() - start.0.as_millisecond();
+	let rows = person.get_work_stats(id, &query).await?.items;
+	assert_eq!((rows[0].failed, rows[0].completed, rows[0].mean_ms), (0, 1, Some(elapsed as f64)));
+
+	for outcome in [CloseAs::Canceled, CloseAs::Rejected] {
+		let item = office.assign(0).await?;
+		take(&worker, id, &item).await?;
+		person.close_work_item(id, &item.id, &Close { outcome, reason: "Stop".into() }, &random()).await?;
+	}
+	let rows = person.get_work_stats(id, &query).await?.items;
+	assert_eq!((rows[0].canceled, rows[0].rejected, rows[0].timed, rows[0].median_ms), (1, 1, 1, Some(elapsed as f64)));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_read_only_search_fields_and_never_average_a_partial_range() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let Place { office, .. } = place(&guild).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let items = guild.data().await?.collection::<Document>("work_items");
+	let day = Date(jiff::civil::date(2026, 1, 31));
+	let midnight = jiff::tz::TimeZone::UTC.to_timestamp(day.0.at(0, 0, 0, 0))?.as_millisecond();
+	let agent = office.agents[0].id.as_str();
+	let task = |n: i64| {
+		let end = midnight
+			+ match n {
+				0 => -1,
+				1 => 0,
+				2 => 86_399_999,
+				_ => 86_400_000,
+			};
+		doc! { "_id": format!("{id}/row{n}"), "i": {
+			"workspace": id.as_str(), "status": "completed", "v": 5_i64, "credited": agent,
+			"closed_ms": end, "started_ms": end - n,
+		}}
+	};
+	items.insert_many((0..5000).map(task)).await?;
+	let query = stats(WorkStatsBy::Agent);
+	let report = person.get_work_stats(id, &query).await?;
+	assert_eq!(report.items.len(), 1);
+	let row = &report.items[0];
+	assert_eq!((row.completed, row.timed, row.mean_ms, row.median_ms), (5000, 5000, Some(2499.5), Some(2499.5)));
+	let one = WorkStatsQuery { from: Some(day), to: Some(day), all: None, ..query.clone() };
+	let rows = person.get_work_stats(id, &one).await?.items;
+	assert_eq!((rows[0].timed, rows[0].median_ms), (2, Some(1.5)));
+	for bad in [
+		WorkStatsQuery { from: None, ..one.clone() },
+		WorkStatsQuery { to: None, ..one.clone() },
+		WorkStatsQuery { all: Some(true), ..one.clone() },
+		WorkStatsQuery { to: Some(Date(day.0.yesterday()?)), ..one.clone() },
+		WorkStatsQuery { limit: Some(201), ..one.clone() },
+		WorkStatsQuery { limit: Some(0), ..one.clone() },
+		WorkStatsQuery { cursor: Some("?".into()), ..one.clone() },
+		WorkStatsQuery { by: WorkStatsBy::Department, id: Some(agent.into()), ..one.clone() },
+	] {
+		assert_eq!(code(person.get_work_stats(id, &bad).await), Some(ErrorCode::InvalidRequest));
+	}
+	items.insert_many((5000..10000).map(task)).await?;
+	let rows = person.get_work_stats(id, &query).await?.items;
+	assert_eq!(rows[0].timed, 10000);
+	let mut extra = task(10000);
+	extra.get_document_mut("i")?.remove("credited");
+	items.insert_one(extra).await?;
+	let page = WorkStatsQuery { limit: Some(1), ..query.clone() };
+	assert_eq!(code(person.get_work_stats(id, &page).await), Some(ErrorCode::RangeTooLarge));
+	let only = WorkStatsQuery { id: Some(agent.into()), ..query };
+	assert_eq!(person.get_work_stats(id, &only).await?.items, rows);
+	let missing = WorkStatsQuery { id: Some("unattributed".into()), ..only };
+	let rows = person.get_work_stats(id, &missing).await?.items;
+	assert_eq!((&*rows[0].id, rows[0].timed), ("unattributed", 1));
+	guild.clean().await
+}

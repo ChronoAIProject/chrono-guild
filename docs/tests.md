@@ -84,6 +84,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Inbox | A question, new work, a mention, the end of watched work, a passed `due_at` and a used-up limit reach the right person once. A mention leads to its comment. An answered question archives itself. Whoever left sees nothing |
 | Audit | Each change of access and each refusal is on record. Only admins read it |
 | Review | The reviewer sends work back with feedback and accepts it later. It stops at `max_revisions` |
+| [Time taken](../spec/coordination.md#finished-tasks) | The first claim survives a handoff, a review and a restart. Reports count only tasks without children and give no partial averages during an upgrade or above the range limit |
 | Reviewer who is gone or late | The escalation contact reviews. If they did the work too, a person decides |
 | Department with room for one * | Three workers claim three of its work items through both replicas and one gets a run. The others are offered when it ends, when the limit rises, or when the work moves away |
 | Limit on the runs of a period * | 20 claims at once through both replicas start exactly 5 runs. New replicas and an emptied Valkey know the count. Work goes on by itself when there is room |

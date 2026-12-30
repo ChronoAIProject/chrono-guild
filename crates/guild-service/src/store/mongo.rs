@@ -280,6 +280,30 @@ impl MongoTx {
 		Ok(found)
 	}
 
+	pub async fn project<T: serde::de::DeserializeOwned + Send + Sync>(
+		&mut self,
+		name: &str,
+		query: &Query,
+		fields: &[&str],
+	) -> Result<Vec<T>, Fault> {
+		#[derive(serde::Deserialize)]
+		struct Projected<T> {
+			i: T,
+		}
+		let mut projection = doc! { "_id": 0 };
+		for field in fields {
+			projection.insert(format!("i.{field}"), 1);
+		}
+		let table = self.data.collection::<Projected<T>>(name);
+		let find = table.find(filter(query)).projection(projection).limit(query.limit.map_or(0, |n| n as i64));
+		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
+		let mut found = Vec::new();
+		while let Some(row) = cursor.next(&mut self.session).await {
+			found.push(row.map_err(fault)?.i);
+		}
+		Ok(found)
+	}
+
 	pub async fn first_by(
 		&mut self,
 		name: &str,
@@ -471,6 +495,7 @@ fn filter(query: &Query) -> Document {
 		every.push(match term {
 			Term::Is(field, value) => doc! { format!("i.{field}"): bson(value) },
 			Term::AtMost(field, most) => doc! { format!("i.{field}"): { "$lte": *most } },
+			Term::Between(field, from, to) => doc! { format!("i.{field}"): { "$gte": *from, "$lte": *to } },
 			Term::OneOf(field, values) => {
 				doc! { format!("i.{field}"): { "$in": values.iter().map(bson).collect::<Vec<_>>() } }
 			}

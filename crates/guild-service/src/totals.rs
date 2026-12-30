@@ -81,7 +81,7 @@ fn start_of(day: jiff::civil::Date) -> jiff::Timestamp {
 }
 
 impl Cx<'_> {
-	fn today(&self) -> Date {
+	pub(crate) fn today(&self) -> Date {
 		Date(jiff::tz::TimeZone::UTC.to_datetime(self.time().0).date())
 	}
 
@@ -330,7 +330,7 @@ impl TotalDoc {
 }
 
 impl Cx<'_> {
-	async fn names(
+	pub(crate) async fn names(
 		&mut self,
 		by: UsageBy,
 		ids: impl Iterator<Item = String>,

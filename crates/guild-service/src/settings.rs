@@ -61,6 +61,9 @@ pub struct Shared {
 	/// names sealed, for good. A new database does so from the start.
 	#[arg(long, env = "GUILD_SEAL_TEXT")]
 	seal_text: bool,
+	/// Enable the work report once every writer records timing. The mock enables it by default.
+	#[arg(long, env = "GUILD_WORK_STATS", num_args = 0..=1, default_missing_value = "true")]
+	work_stats: Option<bool>,
 	/// How many seconds a replica still takes requests after the signal to stop, 0 to 8. `/readyz` fails
 	/// meanwhile. It is 5 by default, and 0 in the mock.
 	#[arg(long, env = "GUILD_STOP_DELAY_SECONDS", value_parser = clap::value_parser!(u8).range(0..=8))]
@@ -576,6 +579,7 @@ impl Serve {
 		app.board = board;
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;
+		app.work_stats = self.shared.work_stats.unwrap_or(false);
 		app.limit(self.shared.limits.limits(&DEFAULTS));
 		app.share(Some(valkey), self.shared.max_replicas);
 		Ok(app)
@@ -622,6 +626,7 @@ impl Shared {
 		let keys = Keys::local(&key, self.seal_text, ring);
 		keys.load(&store).await?;
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
+		app.work_stats = self.work_stats.unwrap_or(true);
 		// One person often stands for everybody in the tests of a product.
 		let endless = Limits {
 			workspaces_per_person: u32::MAX,

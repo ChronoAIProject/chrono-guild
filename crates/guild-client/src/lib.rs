@@ -38,7 +38,7 @@ use guild_contract::{
 		UpdateAgent, UpdateRuntime,
 	},
 	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
-	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport},
+	usage::{ReportSpend, SpendReported, UsageQuery, UsageReport, WorkStatsQuery, WorkStatsReport},
 	view::{Team, WorkTree},
 	work::{
 		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CommentQuery, CreateComment, CreateWorkItem,
@@ -427,6 +427,10 @@ impl Client {
 	/// What was used on the days from `from` to `to`. Go on with `next_cursor` until there is none.
 	pub async fn get_usage(&self, id: &WorkspaceId, query: &UsageQuery) -> Reply<UsageReport> {
 		self.call("getUsage", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn get_work_stats(&self, id: &WorkspaceId, query: &WorkStatsQuery) -> Reply<WorkStatsReport> {
+		self.call("getWorkStats", &[id.as_str()]).query(query).json().await
 	}
 
 	pub async fn get_period_use(&self, id: &WorkspaceId, query: &PeriodUseQuery) -> Reply<PeriodUse> {

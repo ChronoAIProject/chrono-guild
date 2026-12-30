@@ -348,6 +348,7 @@ pub const PEOPLE_OPERATIONS: &[&str] = &[
 	"updateWorkspace",
 	"getPeriodUse",
 	"getUsage",
+	"getWorkStats",
 	"getTeam",
 	"restoreAgent",
 	"getWorkTree",
@@ -458,6 +459,19 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope.")
 	.query(of::<UsageQuery>)
 	.ok(of::<UsageReport>),
+	op(
+		"getWorkStats",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-stats",
+		WORKSPACES,
+		A::Viewer,
+		R::Safe,
+		"Read counts and time taken by agent or department",
+	)
+	.notes("Counts closed work items without children by closure date. Only completed items with valid times enter the mean and median. A runtime needs the `workspace_read` scope. More than 10,000 matches give `range_too_large`. While an upgrade is incomplete the report gives `unavailable`.")
+	.query(of::<WorkStatsQuery>)
+	.ok(of::<WorkStatsReport>)
+	.errors(&[E::RangeTooLarge]),
 	op(
 		"reportSpend",
 		Post,

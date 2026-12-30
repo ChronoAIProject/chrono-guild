@@ -142,6 +142,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 | `listConnections` | When the runtimes were created, not when they were connected |
 | `listRuntimeConnections`, `listStoppedWorkspaces`, `findPersonRecords` | When the workspaces were created |
 | `getTeam` | All departments, then all agents, each in the order of creation |
+| [`getWorkStats`](coordination.md#finished-tasks) | By agent or department id, with `unattributed` last |
 | `listMembers`, `getMyWorkspaces`, `findWorkspaces` | None that means something. Sort them yourself |
 
 `order=newest` puts the work, the ask or the comment first that was created last, and not the one that changed or ended last. What is created while you read the pages is on none of the later ones, so read the first page again to see it. For what happened last, call `listEvents` with `order=newest`.

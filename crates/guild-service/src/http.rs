@@ -51,7 +51,7 @@ use crate::{
 	talk, teams, totals, triggers,
 	unread::Full,
 	vault::{new_id, random, sha256},
-	views, waits, work,
+	views, waits, work, work_stats,
 };
 
 /// The contract and the commit of this build.
@@ -122,6 +122,7 @@ operations! {
 	"getPeriodUse" => meters::get_period_use,
 	"reportSpend" => bills::report_spend,
 	"getUsage" => totals::get_usage,
+	"getWorkStats" => work_stats::get_work_stats,
 	"getTeam" => views::get_team,
 	"listMembers" => org::list_members,
 	"putMember" => org::put_member,

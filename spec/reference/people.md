@@ -2,7 +2,7 @@
 
 # Set for people
 
-What a product needs that shows Guild to people, beyond the [core set](core.md). It has 35 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
+What a product needs that shows Guild to people, beyond the [core set](core.md). It has 36 operations, and [Versioning](../versioning.md#what-you-can-rely-on) promises the same for them as for core. In `openapi.json` each has `x-people` set to true. [Products that people use](../../docs/products-for-people.md) shows how to call them.
 
 | Operation | Call | Does | Rules and who may call |
 | --- | --- | --- | --- |
@@ -12,6 +12,7 @@ What a product needs that shows Guild to people, beyond the [core set](core.md).
 | `updateWorkspace` | `PATCH /v1/workspaces/{workspace_id}` | Change a workspace | Workspace admins and above. Must be signed in as a person. |
 | `getPeriodUse` | `GET /v1/workspaces/{workspace_id}/period-use` | Read how much of each period limit is used | Counts the same numbers as a claim. Work can also wait for a limit of its own, of work above it, or of another department above it. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getUsage` | `GET /v1/workspaces/{workspace_id}/usage` | Read what was used on some days, by department, root or agent | For costs over time. How much room a limit has is in `getPeriodUse`. A runtime needs the `workspace_read` scope. Workspace viewers and above. A connected runtime sees what its scopes allow. |
+| `getWorkStats` | `GET /v1/workspaces/{workspace_id}/work-stats` | Read counts and time taken by agent or department | Counts closed work items without children by closure date. Only completed items with valid times enter the mean and median. A runtime needs the `workspace_read` scope. More than 10,000 matches give `range_too_large`. While an upgrade is incomplete the report gives `unavailable`. Workspace viewers and above. A connected runtime sees what its scopes allow. |
 | `getTeam` | `GET /v1/workspaces/{workspace_id}/team` | Read who is here and what they work on | Departments and agents in one list, with all departments first. An agent or runtime without the `workspace_read` scope sees the work of its own agents only. With `may_start_for`, each agent says whether the caller may start it for this work. Workspace viewers and above, and runtimes connected with the scope `work_perform` or `workspace_read`. |
 | `listInvitations` | `GET /v1/workspaces/{workspace_id}/invitations` | List open invitation links | Workspace admins and above. |
 | `createInvitation` | `POST /v1/workspaces/{workspace_id}/invitations` | Make an invitation link | The link works once, for 7 days. No link gives `owner`, and only an owner's link gives `admin`. A workspace can have 50 open links, and one more gets `limit_reached` with `invitations_per_workspace`. A repeat with the same key gets a new `token`, and the earlier one stops working. Workspace admins and above. Must be signed in as a person. |

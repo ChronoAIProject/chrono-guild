@@ -18,6 +18,7 @@ use guild_contract::{
 	signing::{Secret, SigningError, verify},
 	spec,
 	trigger::*,
+	usage::WorkStatsReport,
 	values::ValueType,
 	work::*,
 };
@@ -397,7 +398,11 @@ fn the_contract_says_which_parameters_a_call_needs() {
 		let parameters = document["paths"][operation.path][&method]["parameters"].as_array().unwrap();
 		let needed = parameters.iter().filter(|p| p["in"] == "query" && p["required"] == true);
 		let needed: Vec<_> = needed.map(|p| p["name"].as_str().unwrap()).collect();
-		let expected: &[&str] = if operation.id == "getUsage" { &["by", "from", "to"] } else { &[] };
+		let expected: &[&str] = match operation.id {
+			"getUsage" => &["by", "from", "to"],
+			"getWorkStats" => &["by"],
+			_ => &[],
+		};
 		assert_eq!(needed, expected, "{}", operation.id);
 	}
 }
@@ -452,6 +457,26 @@ fn the_documented_event_is_valid() {
 	let schema: Value = serde_json::from_str(&spec::files()["events/work_item.offered.json"]).unwrap();
 	check(&schema, &value, "delivery.md");
 	serde_json::from_value::<Event>(value).unwrap();
+}
+
+#[test]
+fn the_documented_work_report_matches_the_wire_format() {
+	let page = include_str!("../../../spec/coordination.md");
+	let section = page.split_once("## Finished tasks").unwrap().1;
+	let example = section.split_once("```json\n").unwrap().1.split("```").next().unwrap();
+	let value: Value = serde_json::from_str(example).unwrap();
+	let schema = schema_for!(WorkStatsReport).to_value();
+	check(&schema, &value, "coordination.md");
+	let mut report: WorkStatsReport = serde_json::from_value(value).unwrap();
+	let row = &mut report.items[0];
+	row.timed = 0;
+	row.mean_ms = None;
+	row.median_ms = None;
+	let empty = json!(report);
+	check(&schema, &empty, "a report without times");
+	for field in ["mean_ms", "median_ms"] {
+		assert_eq!(empty["items"][0].get(field), Some(&Value::Null));
+	}
 }
 
 #[test]

@@ -64,6 +64,7 @@ errors! {
 	EventsGone "events_gone" 410 "From `conflict.newest`" "Events after this position are gone. They were deleted because of their age, or a database that was restored from a backup does not have them. Read the current state, then go on from `conflict.newest`. `conflict.oldest` is the earliest position that still works.";
 	RevisionMismatch "revision_mismatch" 412 "After reading again" "The resource changed since the revision in `If-Match`. `conflict.revision` is the one that it has now.";
 	PayloadTooLarge "payload_too_large" 413 "After a fix" "The body is over 1 MiB, or a bounded field is over its limit.";
+	RangeTooLarge "range_too_large" 422 "With fewer days or one id" "More than 10,000 closed work items without children match the report. Guild returns no partial figures.";
 	PreconditionRequired "precondition_required" 428 "With the header" "`Idempotency-Key`, `If-Match`, `Fencing-Token` or `Acting-Run` is required and absent.";
 	RateLimited "rate_limited" 429 "After `Retry-After`" "Too many requests. `limit` names the limit that was met.";
 	Internal "internal" 500 "With the same key" "Guild failed. The same `Idempotency-Key` is safe to send again.";

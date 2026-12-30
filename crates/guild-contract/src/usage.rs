@@ -6,7 +6,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-	common::Timestamp,
+	common::{Timestamp, require},
 	ids::{AskId, RunId},
 };
 
@@ -92,6 +92,69 @@ pub struct UsageRow {
 	/// Millionths of the workspace's `spend_unit`. Absent if you may not see all of it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub spend_micros: Option<u64>,
+}
+
+pub const MOST_WORK_STATS_ITEMS: usize = 10_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkStatsBy {
+	/// The agent that last submitted completed work, or last held other work.
+	Agent,
+	/// The department of the work item at closure.
+	Department,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkStatsQuery {
+	pub by: WorkStatsBy,
+	/// First day of closure in UTC. Send both dates or neither. The default is today and the six days before it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub from: Option<Date>,
+	/// Last day of closure in UTC, inclusive.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub to: Option<Date>,
+	/// All dates. Leave out `from` and `to` with `all=true`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub all: Option<bool>,
+	/// One agent or department id, or `unattributed` for work without one.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(regex(pattern = r"^(unattributed|(agt|dep)_[0-7][0-9a-hjkmnp-tv-z]{25})$"))]
+	pub id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkStatsReport {
+	/// One row per id in ascending order. Only closed work items without children count.
+	pub items: Vec<WorkStatsRow>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = require("mean_ms"), transform = require("median_ms"))]
+pub struct WorkStatsRow {
+	/// The agent or department id, or `unattributed` when there is none.
+	pub id: String,
+	/// Its current name, empty if unavailable.
+	pub name: String,
+	pub completed: u32,
+	/// Completed items with a first agent claim at or before closure.
+	pub timed: u32,
+	pub failed: u32,
+	pub canceled: u32,
+	pub rejected: u32,
+	/// Mean time from first agent claim to closure, in milliseconds. Null when `timed` is zero.
+	pub mean_ms: Option<f64>,
+	/// Median of the same times. For even samples take the mean of the middle two. Null for an empty sample.
+	pub median_ms: Option<f64>,
 }
 
 /// What the spend belongs to.

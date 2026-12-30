@@ -75,6 +75,7 @@ checks! {
 	an_owner_changes_a_runtime
 	a_product_finds_what_it_made
 	work_from_offer_to_result
+	time_taken_by_the_finishing_agent
 	w3_a_failed_push_comes_again
 	w4_one_claim_wins
 	w23_a_program_says_for_whom_it_calls
@@ -709,6 +710,44 @@ async fn a_product_finds_what_it_made(kit: Arc<Kit>) -> Outcome {
 	let other = CreateDepartment { external_id: None, ..second };
 	alice.create_department(id, &other, &key()).await?;
 	ensure!(alice.list_departments(id, &look).await?.items == [department], "`listDepartments` does not find it");
+	Ok(())
+}
+
+async fn time_taken_by_the_finishing_agent(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, person) = (&office.workspace.id, office.person());
+	let (item, held) = office.start(&office.task()).await?;
+	ensure!(item.first_agent_started_at.is_none(), "the clock started before the first claim");
+	let start = person.get_run(id, &held.run_id).await?.started_at;
+	let second = office.desk.hire("second", &kit.person.0).await?;
+	let give = HandOff { to: Assignee::Agent(second.id.clone()), note: "Finish".into(), usage: None };
+	office.worker().hand_off_run(&held, &give, &key()).await?;
+	office.desk.offer(&item, 2, 15).await?;
+	let worker = office.desk.client.as_agent(&second.id);
+	let next = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	let done = worker.submit_run(&Held::from(&next), &submit("Done"), &key()).await?;
+	ensure!(done.first_agent_started_at == Some(start), "the first agent start differs from the run");
+	let end = done.closed_at.context("completed work has no closing time")?;
+	let ms = (end.0.as_millisecond() - start.0.as_millisecond()) as f64;
+	let query = WorkStatsQuery {
+		by: WorkStatsBy::Agent,
+		from: None,
+		to: None,
+		all: Some(true),
+		id: None,
+		cursor: None,
+		limit: None,
+	};
+	refused("a work report without workspace_read", worker.get_work_stats(id, &query).await, E::Forbidden)?;
+	let report = person.get_work_stats(id, &query).await?;
+	ensure!(report.items.len() == 1 && report.next_cursor.is_none(), "one task gave {report:?}");
+	let row = &report.items[0];
+	ensure!(row.id == second.id.as_str() && row.name == second.name, "the work went to {row:?}");
+	ensure!(
+		(row.completed, row.timed, row.mean_ms, row.median_ms) == (1, 1, Some(ms), Some(ms)),
+		"one task of {ms} ms gave {row:?}"
+	);
+	ensure!(person.get_work_stats(id, &query).await? == report, "a repeat changed the figures");
 	Ok(())
 }
 

@@ -65,6 +65,7 @@ impl From<String> for Scalar {
 pub enum Term {
 	Is(&'static str, Scalar),
 	AtMost(&'static str, i64),
+	Between(&'static str, i64, i64),
 	OneOf(&'static str, Vec<Scalar>),
 	/// At least one of these fields has its value.
 	Either(Vec<(&'static str, Scalar)>),
@@ -98,6 +99,11 @@ impl Query {
 
 	pub fn at_most(mut self, field: &'static str, value: i64) -> Self {
 		self.terms.push(Term::AtMost(field, value));
+		self
+	}
+
+	pub fn between(mut self, field: &'static str, from: i64, to: i64) -> Self {
+		self.terms.push(Term::Between(field, from, to));
 		self
 	}
 
@@ -263,6 +269,9 @@ impl Row {
 		match term {
 			Term::Is(field, wanted) => values(field).any(|v| v == wanted),
 			Term::AtMost(field, most) => values(field).any(|v| matches!(v, Scalar::Int(i) if i <= most)),
+			Term::Between(field, from, to) => {
+				values(field).any(|v| matches!(v, Scalar::Int(i) if from <= i && i <= to))
+			}
 			Term::OneOf(field, wanted) => values(field).any(|v| wanted.contains(v)),
 			Term::Either(fields) => fields.iter().any(|(field, wanted)| values(field).any(|v| v == wanted)),
 			Term::Without(field) => values(field).next().is_none(),
@@ -600,6 +609,18 @@ impl Tx {
 		match &mut self.backend {
 			Backend::Memory(tx) => Ok(tx.find(kind, query).rows.into_iter().map(|(key, _)| key).collect()),
 			Backend::Mongo(tx) => tx.keys(kind, query).await,
+		}
+	}
+
+	/// Only the selected scalar search fields of stored documents, in no particular order.
+	pub async fn project<D: Doc, T: DeserializeOwned + Send + Sync>(
+		&mut self,
+		query: &Query,
+		fields: &[&str],
+	) -> Result<Vec<T>, Fault> {
+		match &mut self.backend {
+			Backend::Memory(tx) => tx.project(D::NAME, query, fields),
+			Backend::Mongo(tx) => tx.project(D::NAME, query, fields).await,
 		}
 	}
 

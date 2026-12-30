@@ -12,11 +12,14 @@ This version is not out yet. It has the contents of draft.10 and the additions b
 
 Nothing for a client of draft.10. The additions are optional.
 
+If you rebuild with the new Rust client, add `first_agent_started_at: None` where you construct a `WorkItem` without a start time. A match on every `ErrorCode` needs an arm for `RangeTooLarge`.
+
 **New**
 
 - **[Time taken](spec/workers.md#time-taken).** A work item can give `first_agent_started_at`. Subtract it from `closed_at` to include waits and reviews and leave out the queue before the first agent took the work
+- **[Finished tasks by agent or department](spec/coordination.md#finished-tasks).** `getWorkStats` gives counts, the mean and the median. In a workspace you can read, try the report with `by=agent`. A successful response or `422 range_too_large` means the server has the report. For the latter, narrow the dates. Older servers return `404` for this path. A server that is still upgrading returns `503 unavailable`. Keep the task page available with `listRuns` during the upgrade
 
-**You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent.
+**You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). [Turn off the report](docs/deployment.md#work-reports) before an older version writes. Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent and the report stays unavailable.
 
 ## 1.0.0-draft.10
 

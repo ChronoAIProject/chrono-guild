@@ -42,6 +42,7 @@ pub struct App {
 	pub directory_accounts: BTreeSet<String>,
 	/// Subjects of services that a connection can name to report what runs cost.
 	pub spend_reporters: BTreeSet<String>,
+	pub work_stats: bool,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	/// Where the address of a caller stands in `X-Forwarded-For`, counted from the end. 0 is the connection's own.
@@ -117,6 +118,7 @@ impl App {
 			keys,
 			directory_accounts: BTreeSet::new(),
 			spend_reporters: BTreeSet::new(),
+			work_stats: false,
 			identity_secret: None,
 			address_position: None,
 			push,

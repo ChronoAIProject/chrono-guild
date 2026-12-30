@@ -267,6 +267,37 @@ A workspace has room for so many agents, members, departments and projects. One 
 
 Spend is what runtimes report, or the [service that a connection names](security.md#who-reports-what-work-cost). Guild does not measure it and cannot stop a model call. Whoever reports late lets a run go over by what was not reported. NyxID's own credit limits remain the protection against real cost.
 
+## Finished tasks
+
+`getWorkStats` counts closed work items without children. A viewer or any higher role can read it. A runtime or its agent needs `workspace_read`. For example, this asks for 30 days by department.
+
+```http
+GET /v1/workspaces/{workspace_id}/work-stats?by=department&from=2026-04-01&to=2026-04-30
+```
+
+```json
+{
+  "items": [
+    {
+      "id": "dep_00000000000000000000000001",
+      "name": "Research",
+      "completed": 4,
+      "timed": 3,
+      "failed": 1,
+      "canceled": 0,
+      "rejected": 0,
+      "mean_ms": 60000,
+      "median_ms": 45000
+    }
+  ]
+}
+```
+
+- **When it ended.** Both dates count, from midnight UTC through the end of the last day. Leave out both for today and the six days before it. For all dates send `all=true` without dates. When failed work starts again it leaves the report. Its next closure puts it back once, under the new date.
+- **Who did it.** With `by=agent`, completed work goes to the agent that submitted the last result. Review gives no credit. Failed, canceled and rejected work goes to the last holder. A person or no run puts it in the row with id `unattributed`. With `by=department`, use the work item's department at closure, also when the agent has moved since. Work without a department is `unattributed`. Names are current, or empty when unknown.
+- **What enters the figures.** Every completion adds one to `completed`. Only completions with a valid [Time taken](workers.md#time-taken) add one to `timed`. Guild subtracts the two timestamps in milliseconds. It returns the mean and median of those differences. For an even number of tasks the median is the mean of the middle two. With no times both values are null. A parent still has its own times on the work item.
+- **How much to ask for.** Use `id` for one row. More than 10,000 matching tasks give `422 range_too_large` with no figures. Ask for fewer days or one id. Rows come in id order, 50 at a time unless you set `limit` from 1 to 200. Send `next_cursor` as `cursor` with the same filters for the next page. Paging never splits a row's sample.
+
 ## What was used
 
 `getUsage` adds up runs, tokens and spend for up to 92 days. It has one row for the workspace, or one for each department, root or agent.

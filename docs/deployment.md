@@ -119,6 +119,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
+| `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys and wrong sign-ins on the web board](#limits) |
 | `GUILD_STOP_DELAY_SECONDS` | No | How long a replica still takes requests after `SIGTERM`, from 0 to 8 seconds. The default is 5. [Start, stop and update](#start-stop-and-update) says how to choose it |
@@ -358,6 +359,10 @@ These steps move Guild from master keys to KMS, from one KMS key to another, or 
 After step 2 you can go back to the settings of step 1, but not to earlier ones. A new installation needs none of this.
 
 An installation with master keys from before data keys existed goes on with the older format until step 2. For it, step 1 is the update of the image alone if you want to stay with master keys.
+
+## Work reports
+
+Leave `GUILD_WORK_STATS` unset while older versions can write to the database. When every writer records timing, set it to `true` and restart the replicas. `getWorkStats` returns `503 unavailable` until enabled and until Guild has read the runs and child links of all older items in that workspace. Other requests can go on. Before you go back, turn the report off on every replica. Repeat these steps when you upgrade again.
 
 ## Seal the text of work
 

@@ -71,3 +71,4 @@ mod views;
 mod waits;
 mod wakes;
 mod work;
+mod work_stats;

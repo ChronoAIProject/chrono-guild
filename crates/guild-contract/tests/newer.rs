@@ -80,6 +80,7 @@ impl<'a> Shapes<'a> {
 			}
 			// Later versions can raise what the schema names as the highest.
 			Some("integer") => vec![schema.get("minimum").cloned().unwrap_or(json!(1)), larger(&schema["maximum"])],
+			Some("number") => vec![json!(1.5)],
 			Some("boolean") => vec![json!(true), json!(false)],
 			Some("string") => text(schema),
 			_ => vec![json!({ "any": "value" })],
@@ -190,7 +191,7 @@ fn something_new_in_any_place_of_an_answer_can_be_read() {
 		Page<Connection>, Page<Department>, Page<Erasure>, Page<Guidance>, Page<HistoryEntry>, Page<InboxEntry>,
 		Page<Invitation>, Page<Member>, Page<PersonRecord>, Page<Project>, Page<Run>, Page<Runtime>,
 		Page<StoppedWorkspace>, Page<Trigger>, Page<WorkItem>, PeriodUse, Problem, Project, Readiness, Run, Runtime,
-		RuntimeAndSecret, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, WorkItem, Workspace, WorkTree,
+		RuntimeAndSecret, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, WorkItem, Workspace, WorkStatsReport, WorkTree,
 	}
 	let sent = document["paths"].as_object().unwrap().values().flat_map(|path| path.as_object().unwrap().values());
 	for content in sent.flat_map(|operation| operation["responses"].as_object().unwrap().values()) {
