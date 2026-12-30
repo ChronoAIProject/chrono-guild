@@ -4,7 +4,7 @@ Last changed on 31 December 2026. Nothing is called done here unless it has run.
 
 | Part | State |
 | --- | --- |
-| [Specification](../spec/README.md) | Final, as version `1.0.0` of 31 December 2026, with 121 operations and 29 kinds of event. The new operation gives [work reports](../spec/coordination.md#finished-tasks). [A later version of v1](../spec/versioning.md#changes-that-keep-v1) only adds to it |
+| [Specification](../spec/README.md) | Version `1.1.0` is in preparation, with 121 operations and 29 kinds of event. It adds to `1.0.0` of 31 December 2026. [A later version of v1](../spec/versioning.md#changes-that-keep-v1) only adds to it |
 | [Kit](kit.md): Rust client, mock server, conformance checks | The mock serves every operation. The checks call every operation of the contract. All pass against the mock, and against two replicas on MongoDB |
 | Service | Serves every operation on MongoDB and Valkey. It runs [in production](#in-production) for first testers since 27 December 2026, and in a test installation. NyxID uses both. The [image](deployment.md) is built and started in CI |
 | [Web board](../spec/board.md) | Built, in English and Simplified Chinese |

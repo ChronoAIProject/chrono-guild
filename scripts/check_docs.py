@@ -67,7 +67,8 @@ NEWEST = [
 ]
 changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
 version, _, entry = changes[0].partition("\n")
-if entry.startswith("\nThis version is not out yet.") and len(changes) > 1:
+# Before the version changes, an unreleased entry can describe additions to the current contract.
+if version != API["info"]["version"] and entry.startswith("\nThis version is not out yet.") and len(changes) > 1:
     version, _, entry = changes[1].partition("\n")
 if version != API["info"]["version"]:
     failures.append(f"CHANGELOG.md: the newest part is {version}, and the contract is {API['info']['version']}")

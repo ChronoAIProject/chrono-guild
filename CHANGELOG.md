@@ -6,18 +6,21 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.1.0
 
-This version is not out yet. It adds to `1.0.0` and takes nothing away.
+This version is not out yet. It keeps all 121 operations and 29 kinds of event of `1.0.0`.
 
-**You can go back** to `1.0.0-draft.5`, as from `1.0.0`. An older version does not know these, and drops them from what it changes:
+**You can go back** to `1.0.0-draft.5`, as from `1.0.0`. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
 
-- **That questions to people go through a lead.** They then go to the person at once. A workspace loses the setting as soon as something happens there, so set it again afterwards
-- **For whom a question is meant that a lead has.** If the lead does not answer, the escalation contact gets it
+- **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
+**What a 1.0.0 client sees**
+
+- A question still has `body.kind` set to `question`, with `body.text` and `body.choices`. Read `to` in the answer to `createAsk` and again in `getAsk` after a move. While a lead has it, `to.type` is `agent` and `to.id` is the lead’s id. Ignore the extra `meant_for` member id. On a pass to a person, the same ask has a new `revision`, `to.type` is `member`, `to.id` is that person’s id, and `escalated_from` names the lead. `pass_reason` says why and `pass_note` can carry a note
+
 **What you must change**
 
-- **Nothing.** A client of `1.0.0` works as before
+- **Existing clients** can keep making the same calls. Read who has an open ask from `to`
 - **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`
 
 **New**
