@@ -255,6 +255,7 @@ async fn serve_requires_an_explicit_choice_to_enable_work_stats() -> Outcome {
 		key_prefix: "WS".into(),
 		spend_unit: None,
 		organization_access: None,
+		questions_to_people: None,
 		external_id: None,
 		limits: Default::default(),
 		extensions: Default::default(),
