@@ -13,6 +13,15 @@ use crate::{
 	work::passes,
 };
 
+/// A client that only knows the leader policy can send it back without the role.
+pub fn keep_role(review: &mut ReviewPolicy, old: &ReviewPolicy, sent: &serde_json::Value) {
+	if let (ReviewPolicy::Leader { role }, ReviewPolicy::Leader { role: kept }) = (review, old)
+		&& sent.get("role").is_none()
+	{
+		role.clone_from(kept);
+	}
+}
+
 fn not_independent(detail: &str) -> Fault {
 	refuse(ErrorCode::NotIndependent, detail)
 }

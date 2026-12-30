@@ -70,6 +70,14 @@ fn about(trigger: &TriggerId, number: u64) -> String {
 	format!("{trigger}/{number}")
 }
 
+/// Assigning a department also puts the work in that department.
+pub fn template_department(template: &WorkTemplate) -> Option<&DepartmentId> {
+	match &template.assignee {
+		Some(Assignee::Department { id, .. }) => Some(id),
+		_ => template.department_id.as_ref(),
+	}
+}
+
 /// The same work as if someone had asked for it.
 fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
 	CreateWorkItem {
@@ -399,6 +407,11 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		&& sent.pointer("/template/assignee/role").is_none()
 	{
 		role.clone_from(kept);
+	}
+	if let Some(template) = &mut wanted.template
+		&& template_department(template) == template_department(old)
+	{
+		crate::review::keep_role(&mut template.review, &old.review, &sent["template"]["review"]);
 	}
 	drop(sent);
 	let originator = doc.trigger.originator.clone();

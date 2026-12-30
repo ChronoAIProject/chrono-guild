@@ -988,3 +988,58 @@ async fn the_leader_reviews_only_while_nobody_with_the_role_can() -> Outcome {
 	assert!(pointer == "/review/role" && detail.contains("directory"), "{pointer} {detail}");
 	house.guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_a_leader_review_keeps_an_omitted_role() -> Outcome {
+	use guild_client::contract::trigger::*;
+	use serde_json::json;
+
+	let house = House::open().await?;
+	let House { office, main, below, .. } = &house;
+	let (alice, id) = (&office.person, &office.workspace.id);
+	let review = by_role("Tester");
+	let leader = ReviewPolicy::Leader { role: None };
+	let template = serde_json::from_value(json!({
+		"title": "Build", "goal": "A result", "review": review, "assignee": Assignee::from(main.id.clone())
+	}))?;
+	let wanted = CreateTrigger { name: "Build".into(), source: TriggerSource::Webhook, template };
+	let made = alice.create_trigger(id, &wanted, &random()).await?.trigger;
+	let edit = async |trigger: &Trigger, department: &Department| {
+		let mut template = trigger.template.clone();
+		template.title = "New title".into();
+		template.review = leader.clone();
+		template.assignee = Some(department.id.clone().into());
+		let body = UpdateTrigger { template: Some(template), ..Default::default() };
+		alice.update_trigger(id, &trigger.id, trigger.revision, &body, &random()).await
+	};
+	let edited = edit(&made, main).await?;
+
+	// The same edit to work in review must leave the open ask with its reviewer.
+	let result = house.handed_in(1, main, "Tester").await?;
+	let before = house.asks(&result).await?;
+	assert_eq!(before.len(), 1);
+	let change = UpdateWorkItem { title: Some("Changed".into()), review: Some(leader.clone()), ..Default::default() };
+	let updated = alice.update_work_item(id, &result.id, result.revision, &change, &random()).await?;
+	assert_eq!((&edited.template.review, &updated.review), (&review, &review));
+	assert_eq!(house.asks(&updated).await?, before);
+
+	let cleared: WorkItem = house
+		.patch(
+			&format!("work-items/{}", updated.id),
+			updated.revision,
+			json!({
+				"review": {"type": "leader", "role": null}
+			}),
+		)
+		.await?;
+	assert_eq!(cleared.review, leader);
+	let moved = edit(&edited, below).await?;
+	assert_eq!(moved.template.review, leader);
+	let again = UpdateTrigger { template: Some(made.template), ..Default::default() };
+	let reset = alice.update_trigger(id, &edited.id, moved.revision, &again, &random()).await?;
+	let mut body = json!({"template": reset.template});
+	body["template"]["review"]["role"] = json!(null);
+	let changed: Trigger = house.patch(&format!("triggers/{}", edited.id), reset.revision, body).await?;
+	assert_eq!(changed.template.review, leader);
+	house.guild.clean().await
+}

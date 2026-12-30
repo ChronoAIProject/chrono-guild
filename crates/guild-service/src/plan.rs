@@ -35,9 +35,13 @@ impl Cx<'_> {
 }
 
 pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let wanted: UpdateWorkItem = cx.body()?;
+	let (mut wanted, sent): (UpdateWorkItem, _) = cx.body_with_fields()?;
 	let (who, mut doc) = cx.planned().await?;
 	cx.if_match(doc.item.revision)?;
+	if let Some(review) = &mut wanted.review {
+		crate::review::keep_role(review, &doc.item.review, &sent["review"]);
+	}
+	drop(sent);
 	let new_review = wanted.review.as_ref().filter(|review| **review != doc.item.review);
 	if let Some(review) = new_review {
 		if doc.item.review != ReviewPolicy::None {

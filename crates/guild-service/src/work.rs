@@ -1027,17 +1027,17 @@ impl Cx<'_> {
 			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
-		let place = |old: &WorkTemplate| match &old.assignee {
-			Some(Assignee::Department { id, .. }) => Some(id.clone()),
-			_ => old.department_id.clone(),
-		};
 		if let Some(old) = old.filter(|old| old.review == wanted.review) {
 			match &wanted.review {
 				ReviewPolicy::Reviewer { reviewer } => {
 					return self.may_keep(who, originator, &assignee_of(reviewer)).await;
 				}
 				// If nobody has the role any more, the leader reviews.
-				ReviewPolicy::Leader { .. } if place(old) == wanted.department_id => return Ok(()),
+				ReviewPolicy::Leader { .. }
+					if crate::triggers::template_department(old) == wanted.department_id.as_ref() =>
+				{
+					return Ok(());
+				}
 				_ => {}
 			}
 		}

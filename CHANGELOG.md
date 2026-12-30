@@ -13,7 +13,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
 - **Work for a role.** A `1.0.0` replica reads a department without `roles` and an assignment without `assignee.role`. The whole department can get the offer. This also applies to trigger templates. Before going back, disable those triggers and finish the work or name the worker
 - **Independent checks.** A `1.0.0` replica ignores `checks_id`. A previous worker can get the check. Finish these checks before going back, or cancel them and create them again after the upgrade
-- **Which role reviews.** The leader of the department then reviews
+- **Review by role.** A `1.0.0` replica reads `review.type` as `leader` and ignores `review.role`. It can answer an existing review through its ask. It uses the usual leader rules for new rounds and can replace the reviewer when the leader changes. Before going back, finish open reviews, disable affected triggers and choose a named reviewer where needed. After upgrading, check the review on work items and templates
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
@@ -23,6 +23,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 - A question still has `body.kind` set to `question`, with `body.text` and `body.choices`. Read `to` in the answer to `createAsk` and again in `getAsk` after a move. While a lead has it, `to.type` is `agent` and `to.id` is the lead’s id. Ignore the extra `meant_for` member id. On a pass to a person, the same ask has a new `revision`, `to.type` is `member`, `to.id` is that person’s id, and `escalated_from` names the lead. `pass_reason` says why and `pass_note` can carry a note
 - A role assignment still has `assignee.type` set to `department` and `assignee.id` set to the department id. Use `claimable=true` to find offers. On a new replica, editing a trigger with the same department keeps an omitted `assignee.role`
+- A review by role still has `review.type` set to `leader`. A client can ignore `review.role`. Find the open ask by `work_item_id`, `state` set to `open` and `body.kind` set to `review`. Its `body.run_id` and `body.round` identify the result and round. Its `to.type` (`agent` or `member`) and `to.id` name the actual reviewer, who can be someone other than the leader. Editing the work or its template can leave out `review.role` without changing that choice
 
 **What you must change**
 
