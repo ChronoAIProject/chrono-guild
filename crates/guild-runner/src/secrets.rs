@@ -1,6 +1,7 @@
 //! Takes secrets out of everything that leaves this machine. Rule W13.
 
 use std::{
+	borrow::Cow,
 	collections::VecDeque,
 	sync::{LazyLock, RwLock},
 };
@@ -65,23 +66,22 @@ pub fn remove(text: &str) -> String {
 	private_keys(&without_values(text, false), &mut false)
 }
 
-fn without_known(text: &str, lines: bool) -> String {
+fn without_values(text: &str, lines: bool) -> String {
 	let mut text = text.to_owned();
 	let newest = NEWEST.read().expect("nobody panics while it is held");
 	for secret in KNOWN.iter().chain(newest.iter()) {
 		if lines && secret.contains('\n') {
-			for part in secret.lines().filter(|line| line.trim().len() >= SHORTEST) {
-				text = text.replace(part, GONE);
+			for part in secret.lines().map(normalized).filter(|line| line.trim().len() >= SHORTEST) {
+				text = text.replace(part.as_ref(), GONE);
 			}
-		} else if text.contains(secret.as_str()) {
-			text = text.replace(secret.as_str(), GONE);
+			continue;
+		}
+		let secret = if lines { normalized(secret) } else { Cow::Borrowed(secret.as_str()) };
+		if (!lines || !secret.trim().is_empty()) && text.contains(secret.as_ref()) {
+			text = text.replace(secret.as_ref(), GONE);
 		}
 	}
-	text
-}
-
-fn without_values(text: &str, lines: bool) -> String {
-	let mut text = without_known(text, lines);
+	drop(newest);
 	for (beginning, least) in BEGINNINGS {
 		text = without(&text, beginning, *least);
 	}
@@ -95,18 +95,19 @@ pub struct ErrorText {
 
 impl ErrorText {
 	pub fn clean(&mut self, text: &str) -> String {
-		let control = |c: char| c != '\n' && c.is_control();
-		let mut normalized;
-		let text = if text.contains(control) {
-			normalized = without_known(text, true).replace(['\r', '\t'], " ");
-			normalized.retain(|c| !control(c));
-			normalized.as_str()
-		} else {
-			text
-		};
-		let text = private_keys(text, &mut self.inside_key);
+		let text = private_keys(&normalized(text), &mut self.inside_key);
 		without_values(&text, true).trim().to_owned()
 	}
+}
+
+fn normalized(text: &str) -> Cow<'_, str> {
+	let control = |c: char| c != '\n' && c.is_control();
+	if !text.contains(control) {
+		return Cow::Borrowed(text);
+	}
+	let mut text = text.replace(['\r', '\t'], " ");
+	text.retain(|c| !control(c));
+	Cow::Owned(text)
 }
 
 /// From every text and every name in it. A number can be a secret too.

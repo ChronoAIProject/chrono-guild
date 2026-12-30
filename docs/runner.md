@@ -445,7 +445,7 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 
 ## When something goes wrong
 
-When a program ends early, look in the run's `note` if it never began its first turn, or in `failure.message` if it did. The runner cleans the error text before it writes to the log or reports the reason. It keeps words and lines separate so the reason stays readable.
+When a program ends early, look in the run's `note` if it never began its first turn, or in `failure.message` if it did. The runner cleans the error text before it writes to the log or reports the reason. It keeps line breaks and any message that follows text it removes.
 
 The reason includes the last five nonempty lines of standard error, up to 1,500 characters. The runner keeps those lines in the run log even when many lines arrive at once. Everyone who can see the agent can read the reason for a pause.
 
