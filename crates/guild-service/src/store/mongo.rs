@@ -103,6 +103,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 /// For lists with two filters, of which each alone can leave everything that was ever closed.
 const PAIRS: &[(&str, [&str; 2])] = &[
 	("work_items", ["workspace", "status"]),
+	("work_items", ["workspace", "closed_ms"]),
 	("work_items", ["involved", "status"]),
 	("asks", ["workspace", "state"]),
 	("asks", ["to", "state"]),

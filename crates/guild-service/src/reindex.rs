@@ -1,7 +1,10 @@
 //! Documents that an older version stored lack the search fields that came later. While a new version
 //! rolls out, replicas of the old one still write such documents, so this never stops looking.
 
-use std::time::Duration;
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	time::Duration,
+};
 
 use crate::{
 	app::Shared,
@@ -57,9 +60,43 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 	}
 	let mut tx = app.store.begin().await?;
 	let mut old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
+	let ids = || old.iter().map(|d| d.item.id.as_str());
+	let children = tx.fields_of::<ItemDoc>(Query::default().one_of("parent", ids()), "parent").await?;
+	let split: BTreeSet<_> = children.into_values().flatten().collect();
+	let runs = tx
+		.sift(Query::default().one_of("item", ids()), |d: RunDoc| {
+			let r = d.run.bare();
+			Some((within(&d.workspace_id, r.work_item_id), r.fence, r.holder, r.started_at, r.state))
+		})
+		.await?;
+	let mut history = BTreeMap::<_, Vec<_>>::new();
+	for (key, fence, holder, start, state) in runs {
+		history.entry(key).or_default().push((fence, holder, start, state));
+	}
 	for doc in &mut old {
-		mark_labels(&mut tx, doc).await?;
+		if doc.label_marks.is_none() {
+			mark_labels(&mut tx, doc).await?;
+		}
+		doc.timing = Some(Timing { has_children: split.contains(doc.item.id.as_str()), ..Timing::default() });
+		doc.item.first_agent_started_at = None;
+		if let Some(runs) = history.get_mut(&doc.key()) {
+			runs.sort_unstable_by_key(|r| r.0);
+			for (_, holder, start, state) in runs {
+				doc.note_run(holder, *start, *state);
+			}
+		}
 		tx.put(doc).await?;
+	}
+	// An older writer can add a child to a parent that already has its timing.
+	let parents: BTreeSet<_> =
+		old.iter().filter_map(|d| Some(within(&d.item.workspace_id, d.item.parent_id.as_ref()?))).collect();
+	tx.load::<ItemDoc>(parents.iter().cloned()).await?;
+	for key in parents {
+		if let Some(mut parent) = tx.get::<ItemDoc>(&key).await?
+			&& parent.note_child()
+		{
+			tx.put(&parent).await?;
+		}
 	}
 	if !old.is_empty() {
 		tx.commit().await?;

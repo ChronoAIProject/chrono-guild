@@ -47,7 +47,8 @@ pub const AGENTS_VERSION: i64 = 1;
 pub const DEPARTMENTS_VERSION: i64 = 1;
 pub const PROJECTS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
-pub const ITEMS_VERSION: i64 = 4;
+pub const ITEMS_VERSION: i64 = 5;
+pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
 pub const ASKS_VERSION: i64 = 2;
@@ -368,6 +369,9 @@ pub struct ProjectDoc {
 pub struct ItemDoc {
 	#[serde(with = "crate::costs")]
 	pub item: Costly<WorkItem>,
+	/// None until the runs and child links of an older item have been read together.
+	#[serde(default)]
+	pub timing: Option<Timing>,
 	/// The agents that worked or answered here, and people who reported spend. None if an older version stored
 	/// it, and then nobody can say whose spend it is.
 	#[serde(default)]
@@ -448,6 +452,13 @@ pub struct ItemDoc {
 	pub telling: Option<Telling>,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Timing {
+	pub last_holder: Option<AgentId>,
+	pub last_submitter: Option<AgentId>,
+	pub has_children: bool,
+}
+
 /// How much the participants of a conversation wrote within the hour. See [`crate::talk`].
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Said {
@@ -480,6 +491,30 @@ pub struct Back {
 }
 
 impl ItemDoc {
+	pub fn note_child(&mut self) -> bool {
+		let Some(timing) = &mut self.timing else { return false };
+		!std::mem::replace(&mut timing.has_children, true)
+	}
+
+	pub fn note_run(&mut self, holder: &Party, start: Timestamp, state: RunState) {
+		let Some(timing) = &mut self.timing else { return };
+		timing.last_holder = match holder {
+			Party::Agent(id) => {
+				self.item.first_agent_started_at.get_or_insert(start);
+				Some(id.clone())
+			}
+			Party::Member(_) => None,
+		};
+		if state == RunState::Submitted {
+			timing.last_submitter.clone_from(&timing.last_holder);
+		}
+	}
+
+	fn credited_agent(&self) -> Option<&AgentId> {
+		let timing = self.timing.as_ref()?;
+		if self.item.status == Status::Completed { timing.last_submitter.as_ref() } else { timing.last_holder.as_ref() }
+	}
+
 	/// A person lets it go on past this limit on spend.
 	pub fn go_on(&mut self, reason: StopReason, yes: BTreeMap<String, Yes>) {
 		*self.passes.entry(word(reason)).or_default() += 1;
@@ -1265,7 +1300,14 @@ docs! {
 		"due" => d.due().map(|t| t.0.as_millisecond()),
 		"shard" => [shard(&d.item.workspace_id)],
 		"label" => d.label_marks.clone().unwrap_or_default(),
-		"v" => [if d.label_marks.is_some() { ITEMS_VERSION } else { ITEMS_WITHOUT_LABELS }]
+		"closed_ms" => d.item.closed_at.filter(|_| d.timing.as_ref().is_some_and(|t| !t.has_children)).map(|t| t.0.as_millisecond()),
+		"started_ms" => d.item.first_agent_started_at.map(|t| t.0.as_millisecond()),
+		"credited" => d.credited_agent().map(|id| id.as_str()),
+		"v" => [match (&d.label_marks, &d.timing) {
+			(None, _) => ITEMS_WITHOUT_LABELS,
+			(_, None) => ITEMS_WITH_LABELS,
+			_ => ITEMS_VERSION,
+		}]
 	];
 	RunDoc "runs", |d| within(&d.workspace_id, &d.run.id), [
 		"item" => [d.run.work_item_id.as_str()],

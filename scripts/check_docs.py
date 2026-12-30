@@ -69,6 +69,8 @@ NEWEST = [
 ]
 changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
 version, _, entry = changes[0].partition("\n")
+if entry.startswith("\nThis version is not out yet.") and len(changes) > 1:
+    version, _, entry = changes[1].partition("\n")
 if version != API["info"]["version"]:
     failures.append(f"CHANGELOG.md: the newest part is {version}, and the contract is {API['info']['version']}")
 if re.match(r"\nThis (draft|version) is of \d{1,2} [A-Z][a-z]+ \d{4}\b", entry):

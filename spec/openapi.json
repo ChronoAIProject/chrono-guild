@@ -17725,6 +17725,17 @@
           "updated_at": {
             "$ref": "#/components/schemas/Timestamp"
           },
+          "first_agent_started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The start of the first run held by an agent, even after a handoff or restart. Absent before\nthat claim, on older servers and while Guild recovers the time from earlier runs."
+          },
           "closed_at": {
             "anyOf": [
               {

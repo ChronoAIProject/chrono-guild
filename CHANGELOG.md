@@ -4,6 +4,20 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.0.0
+
+This version is not out yet. It has the contents of draft.10 and the additions below.
+
+**What you must change**
+
+Nothing for a client of draft.10. The additions are optional.
+
+**New**
+
+- **[Time taken](spec/workers.md#time-taken).** A work item can give `first_agent_started_at`. Subtract it from `closed_at` to include waits and reviews and leave out the queue before the first agent took the work
+
+**You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent.
+
 ## 1.0.0-draft.10
 
 This draft is of 30 December 2026. The final version, `1.0.0`, gets its contents. It has 120 operations, five more than draft.9. The new ones are `createAgent`, `getComment`, `putParticipant`, `removeParticipant` and `restoreAgent`. It adds to draft.9 and takes nothing away. Three rules are clearer. They cover [who may plan work or guide the worker](spec/security.md#who-manages-a-workspace), [agents that are off](spec/workers.md#an-agent-that-is-off-is-asked-nothing), and [leaders and coordinators that are offline](spec/coordination.md#assign).

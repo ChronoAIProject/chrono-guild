@@ -14,6 +14,7 @@ use guild_client::{
 		work::*,
 	},
 };
+use mongodb::bson::{Document, doc};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
@@ -88,7 +89,7 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	let office = open(&guild, 2).await?;
 	let id = &office.workspace.id;
 	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
-	let (_, held) = hold(&office, 0, &item).await?;
+	let (first, held) = hold(&office, 0, &item).await?;
 	assert_eq!(hand_in(&office, 0, &held).await?.status, Status::InReview);
 	let ask = asked(&office, &item).await?;
 	assert_eq!((review_of(&ask), &ask.to), (Some(1), &agent(&office, 1)));
@@ -116,7 +117,45 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	let ask = asked(&office, &item).await?;
 	assert_eq!(review_of(&ask), Some(2));
 	reviewer.answer_ask(id, &ask.id, &approve, &random()).await?;
-	assert_eq!(read(&office, &item).await?.status, Status::Completed);
+	let done = read(&office, &item).await?;
+	assert_eq!(done.status, Status::Completed);
+	assert_eq!(done.first_agent_started_at, Some(first.run.started_at));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handoff_and_a_restart_keep_the_first_agent_start() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let item = office.assign(0).await?;
+	assert!(!serde_json::to_value(&item)?.as_object().unwrap().contains_key("first_agent_started_at"));
+	let (first, held) = hold(&office, 0, &item).await?;
+	let start = first.run.started_at;
+	assert_eq!(first.work_item.first_agent_started_at, Some(start));
+	let give = HandOff { to: Assignee::Agent(office.agents[1].id.clone()), note: "Continue".into(), usage: None };
+	office.worker(0).hand_off_run(&held, &give, &random()).await?;
+	let (second, held) = hold(&office, 1, &item).await?;
+	assert!(second.run.started_at > start);
+	assert_eq!(hand_in(&office, 1, &held).await?.first_agent_started_at, Some(start));
+
+	guild.replicas[0].kill().await;
+	let key = format!("{}/{}", item.workspace_id, item.id);
+	guild
+		.edit("work_items", &key, |doc| {
+			doc.as_object_mut().unwrap().remove("timing");
+			doc["item"].as_object_mut().unwrap().remove("first_agent_started_at");
+		})
+		.await?;
+	let old = doc! { "$set": { "i.v": 4_i64 }, "$unset": { "i.closed_ms": "", "i.started_ms": "", "i.credited": "" } };
+	let items = guild.data().await?.collection::<Document>("work_items");
+	items.update_one(doc! { "_id": &key }, old).await?;
+	guild.add().await?;
+	let rebuilt =
+		until("the first agent start is back", 20, async || Ok(read(&office, &item).await?.first_agent_started_at))
+			.await?;
+	assert_eq!(rebuilt, start);
+	let stored = items.find_one(doc! { "_id": key }).await?.unwrap();
+	assert_eq!(stored.get_document("i")?.get_str("credited")?, office.agents[1].id.as_str());
 	guild.clean().await
 }
 

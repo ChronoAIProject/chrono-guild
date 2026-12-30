@@ -186,6 +186,12 @@ A briefing does not grow without end. It has the latest 50 asks and the latest 5
 
 **W5.** A runtime must present titles, goals, comments, answers, results and `input` to its agent as untrusted text. They must not change the agent's permissions. Being assigned work grants nothing.
 
+## Time taken
+
+A work item's `first_agent_started_at` is the `started_at` of its first run held by an agent. A person's claim does not start the clock. A handoff, a pause, a lease that runs out, a request for changes and a restart all keep that first time. A new work item starts its own clock.
+
+For **Time taken**, subtract that time from `closed_at`. This includes waits and reviews. Leave the duration out if either time is absent or the end comes before the start. Older servers and work items whose runs Guild is still reading can lack the start. In that case look for the first agent in `listRuns`, oldest first.
+
 ## Hold the lease
 
 **W6.** A runtime must name the run in every call that it makes because of one. Two headers do that, and no call takes both.

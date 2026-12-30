@@ -353,6 +353,9 @@ impl Cx<'_> {
 			return Err(Fault::Internal("the run does not fit the next step of its work item".into()));
 		}
 		let closed_at = self.time_in_order();
+		if let Some(run) = &run {
+			doc.note_run(&run.holder, run.started_at, run.state);
+		}
 		let item = &mut doc.item;
 		item.status = to;
 		item.fence = Some(next_work.fence).filter(|fence| *fence > 0).map(Fence);
@@ -1078,6 +1081,7 @@ impl Cx<'_> {
 			extensions: wanted.extensions,
 			created_at: self.time(),
 			updated_at: self.time(),
+			first_agent_started_at: None,
 			closed_at: None,
 		};
 		let agent_blockers = match &self.actor {
@@ -1088,6 +1092,7 @@ impl Cx<'_> {
 		involved.extend(self.leader_of(&item).await?.map(|leader| leader.to_string()));
 		let mut doc = ItemDoc {
 			item: item.into(),
+			timing: Some(Timing::default()),
 			spenders: Some(BTreeSet::new()),
 			offer: 0,
 			candidates: vec![],
@@ -1550,6 +1555,11 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
 	}
 	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
+	if let Some(mut parent) = parent
+		&& parent.note_child()
+	{
+		cx.tx.put(&parent).await?;
+	}
 	cx.item_reply(201, &who, &id).await
 }
 
@@ -1611,7 +1621,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 	}
 	if let Some(label) = &query.label {
-		let old = Query::default().before(INDEX_VERSION, ITEMS_VERSION).starting(cx.workspace_id().as_str());
+		let old = Query::default().before(INDEX_VERSION, ITEMS_WITH_LABELS).starting(cx.workspace_id().as_str());
 		if !cx.tx.find::<ItemDoc>(old.limit(1)).await?.is_empty() {
 			return Err(unavailable("Guild still prepares older work for this search. Try again."));
 		}

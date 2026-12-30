@@ -229,6 +229,10 @@ pub struct WorkItem {
 	pub extensions: Extensions,
 	pub created_at: Timestamp,
 	pub updated_at: Timestamp,
+	/// The start of the first run held by an agent, even after a handoff or restart. Absent before
+	/// that claim, on older servers and while Guild recovers the time from earlier runs.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub first_agent_started_at: Option<Timestamp>,
 	/// When the work ended. It has a time exactly while the work is over, whatever `status` says, and is null
 	/// otherwise. Only failed work can start again.
 	pub closed_at: Option<Timestamp>,
