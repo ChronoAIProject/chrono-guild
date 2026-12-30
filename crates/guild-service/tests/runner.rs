@@ -4118,6 +4118,32 @@ exit 1"#
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn startup_cleans_the_error_text_and_keeps_the_next_message() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let begin = "-----BEGIN PRIVATE~ KEY-----".replace('~', "");
+	let end = "-----END PRIVATE KEY-----";
+	setup.environment.push(("TEST_SECRET", format!("{begin}\nsample-one\n{end}")));
+	setup.again(|s| s).await?;
+	before_program(
+		&setup,
+		&format!(
+			r#"printf '%s\r\n' '{begin}' sample-two '{end}' >&2
+printf '%s\n' '{begin}' sample-three >&2
+printf '%s\r\n' '{end}' 'check the settings' >&2
+exit 1"#
+		),
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let note = setup.first_end(&item.id).await?.note.unwrap();
+	let log = setup.said(&item.id).await?;
+	assert!(!note.contains("sample-") && note.ends_with("check the settings"));
+	assert!(log.iter().all(|line| !line.contains("sample-")));
+	assert!(log.iter().any(|line| line == "check the settings"));
+	assert!(!setup.log()?.contains("sample-"));
+	setup.finish_after_repair(&item.id).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn startup_keeps_the_last_lines_and_error_in_a_busy_log() -> Outcome {
 	let setup = Setup::new().await?;
 	before_program(
