@@ -4,11 +4,12 @@
 set -eu
 cd "$(dirname "$0")/.."
 # Any published version will do. The newest one is what people update from, so change it after a release.
-tag=v1.0.0-draft.9
+tag=v1.0.0-draft.10
 case "$(uname -s)-$(uname -m)" in
-Linux-x86_64) name=linux-x86_64 sum=fd237b3db1e756a3c29f34eb7455756d2bc1cf09823cb5a0482dfa43a47733f7 ;;
-Linux-aarch64) name=linux-arm64 sum=9703e7e97a673dc416a39bf1a9f3a6d5dea5247155dc13a899dd79dae3bc35bb ;;
-Darwin-arm64) name=macos-arm64 sum=f07426ec0ca83dfd16591082a18a9ec8ca399ffb2ba244e300b9e521243d458f ;;
+Linux-x86_64) name=linux-x86_64 sum=4e29a78427cf65c3d280cb147eaaae20540868b58b89f6f692fde19f67d225dc ;;
+Linux-aarch64) name=linux-arm64 sum=7fb9fdd97dd8f68c0e8f57ecb2116c9329a93bc3fb60697fdfdb44eaabf95fa5 ;;
+Darwin-arm64) name=macos-arm64 sum=6eb07eb2bed51e13b6de000eb2922003027454bd6ba256b2d77eb48fb927084b ;;
+Darwin-x86_64) name=macos-x86_64 sum=97ee11ee59f7a758f81a7947a3680716259de65c4d94f1292bb7b8bfbb21c89e ;;
 *) echo "there is no published runner for this machine in this script" >&2 && exit 1 ;;
 esac
 folder=$(mktemp -d)

@@ -59,4 +59,4 @@ The Downloads workflow refuses a tag that is not the version of its commit. It p
 | 22 | Look at the image | `ghcr.io/chronoaiproject/chrono-guild:<version>` has the digest of `main-<12 hex digits>` |
 | 23 | Use the client in an empty project, with the line of [the kit](kit.md#use-the-client) | It compiles and talks to the mock |
 | 24 | Tell each product what to change | They know the day until which their version is served |
-| 25 | In the next pull request, let `scripts/runner_update.sh` take the new runner, with its three checksums from `SHA256SUMS` | The script ends with 0 |
+| 25 | In the next pull request, let `scripts/runner_update.sh` take the new runner, with the checksums of all four runner archives from `SHA256SUMS` | The script ends with 0 |
