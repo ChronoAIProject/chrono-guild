@@ -32,8 +32,8 @@ use guild_client::contract::{
 	operation::EventQuery,
 	org::{CreateWorkspace, Lifecycle, Owner, PutMember, Role, StopWorkspace, UpdateWorkspace},
 	runtime::{
-		Acknowledge, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, RuntimeVisibility, Scope,
-		UpdateAgent, UpdateRuntime,
+		Acknowledge, AgentState, CreateRuntime, Delivery, NewAgentOwner, PutAgent, PutConnection, RuntimeVisibility,
+		Scope, UpdateAgent, UpdateRuntime,
 	},
 	signing::{GITHUB_HEADER, sign_for_github},
 	trigger::Firing,
@@ -3897,13 +3897,77 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 	setup.clean().await
 }
 
+fn before_program(setup: &Setup, script: &str) -> Outcome {
+	let path = setup.folder.join("agent.sh");
+	fs::rename(&path, setup.folder.join("working.sh"))?;
+	fs::write(&path, format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"\n"))?;
+	fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+	Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_that_dies_fails_the_run_and_guild_tries_again() -> Outcome {
 	let setup = Setup::new().await?;
+	before_program(&setup, r#"printf 'last warning\n' >&2"#)?;
 	let item = setup.give(0, json!({ "first": [["say", "Oh"], ["die"]], "again": [["last", "Better"]] })).await?;
 	let done = setup.reach(&item.id, Status::Completed, 60).await?;
 	assert_eq!((done.result.unwrap().summary.as_str(), done.attempts), ("Better", 1));
-	assert_eq!(setup.runs(&item.id).await?[0].failure.as_ref().unwrap().code, "program_failed");
+	let failure = setup.runs(&item.id).await?.remove(0).failure.unwrap();
+	assert_eq!(failure.code, "program_failed");
+	assert!(failure.message.starts_with("The program ended before its turn did"));
+	assert!(failure.message.ends_with("last warning"), "{failure:?}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_exits_at_once_costs_no_attempt_and_waits_for_repair() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"if [ "$1" = app-server ] && [ ! -f "$here/repaired" ]; then
+    echo start >> "$here/starts"
+    printf 'bad setting\n\033[31mno access\033[0m\007 %s' "$SOME_API_KEY" >&2
+    exit 1
+fi"#,
+	)?;
+	let item = setup.give(1, json!([finish()])).await?;
+	let first = until("the first run ends", 30, async || {
+		Ok(setup.runs(&item.id).await?.into_iter().find(|run| run.state != RunState::Active))
+	})
+	.await?;
+	let reason = "no access [removed]";
+	let log = setup.said(&item.id).await?;
+	assert_eq!(first.state, RunState::Released, "failure {:?}, log {log:?}", first.failure);
+	assert_eq!(setup.read(&item.id).await?.attempts, 0);
+	let note = first.note.unwrap();
+	assert!(note.contains("bad setting") && note.ends_with(reason), "{note}");
+	assert!(log.contains(&"bad setting".into()) && log.contains(&reason.into()), "{log:?}");
+	let agent = async || {
+		let office = &setup.office;
+		office.person.get_agent(&office.workspace.id, &office.agents[1].id, &Default::default()).await
+	};
+	let paused = until("the agent is paused", 10, async || {
+		Ok(Some(agent().await?).filter(|agent| agent.state == AgentState::Paused))
+	})
+	.await?;
+	assert!(paused.description.contains(reason), "{paused:?}");
+	setup.says(reason).await?;
+	assert!(!setup.log()?.contains("a-value-that-nobody-may-see"));
+	let waiting = setup.give(1, json!([finish()])).await?;
+	let other = setup.give(0, json!([finish()])).await?;
+	setup.reach(&other.id, Status::Completed, 30).await?;
+	until("the runner tries the program again", 30, async || {
+		Ok((fs::read_to_string(setup.folder.join("starts"))?.lines().count() >= 2).then_some(()))
+	})
+	.await?;
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	assert!(setup.runs(&waiting.id).await?.is_empty());
+	fs::write(setup.folder.join("repaired"), "")?;
+	for id in [&item.id, &waiting.id] {
+		assert_eq!(setup.reach(id, Status::Completed, 60).await?.attempts, 0);
+	}
+	let back = agent().await?;
+	assert_eq!((back.state, back.description.as_str()), (AgentState::Active, ""));
 	setup.clean().await
 }
 
@@ -3912,9 +3976,10 @@ async fn a_program_that_cannot_begin_says_why() -> Outcome {
 	let mut setup = Setup::new().await?;
 	setup.again(|settings| settings.replace("at_once = 2", "at_once = 2\nmodel = \"unknown\"")).await?;
 	let item = setup.give(1, json!([finish()])).await?;
-	let failed = async || Ok(setup.runs(&item.id).await?.first().and_then(|run| run.failure.clone()));
-	let failure = until("the first run fails", 40, failed).await?;
-	assert_eq!((failure.code.as_str(), failure.message.as_str()), ("program_failed", "no such model"));
+	let ended = async || Ok(setup.runs(&item.id).await?.first().and_then(|run| run.note.clone()));
+	assert_eq!(until("the run is given back", 40, ended).await?, "no such model");
+	setup.again(|settings| settings.replace("model = \"unknown\"", "")).await?;
+	assert_eq!(setup.reach(&item.id, Status::Completed, 40).await?.attempts, 0);
 	setup.clean().await
 }
 
