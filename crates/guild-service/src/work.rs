@@ -1555,10 +1555,13 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
 	}
 	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
-	if let Some(mut parent) = parent
-		&& parent.note_child()
-	{
-		cx.tx.put(&parent).await?;
+	if let Some(mut parent) = parent {
+		if parent.timing.is_none() {
+			// Make a backfill that missed this child read again. An identical replacement can be a no-op.
+			cx.tx.hold(&parent).await?;
+		} else if parent.note_child() {
+			cx.tx.put(&parent).await?;
+		}
 	}
 	cx.item_reply(201, &who, &id).await
 }

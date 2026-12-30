@@ -253,6 +253,11 @@ impl Asked {
 		Some(Some(Self { what, transaction, limit, message }))
 	}
 
+	/// The command without the message header, for MongoDB to explain.
+	pub fn command(&self) -> Document {
+		Document::from_reader(&self.message[21..]).expect("already read by Asked::first")
+	}
+
 	pub fn bytes(&self) -> usize {
 		self.message.len()
 	}

@@ -778,7 +778,9 @@ async fn work_stats_wait_for_writers_and_recover_an_older_writers_child_link() -
 			doc["item"].as_object_mut().unwrap().remove("first_agent_started_at");
 		})
 		.await?;
-	let old = doc! { "$set": { "i.v": 4_i64 }, "$unset": { "i.closed_ms": "", "i.started_ms": "", "i.credited": "" } };
+	let old = doc! { "$set": { "i.v": 4_i64 }, "$unset": {
+		"i.closed_ms": "", "i.started_ms": "", "i.credited": "", "i.closed_agent": "", "i.closed_department": "",
+	} };
 	items.update_one(doc! { "_id": &part_key }, old).await?;
 	let mut held = items.client().start_session().await?;
 	held.start_transaction().await?;
@@ -794,9 +796,118 @@ async fn work_stats_wait_for_writers_and_recover_an_older_writers_child_link() -
 	.await?;
 	assert_eq!(rows.len(), 1);
 	assert_eq!((&*rows[0].id, rows[0].completed, rows[0].timed), (office.agents[0].id.as_str(), 1, 1));
+	let credited = WorkStatsQuery { id: Some(rows[0].id.clone()), ..query };
+	assert_eq!(person.get_work_stats(id, &credited).await?.items, rows);
+	let department = WorkStatsQuery { id: Some("unattributed".into()), ..stats(WorkStatsBy::Department) };
+	let by_department = person.get_work_stats(id, &department).await?.items;
+	assert_eq!((by_department.len(), by_department[0].completed), (1, 1));
 	let restored = person.get_work_item(id, part.id.as_str()).await?;
 	assert_eq!(restored.first_agent_started_at, child.first_agent_started_at);
 	guild.clean().await
+}
+
+/// Both replicas read the parent without timing and prepare their writes before either commits.
+async fn child_during_backfill(child_first: bool) -> Outcome {
+	async fn staged(line: &Line) -> Outcome {
+		until("a transaction is writing work items", 15, async || {
+			let ready = line.heard().iter().any(|q| q.what == "bulkWrite" && q.names("work_items"));
+			Ok(ready.then_some(()))
+		})
+		.await
+	}
+
+	let url = |line: &Line| format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let writer = Line::listening(mongodb_port()).await?;
+	let mut guild = Guild::start(0).await?;
+	if child_first {
+		// An older database can still store the body as plain text. Replacing it with itself changes nothing.
+		guild.add().await?;
+		guild.replicas[0].kill().await;
+		guild.make_old().await?;
+	}
+	guild.settings.push(("GUILD_MONGODB_URL", url(&writer)));
+	guild.add().await?;
+	guild.settings.clear();
+	let here = &guild.replicas.last().unwrap().url;
+	let callers = [client(here, "dev-person-alice"), client(here, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let parent = office.assign(0).await?;
+	let key = format!("{id}/{}", parent.id);
+	let items = guild.data().await?.collection::<Document>("work_items");
+	// Leave the first look for old documents to the second replica.
+	writer.hold(Stall::With(b"i.v\0"));
+	guild
+		.edit("work_items", &key, |doc| {
+			doc.as_object_mut().unwrap().remove("timing");
+		})
+		.await?;
+	// Another write may already have stored this version's fields with timing still absent.
+	let edit = UpdateWorkItem { title: Some("Parent".into()), ..Default::default() };
+	let parent = person.update_work_item(id, &parent.id, parent.revision, &edit, &random()).await?;
+	assert!(items.find_one(doc! { "_id": &key, "i.v": 4_i64 }).await?.is_some());
+
+	let backfill = Line::listening(mongodb_port()).await?;
+	backfill.hold(Stall::With(b"bulkWrite"));
+	guild.settings.push(("GUILD_MONGODB_URL", url(&backfill)));
+	guild.add().await?;
+	guild.settings.clear();
+	staged(&backfill).await?;
+	let indexed = async || {
+		until("the parent has timing", 30, async || Ok(items.find_one(doc! { "_id": &key, "i.v": 5_i64 }).await?)).await
+	};
+
+	let part = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task(0) };
+	let request = random();
+	let create = person.create_work_item(id, &part, &request);
+	let child = if child_first {
+		let child = create.await?;
+		backfill.hold(Stall::Nothing);
+		writer.hold(Stall::Nothing);
+		indexed().await?;
+		child
+	} else {
+		writer.heard();
+		writer.hold(Stall::With(b"bulkWrite"));
+		let release = async {
+			staged(&writer).await?;
+			backfill.hold(Stall::Nothing);
+			indexed().await?;
+			writer.hold(Stall::Nothing);
+			Outcome::Ok(())
+		};
+		let (child, released) = tokio::join!(create, release);
+		released?;
+		child?
+	};
+	let all = guild.all("work_items").await?;
+	assert_eq!(all.len(), 2);
+	let stored = all.iter().find(|doc| doc["item"]["id"] == parent.id.as_str()).unwrap();
+	assert_eq!(stored["timing"]["has_children"], true);
+	assert_eq!(person.get_work_item(id, parent.id.as_str()).await?.revision, parent.revision);
+	let worker = office.worker(0);
+	for item in [&child, &parent] {
+		let run = take(&worker, id, item).await?;
+		worker.submit_run(&run, &submit(), &random()).await?;
+	}
+	let rows = person.get_work_stats(id, &stats(WorkStatsBy::Agent)).await?.items;
+	assert_eq!(rows.len(), 1);
+	assert_eq!(rows[0].completed, 1);
+	let parent = items.find_one(doc! { "_id": &key }).await?.unwrap();
+	for field in ["closed_ms", "closed_agent", "closed_department"] {
+		assert!(!parent.get_document("i")?.contains_key(field));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_when_the_child_commits_before_the_backfill() -> Outcome {
+	child_during_backfill(true).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_when_the_backfill_commits_before_the_child() -> Outcome {
+	child_during_backfill(false).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -863,6 +974,7 @@ async fn work_stats_read_only_search_fields_and_never_average_a_partial_range() 
 		doc! { "_id": format!("{id}/row{n}"), "i": {
 			"workspace": id.as_str(), "status": "completed", "v": 5_i64, "credited": agent,
 			"closed_ms": end, "started_ms": end - n,
+			"closed_agent": format!("{id}/{agent}"), "closed_department": format!("{id}/unattributed"),
 		}}
 	};
 	items.insert_many((0..5000).map(task)).await?;
@@ -891,6 +1003,7 @@ async fn work_stats_read_only_search_fields_and_never_average_a_partial_range() 
 	assert_eq!(rows[0].timed, 10000);
 	let mut extra = task(10000);
 	extra.get_document_mut("i")?.remove("credited");
+	extra.get_document_mut("i")?.insert("closed_agent", format!("{id}/unattributed"));
 	items.insert_one(extra).await?;
 	let page = WorkStatsQuery { limit: Some(1), ..query.clone() };
 	assert_eq!(code(person.get_work_stats(id, &page).await), Some(ErrorCode::RangeTooLarge));
@@ -899,5 +1012,83 @@ async fn work_stats_read_only_search_fields_and_never_average_a_partial_range() 
 	let missing = WorkStatsQuery { id: Some("unattributed".into()), ..only };
 	let rows = person.get_work_stats(id, &missing).await?.items;
 	assert_eq!((&*rows[0].id, rows[0].timed), ("unattributed", 1));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_stats_use_the_indexes_for_the_report() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let mut guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	guild.settings.clear();
+	let Place { office, department, .. } = place(&guild).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let agent = office.agents[0].id.as_str();
+	let data = guild.data().await?;
+	let items = data.collection::<Document>("work_items");
+	let day = Date(jiff::civil::date(2026, 1, 31));
+	let midnight = jiff::tz::TimeZone::UTC.to_timestamp(day.0.at(0, 0, 0, 0))?.as_millisecond();
+	// Each selection has one match on this day. Most work belongs to another agent and department.
+	let task = |n: i64| {
+		let (worker, team) = match n {
+			0 | 1 => (agent, department.as_str()),
+			2 => ("unattributed", "unattributed"),
+			_ => (office.agents[1].id.as_str(), "dep_00000000000000000000000000"),
+		};
+		let mut fields = doc! {
+			"workspace": id.as_str(), "status": "completed", "v": 5_i64, "closed_ms": midnight + n - 1,
+			"closed_agent": format!("{id}/{worker}"), "closed_department": format!("{id}/{team}"),
+		};
+		if n != 2 {
+			fields.insert("credited", worker);
+			fields.insert("department", team);
+		}
+		doc! { "_id": format!("{id}/row{n}"), "i": fields }
+	};
+	items.insert_many((0..10_005).map(task)).await?;
+	for (by, selected, index) in [
+		(WorkStatsBy::Agent, None, "workspace"),
+		(WorkStatsBy::Agent, Some(agent), "closed_agent"),
+		(WorkStatsBy::Department, Some(department.as_str()), "closed_department"),
+		(WorkStatsBy::Agent, Some("unattributed"), "closed_agent"),
+		(WorkStatsBy::Department, Some("unattributed"), "closed_department"),
+	] {
+		let query = WorkStatsQuery {
+			by,
+			id: selected.map(str::to_owned),
+			from: Some(day),
+			to: Some(day),
+			all: None,
+			limit: None,
+			cursor: None,
+		};
+		line.heard();
+		let result = person.get_work_stats(id, &query).await;
+		let expected = if let Some(selected) = selected {
+			let rows = result?.items;
+			assert_eq!(rows.len(), 1);
+			assert_eq!((&*rows[0].id, rows[0].completed), (selected, 1));
+			1
+		} else {
+			assert_eq!(code(result), Some(ErrorCode::RangeTooLarge));
+			10_001
+		};
+		let request = line.heard().into_iter().find(|q| q.what == "find work_items" && q.limit == Some(10_001));
+		let command = request.ok_or("no report query")?.command();
+		let mut find = Document::new();
+		for field in ["find", "filter", "projection", "limit", "hint", "sort"] {
+			if let Some(value) = command.get(field) {
+				find.insert(field, value.clone());
+			}
+		}
+		let plan = data.run_command(doc! { "explain": find, "verbosity": "executionStats" }).await?;
+		let stats = plan.get_document("executionStats")?;
+		let number = |field| stats.get_i64(field).or_else(|_| stats.get_i32(field).map(i64::from));
+		assert_eq!(number("nReturned")?, expected);
+		assert_eq!(number("totalKeysExamined")?, expected, "{by:?} {selected:?}");
+		assert!(number("totalDocsExamined")? <= expected, "{by:?} {selected:?}");
+		let stages = stats.get_document("executionStages")?;
+		assert!(stages.to_string().contains(&format!("i.{index}_1_i.closed_ms_1")), "{stages}");
+	}
 	guild.clean().await
 }

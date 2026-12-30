@@ -12,8 +12,8 @@ use mongodb::{
 	bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype},
 	error::{Error, ErrorKind, TRANSIENT_TRANSACTION_ERROR, UNKNOWN_TRANSACTION_COMMIT_RESULT, WriteFailure},
 	options::{
-		Acknowledgment, ClientOptions, DatabaseOptions, DeleteOneModel, IndexOptions, ReadConcern, ReadPreference,
-		ReplaceOneModel, SelectionCriteria, UpdateOneModel, WriteConcern, WriteModel,
+		Acknowledgment, ClientOptions, DatabaseOptions, DeleteOneModel, Hint, IndexOptions, ReadConcern,
+		ReadPreference, ReplaceOneModel, SelectionCriteria, UpdateOneModel, WriteConcern, WriteModel,
 	},
 };
 
@@ -104,10 +104,16 @@ const INDEXES: &[(&str, &[&str])] = &[
 const PAIRS: &[(&str, [&str; 2])] = &[
 	("work_items", ["workspace", "status"]),
 	("work_items", ["workspace", "closed_ms"]),
+	("work_items", ["closed_agent", "closed_ms"]),
+	("work_items", ["closed_department", "closed_ms"]),
 	("work_items", ["involved", "status"]),
 	("asks", ["workspace", "state"]),
 	("asks", ["to", "state"]),
 ];
+
+fn pair(first: &str, second: &str) -> Document {
+	doc! { format!("i.{first}"): 1, format!("i.{second}"): 1, "_id": 1 }
+}
 
 impl Mongo {
 	pub async fn connect(url: &str, database: Option<&str>, ring: Arc<Ring>) -> Result<Self, String> {
@@ -141,8 +147,7 @@ impl Mongo {
 		}
 		for (name, [first, second]) in PAIRS {
 			let options = IndexOptions::builder().sparse(true).build();
-			let keys = doc! { format!("i.{first}"): 1, format!("i.{second}"): 1, "_id": 1 };
-			let index = IndexModel::builder().keys(keys).options(options).build();
+			let index = IndexModel::builder().keys(pair(first, second)).options(options).build();
 			self.data.collection::<Document>(name).create_index(index).await?;
 		}
 		let unique = IndexOptions::builder().unique(true).build();
@@ -189,12 +194,7 @@ impl Mongo {
 		let (store, held) = (self.clone(), held.to_vec());
 		own_task(async move {
 			let mut tx = store.begin().await?;
-			let hold = |(name, key): &Key| -> WriteModel {
-				let hold = UpdateOneModel::builder().namespace(tx.table(name).namespace());
-				hold.filter(doc! { "_id": key }).update(doc! { "$inc": { "held": 1_i64 } }).build().into()
-			};
-			let writes: Vec<_> = held.iter().map(hold).collect();
-			tx.client.bulk_write(writes).session(&mut tx.session).await.map_err(fault)?;
+			tx.hold(&held).await?;
 			Ok(tx)
 		})
 		.await
@@ -224,6 +224,16 @@ const SMALL: i32 = 20_000;
 impl MongoTx {
 	fn table(&self, name: &str) -> Collection<Document> {
 		self.data.collection(name)
+	}
+
+	pub(super) async fn hold(&mut self, held: &[Key]) -> Result<(), Fault> {
+		let hold = |(name, key): &Key| -> WriteModel {
+			let hold = UpdateOneModel::builder().namespace(self.table(name).namespace());
+			hold.filter(doc! { "_id": key }).update(doc! { "$inc": { "held": 1_i64 } }).build().into()
+		};
+		let writes: Vec<_> = held.iter().map(hold).collect();
+		self.client.bulk_write(writes).session(&mut self.session).await.map_err(fault)?;
+		Ok(())
 	}
 
 	pub async fn get(&mut self, name: &str, key: &str) -> Result<Option<String>, Fault> {
@@ -295,7 +305,13 @@ impl MongoTx {
 			projection.insert(format!("i.{field}"), 1);
 		}
 		let table = self.data.collection::<Projected<T>>(name);
-		let find = table.find(filter(query)).projection(projection).limit(query.limit.map_or(0, |n| n as i64));
+		let mut find = table.find(filter(query)).projection(projection).limit(query.limit.map_or(0, |n| n as i64));
+		// Use both fields even when another index starts with the same one.
+		if let [Term::Is(first, _), Term::Between(second, ..)] = query.terms.as_slice()
+			&& PAIRS.contains(&(name, [first, second]))
+		{
+			find = find.hint(Hint::Keys(pair(first, second)));
+		}
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
 		let mut found = Vec::new();
 		while let Some(row) = cursor.next(&mut self.session).await {

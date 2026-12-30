@@ -59,6 +59,9 @@ pub const EVENTS_WITHOUT_FILTERS: i64 = 1;
 /// The data keys of the sealed values in a document.
 pub const SEALED: &str = "sealed";
 
+/// The group of closed tasks without a credited agent or without a department.
+pub const UNATTRIBUTED: &str = "unattributed";
+
 /// Stands for every caller in the field `for` of a runtime.
 pub const EVERYONE: &str = "everyone";
 
@@ -508,6 +511,17 @@ impl ItemDoc {
 		if state == RunState::Submitted {
 			timing.last_submitter.clone_from(&timing.last_holder);
 		}
+	}
+
+	fn closed_ms(&self) -> Option<i64> {
+		self.item
+			.closed_at
+			.filter(|_| self.timing.as_ref().is_some_and(|t| !t.has_children))
+			.map(|t| t.0.as_millisecond())
+	}
+
+	fn closed_group(&self, id: Option<&str>) -> Option<String> {
+		self.closed_ms().map(|_| within(&self.item.workspace_id, id.unwrap_or(UNATTRIBUTED)))
 	}
 
 	fn credited_agent(&self) -> Option<&AgentId> {
@@ -1300,7 +1314,9 @@ docs! {
 		"due" => d.due().map(|t| t.0.as_millisecond()),
 		"shard" => [shard(&d.item.workspace_id)],
 		"label" => d.label_marks.clone().unwrap_or_default(),
-		"closed_ms" => d.item.closed_at.filter(|_| d.timing.as_ref().is_some_and(|t| !t.has_children)).map(|t| t.0.as_millisecond()),
+		"closed_ms" => d.closed_ms(),
+		"closed_agent" => d.closed_group(d.credited_agent().map(AgentId::as_str)),
+		"closed_department" => d.closed_group(d.item.department_id.as_ref().map(DepartmentId::as_str)),
 		"started_ms" => d.item.first_agent_started_at.map(|t| t.0.as_millisecond()),
 		"credited" => d.credited_agent().map(|id| id.as_str()),
 		"v" => [match (&d.label_marks, &d.timing) {

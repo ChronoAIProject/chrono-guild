@@ -10,7 +10,15 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use guild_client::{Held, contract::work::*};
+use guild_client::{
+	Held,
+	contract::{
+		error::ErrorCode,
+		org::{CreateWorkspace, Owner},
+		usage::{WorkStatsBy, WorkStatsQuery},
+		work::*,
+	},
+};
 use support::*;
 use tokio::{
 	io::{AsyncReadExt, AsyncWriteExt},
@@ -230,6 +238,42 @@ async fn the_deployed_command_serves_five_seconds_longer() -> Outcome {
 	let output = guild.stored_command(&["serve"]).output().await?;
 	assert!(!output.status.success() && String::from_utf8(output.stderr)?.contains("0..=8"));
 	guild.settings.pop();
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn serve_requires_an_explicit_choice_to_enable_work_stats() -> Outcome {
+	let issuer = nyxid::NyxId::start().await?;
+	let mut guild = Guild::serve(&issuer).await?;
+	guild.settings.push(("GUILD_WORK_STATS", String::new()));
+	guild.add().await?;
+	let token = issuer.person("owner");
+	let owner = client(&guild.replicas[0].url, &token);
+	let wanted = CreateWorkspace {
+		owner: Owner::Person("owner".into()),
+		name: "Test".into(),
+		key_prefix: "WS".into(),
+		spend_unit: None,
+		organization_access: None,
+		external_id: None,
+		limits: Default::default(),
+		extensions: Default::default(),
+	};
+	let id = owner.create_workspace(&wanted, &random()).await?.id;
+	let query =
+		WorkStatsQuery { by: WorkStatsBy::Agent, from: None, to: None, all: None, id: None, limit: None, cursor: None };
+	let error = owner.get_work_stats(&id, &query).await.unwrap_err();
+	assert_eq!(error.status(), Some(reqwest::StatusCode::SERVICE_UNAVAILABLE));
+	assert_eq!(error.code(), Some(ErrorCode::Unavailable));
+
+	guild.settings.push(("GUILD_WORK_STATS", "true".into()));
+	guild.add().await?;
+	let enabled = client(&guild.replicas[1].url, &token);
+	assert!(enabled.get_work_stats(&id, &query).await?.items.is_empty());
+
+	let output = guild.stored_command(&["serve"]).env("GUILD_WORK_STATS", "invalid").output().await?;
+	let error = String::from_utf8(output.stderr)?;
+	assert!(!output.status.success() && error.contains("--work-stats") && error.contains("invalid"), "{error}");
 	guild.clean().await
 }
 

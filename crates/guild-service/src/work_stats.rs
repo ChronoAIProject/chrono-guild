@@ -5,14 +5,12 @@ use serde::Deserialize;
 
 use crate::{
 	cx::{Cx, PAGE, Reply, open_cursor, seal_cursor},
-	docs::{INDEX_VERSION, ITEMS_VERSION, ItemDoc},
+	docs::{INDEX_VERSION, ITEMS_VERSION, ItemDoc, UNATTRIBUTED, within},
 	fault::{Fault, refuse, unavailable},
 	org::forbidden,
 	store::Query,
 	views::reads_all,
 };
-
-const UNATTRIBUTED: &str = "unattributed";
 
 #[derive(Deserialize)]
 struct Closed {
@@ -99,23 +97,19 @@ pub async fn get_work_stats(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let query: WorkStatsQuery = cx.query()?;
 	let (from, to) = dates(&query, cx.today())?;
-	let (field, by, prefix) = match query.by {
-		WorkStatsBy::Agent => ("credited", UsageBy::Agent, "agt_"),
-		WorkStatsBy::Department => ("department", UsageBy::Department, "dep_"),
+	let (field, group, by, prefix) = match query.by {
+		WorkStatsBy::Agent => ("credited", "closed_agent", UsageBy::Agent, "agt_"),
+		WorkStatsBy::Department => ("department", "closed_department", UsageBy::Department, "dep_"),
 	};
 	let workspace = cx.workspace_id();
 	let limit = query.limit.map_or(PAGE, |n| n as usize);
 	let cursor = query.cursor.as_deref().map(open_cursor).transpose()?;
-	let mut find = Query::default().is("workspace", workspace.as_str()).between("closed_ms", from, to);
-	if let Some(id) = &query.id {
-		find = if id == UNATTRIBUTED {
-			find.without(field)
-		} else if id.starts_with(prefix) {
-			find.is(field, id.as_str())
-		} else {
-			return Err(Fault::field("id", "does not match `by`"));
-		};
+	let find = match query.id.as_deref() {
+		None => Query::default().is("workspace", workspace.as_str()),
+		Some(id) if id == UNATTRIBUTED || id.starts_with(prefix) => Query::default().is(group, within(&workspace, id)),
+		Some(_) => return Err(Fault::field("id", "does not match `by`")),
 	}
+	.between("closed_ms", from, to);
 	let old = Query::default().before(INDEX_VERSION, ITEMS_VERSION).starting(workspace.as_str()).limit(1);
 	if !cx.app.work_stats || !cx.tx.keys_of::<ItemDoc>(old).await?.is_empty() {
 		return Err(unavailable("The work report is not ready. Try again after the upgrade."));

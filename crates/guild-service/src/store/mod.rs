@@ -656,6 +656,14 @@ impl Tx {
 		}
 	}
 
+	/// Write the document even when its body is unchanged. In memory the transaction already holds it.
+	pub async fn hold<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
+		if let Backend::Mongo(tx) = &mut self.backend {
+			tx.hold(&[(D::NAME, doc.key())]).await?;
+		}
+		Ok(())
+	}
+
 	pub async fn put<D: Doc>(&mut self, doc: &D) -> Result<(), Fault> {
 		let body = serde_json::to_string(doc).map_err(Fault::internal)?;
 		self.wrote_together |= D::TOGETHER;
