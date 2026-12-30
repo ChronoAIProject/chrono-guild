@@ -11,16 +11,17 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 **You can go back** to `1.0.0-draft.5`, as from `1.0.0`. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
 
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
-- **The roles of a department, and for which role work is.** The work then goes to the department as if it had no role
-- **Which work item another one checks.** Whoever worked on that one can then get the check
+- **Work for a role.** A `1.0.0` replica reads a department without `roles` and an assignment without `assignee.role`. The whole department can get the offer. This also applies to trigger templates. Before going back, disable those triggers and finish the work or name the worker
+- **Independent checks.** A `1.0.0` replica ignores `checks_id`. A previous worker can get the check. Finish these checks before going back, or cancel them and create them again after the upgrade
 
 **When to use these fields.** Ask the operator to check `X-Guild-Version` on `/readyz` directly on every replica. It gives the contract version and build commit. Wait until the last replica runs a build that includes the feature. Several builds can report `1.1.0`. One reply through a shared address cannot tell a caller that the update has finished. If a commit is `unknown`, confirm the deployed build with the operator.
 
-**After going back.** Read the department and the work item again once every replica is up to date. A repeated request returns the saved reply. It can still show a role or `checks_id` that an older replica dropped. Restoring the department’s roles does not restore those fields on a work item.
+**After going back.** Read the department, work item and trigger again once every replica is up to date. A repeated request returns the saved reply. It can still show a role or `checks_id` that an older replica dropped. Restore the department’s roles before using them in assignments and templates again. This does not restore a lost `checks_id`.
 
 **What a 1.0.0 client sees**
 
 - A question still has `body.kind` set to `question`, with `body.text` and `body.choices`. Read `to` in the answer to `createAsk` and again in `getAsk` after a move. While a lead has it, `to.type` is `agent` and `to.id` is the lead’s id. Ignore the extra `meant_for` member id. On a pass to a person, the same ask has a new `revision`, `to.type` is `member`, `to.id` is that person’s id, and `escalated_from` names the lead. `pass_reason` says why and `pass_note` can carry a note
+- A role assignment still has `assignee.type` set to `department` and `assignee.id` set to the department id. Use `claimable=true` to find offers. On a new replica, editing a trigger with the same department keeps an omitted `assignee.role`
 
 **What you must change**
 

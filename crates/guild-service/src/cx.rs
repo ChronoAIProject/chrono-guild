@@ -339,14 +339,20 @@ impl<'a> Cx<'a> {
 	}
 
 	pub fn body<T: DeserializeOwned + Serialize>(&self) -> Result<T, Fault> {
+		self.body_with_fields().map(|(body, _)| body)
+	}
+
+	/// Keep the original fields when a patch must distinguish an omitted field from an explicit null.
+	pub fn body_with_fields<T: DeserializeOwned + Serialize>(&self) -> Result<(T, serde_json::Value), Fault> {
 		let body: &[u8] = &self.call().body;
 		let value = serde_json::from_slice(body).map_err(|error| Fault::field("", error.to_string()))?;
 		self.app.checks.body(self.call().operation.id, &value)?;
-		request::parse(body).map_err(|error| match error {
+		let parsed = request::parse(body).map_err(|error| match error {
 			request::BadBody::Unknown(field) => Fault::field(field, "is not a field of this request"),
 			request::BadBody::Null(field) => Fault::field(field, "cannot be null"),
 			request::BadBody::Malformed(error) => Fault::field("", error.to_string()),
-		})
+		})?;
+		Ok((parsed, value))
 	}
 
 	pub fn query<T: DeserializeOwned + Serialize>(&self) -> Result<T, Fault> {

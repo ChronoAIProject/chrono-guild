@@ -390,7 +390,17 @@ pub async fn create_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, mut doc) = cx.own_trigger().await?;
 	cx.if_match(doc.trigger.revision)?;
-	let wanted: UpdateTrigger = cx.body()?;
+	let (mut wanted, sent): (UpdateTrigger, _) = cx.body_with_fields()?;
+	let old = &doc.trigger.template;
+	if let Some(template) = &mut wanted.template
+		&& let Some(Assignee::Department { id, role }) = &mut template.assignee
+		&& let Some(Assignee::Department { id: previous, role: kept }) = &old.assignee
+		&& *id == *previous
+		&& sent.pointer("/template/assignee/role").is_none()
+	{
+		role.clone_from(kept);
+	}
+	drop(sent);
 	let originator = doc.trigger.originator.clone();
 	let clean = Clean::default().keeps([&doc.trigger.name]);
 	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;

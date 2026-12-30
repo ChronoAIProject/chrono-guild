@@ -66,6 +66,27 @@ async fn department(
 }
 
 impl House {
+	/// Send an explicit null even when the typed client would leave the field out.
+	async fn patch<T: serde::de::DeserializeOwned>(
+		&self,
+		path: &str,
+		at: Revision,
+		body: serde_json::Value,
+	) -> Outcome<T> {
+		let url = format!("{}/v1/workspaces/{}/{path}", self.guild.url, self.office.workspace.id);
+		let response = reqwest::Client::new()
+			.patch(url)
+			.bearer_auth("dev-person-alice")
+			.header("if-match", format!("\"{}\"", at.0))
+			.header("idempotency-key", random())
+			.header("content-type", "application/json")
+			.body(body.to_string())
+			.send()
+			.await?
+			.error_for_status()?;
+		Ok(serde_json::from_slice(&response.bytes().await?)?)
+	}
+
 	async fn open() -> Outcome<Self> {
 		Self::with_capacity(1).await
 	}
@@ -150,6 +171,41 @@ impl House {
 	async fn asked(&self, item: &WorkItem) -> Outcome<Vec<(Party, AskState)>> {
 		Ok(self.asks(item).await?.into_iter().map(|ask| (ask.to, ask.state)).collect())
 	}
+}
+
+/// An earlier client replaces the template after reading only the department id.
+#[tokio::test(flavor = "multi_thread")]
+async fn editing_a_trigger_keeps_the_role_of_the_same_department() -> Outcome {
+	use guild_client::contract::trigger::*;
+	use serde_json::json;
+
+	let house = House::open().await?;
+	let House { office, main, below, .. } = &house;
+	let (alice, id) = (&office.person, &office.workspace.id);
+	let assignee = for_role(main, "Builder");
+	let template = serde_json::from_value(json!({"title": "Build", "goal": "A result", "assignee": assignee}))?;
+	let wanted = CreateTrigger { name: "Build".into(), source: TriggerSource::Webhook, template };
+	let made = alice.create_trigger(id, &wanted, &random()).await?.trigger;
+	let edit = async |trigger: &Trigger, target| {
+		let mut template = trigger.template.clone();
+		template.title = "New title".into();
+		template.assignee = target;
+		let body = UpdateTrigger { template: Some(template), ..Default::default() };
+		alice.update_trigger(id, &trigger.id, trigger.revision, &body, &random()).await
+	};
+	let edited = edit(&made, Some(main.id.clone().into())).await?;
+	assert_eq!(edited.template.assignee, assignee);
+	assert_eq!(edited.template.title, "New title");
+
+	// Null clears a role. A different department never inherits it.
+	let mut body = json!({"template": edited.template});
+	body["template"]["assignee"]["role"] = json!(null);
+	let cleared: Trigger = house.patch(&format!("triggers/{}", edited.id), edited.revision, body).await?;
+	assert_eq!(cleared.template.assignee, Some(main.id.clone().into()));
+	let again = edit(&cleared, assignee).await?;
+	let other = edit(&again, Some(below.id.clone().into())).await?;
+	assert_eq!(other.template.assignee, Some(below.id.clone().into()));
+	house.guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
