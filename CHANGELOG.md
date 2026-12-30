@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.0.0
 
-This version is of 31 December 2026 and the first final one. It has 121 operations and 29 kinds of event. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
+This version is of 31 December 2026 and the first final one. It keeps all 120 operations and 29 kinds of event from draft.10. With `getWorkStats` it has 121 operations. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).
 
 **You can go back** to `1.0.0-draft.5` with the [same limits as draft.10](#100-draft10). [Turn off the report](docs/deployment.md#work-reports) before an older version writes. Older versions drop the timing fields on the work items they write. After an upgrade Guild recovers them from runs and child links. Until then the start time can be absent and the report stays unavailable.
 
@@ -17,6 +17,7 @@ This version is of 31 December 2026 and the first final one. It has 121 operatio
 - **If you come from an older draft.** Change the tag, and do what this page says for each draft in between
 - **If you stay on a draft for now.** Guild serves draft.4 to draft.10 [until 28 February 2027](spec/versioning.md#which-drafts-are-served)
 - **If you run Guild.** It needs [NyxID 0.81.0 or later](docs/deployment.md#what-must-exist-first), as draft.10 does
+- **[Work reports](docs/deployment.md#work-reports) are off by default on `guild serve`.** Leave `GUILD_WORK_STATS` unset until every writer records timing. Then set `GUILD_WORK_STATS=true` and restart the replicas
 
 If you rebuild with the new Rust client, add `first_agent_started_at: None` where you construct a `WorkItem` without a start time. A match on every `ErrorCode` needs an arm for `RangeTooLarge`.
 
@@ -47,13 +48,13 @@ With the Rust client, the compiler shows the rest. The parts of [draft.10](#100-
 
 **New**
 
-- **[Time taken](spec/workers.md#time-taken).** A work item can give `first_agent_started_at`. Subtract it from `closed_at` to include waits and reviews and leave out the queue before the first agent took the work
-- **[Finished tasks by agent or department](spec/coordination.md#finished-tasks).** `getWorkStats` gives counts, the mean and the median. In a workspace you can read, try the report with `by=agent`. A successful response or `422 range_too_large` means the server has the report. For the latter, narrow the dates. Older servers return `404` for this path. A server that is still upgrading returns `503 unavailable`. Keep the task page available with `listRuns` during the upgrade
+- **[Time taken](spec/workers.md#time-taken).** A work item gives `first_agent_started_at` when an agent first claims it. Subtract it from `closed_at` to include waits and reviews and leave out the queue before the first agent took the work
+- **[Finished tasks by agent or department](spec/coordination.md#finished-tasks).** `getWorkStats` counts closed tasks without children and gives the mean and median time for completed tasks with valid times. In a workspace you can read, try the report with `by=agent`. A successful response or `422 range_too_large` means the server has the report. For the latter, narrow the dates. Older servers return `404` for this path. The report returns `503 unavailable` until it is on and Guild has rebuilt the timing of every older work item in that workspace. Keep the task page available with `listRuns` during the upgrade
 - **One promise holds for everything.** Before, only the core set and the set for people were safe to build on, and the rest could change in any draft. Now [all of v1](spec/versioning.md#what-v1-fixes) stays as it is
 
 ## 1.0.0-draft.10
 
-This draft is of 30 December 2026. The final version, `1.0.0`, gets its contents. It has 120 operations, five more than draft.9. The new ones are `createAgent`, `getComment`, `putParticipant`, `removeParticipant` and `restoreAgent`. It adds to draft.9 and takes nothing away. Three rules are clearer. They cover [who may plan work or guide the worker](spec/security.md#who-manages-a-workspace), [agents that are off](spec/workers.md#an-agent-that-is-off-is-asked-nothing), and [leaders and coordinators that are offline](spec/coordination.md#assign).
+This draft is of 30 December 2026. It has 120 operations, five more than draft.9. The new ones are `createAgent`, `getComment`, `putParticipant`, `removeParticipant` and `restoreAgent`. It adds to draft.9 and takes nothing away. Three rules are clearer. They cover [who may plan work or guide the worker](spec/security.md#who-manages-a-workspace), [agents that are off](spec/workers.md#an-agent-that-is-off-is-asked-nothing), and [leaders and coordinators that are offline](spec/coordination.md#assign).
 
 **You can go back** to `1.0.0-draft.5`, as from draft.9. An older version does not know these, and drops them from what it changes:
 
