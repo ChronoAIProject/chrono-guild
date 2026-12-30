@@ -25,9 +25,12 @@ use tokio::{
 use crate::{
 	guild::random,
 	process::{Mark, TAG},
+	prompt::{Job, Voice},
 	settings::{self, Failure, Programs},
 	state,
-	tools::Place,
+	tools::Open,
+	work::Machine,
+	worktree::Worktree,
 };
 
 pub struct Start<'a> {
@@ -39,7 +42,7 @@ pub struct Start<'a> {
 	pub folder: &'a Path,
 	/// These come from this machine, and nothing in them comes from Guild.
 	pub instructions: &'a str,
-	pub tools: Option<Place>,
+	pub tools: &'a Open,
 	/// Goes on with an earlier session.
 	pub session: Option<String>,
 	/// What that session has used, if somebody knows.
@@ -151,7 +154,7 @@ impl Program {
 		});
 		match start.agent.program {
 			settings::Program::Claude => {
-				drop(tokio::spawn(claude::drive(input, output, texts, say, start.tools.is_none())))
+				drop(tokio::spawn(claude::drive(input, output, texts, say, start.tools.checking)))
 			}
 			settings::Program::Codex => drop(tokio::spawn(codex::drive(input, output, texts, say, begin))),
 		}
@@ -172,31 +175,43 @@ impl Program {
 	}
 }
 
-/// Waits for the program to initialize without a work item, tools or a turn.
-pub async fn check(
-	programs: &Programs,
-	known: &state::Folder,
-	id: &AgentId,
-	agent: &settings::Agent,
-	until: impl Future<Output = ()>,
-) -> bool {
-	let Ok(own) = Own::new(known, &random()) else { return false };
+/// Checks initialization in a fresh worktree. Only a real run can confirm that a turn begins.
+pub async fn check(machine: &Machine, id: &AgentId, agent: &settings::Agent, until: impl Future<Output = ()>) -> bool {
+	let tree = Worktree::new(machine.folder.check(), agent.repository.as_deref(), id.as_str());
+	let tools = machine.tools.open(None);
+	let instructions = Voice::new().instructions(agent, Job::Work);
 	let start = Start {
-		programs,
-		known,
+		programs: &machine.settings.programs,
+		known: &machine.folder,
 		id,
 		agent,
-		folder: &own.0,
-		instructions: "",
-		tools: None,
+		folder: &tree.path,
+		instructions: &instructions,
+		tools: &tools,
 		session: None,
 		session_used: None,
 	};
+	let ready = match tree.look(&agent.base, None).await {
+		Ok(_) => check_start(start, until).await,
+		Err(error) => {
+			tracing::warn!(%error, "the folder for the check could not be opened");
+			false
+		}
+	};
+	if let Err(error) = tree.forget().await {
+		tracing::warn!(%error, "the folder for the check stays");
+	}
+	ready
+}
+
+async fn check_start(start: Start<'_>, until: impl Future<Output = ()>) -> bool {
+	let kind = start.agent.program;
 	let Ok(mut program) = Program::start(start).await else { return false };
 	let ready = async {
 		while let Some(said) = program.said.recv().await {
 			match said {
-				Said::Ready | Said::Session(_) => return true,
+				Said::Ready => return true,
+				Said::Session(_) if kind == settings::Program::Codex => return true,
 				Said::Turn(_) => return false,
 				_ => {}
 			}

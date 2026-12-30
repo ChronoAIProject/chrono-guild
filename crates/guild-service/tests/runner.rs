@@ -348,6 +348,14 @@ impl Setup {
 		.await
 	}
 
+	async fn finish_after_repair(mut self, item: &WorkItemId) -> Outcome {
+		self.stop().await?;
+		fs::rename(self.folder.join("working.sh"), self.folder.join("agent.sh"))?;
+		self.run()?;
+		assert_eq!(self.reach(item, Status::Completed, 40).await?.attempts, 0);
+		self.clean().await
+	}
+
 	/// The tokens that each run read.
 	async fn used(&self, item: &WorkItemId) -> Outcome<Vec<u64>> {
 		Ok(self.runs(item).await?.iter().map(|run| run.usage.input_tokens).collect())
@@ -4005,7 +4013,7 @@ exit 0"#,
 	let runs = setup.runs(&item.id).await?;
 	assert_eq!(runs.len(), 2);
 	assert!(runs.iter().all(|run| run.state == RunState::Released));
-	setup.clean().await
+	setup.finish_after_repair(&item.id).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4061,7 +4069,7 @@ exit 1"#,
 	assert_eq!(run.state, RunState::Released);
 	assert_eq!(run.note.as_deref(), Some("cannot begin\nmissing setting"));
 	assert_eq!(setup.read(&item.id).await?.attempts, 0);
-	setup.clean().await
+	setup.finish_after_repair(&item.id).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4077,7 +4085,7 @@ exit 1"#,
 	assert!(note.ends_with("first [removed]\nsecond [removed]"));
 	assert!(setup.said(&item.id).await?.starts_with(&["first [removed]".into(), "second [removed]".into()]));
 	assert!(!setup.log()?.contains("abcdefghijklmnop"));
-	setup.clean().await
+	setup.finish_after_repair(&item.id).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4095,7 +4103,7 @@ exit 1"#.replace('~', ""),
 	assert!(note.ends_with("last") && note.contains("[removed]") && !note.contains("sample-"));
 	assert!(setup.said(&item.id).await?.iter().all(|line| !line.contains("sample-")));
 	assert!(!setup.log()?.contains("sample-"));
-	setup.clean().await
+	setup.finish_after_repair(&item.id).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -4116,7 +4124,7 @@ exit 1"#,
 	assert_eq!((last.kind, &last.text), (LogKind::Error, &note));
 	let notices: Vec<_> = page.items.iter().filter(|e| e.kind == LogKind::Notice).map(|e| e.text.as_str()).collect();
 	assert!(notices.ends_with(&["5001", "5002", "5003", "5004", "5005"]));
-	setup.clean().await
+	setup.finish_after_repair(&item.id).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -84,7 +84,7 @@ pub async fn answer(
 		vec![],
 	);
 	let voice = Voice::new();
-	let tools = machine.tools.open(desk.clone());
+	let tools = machine.tools.open(Some(desk.clone()));
 	let looks = Agent { access: Access::Read, arguments: vec![], ..agent.clone() };
 	let instructions = voice.instructions(agent, Job::Answer { shown });
 	let program = Program::start(Start {
@@ -94,7 +94,7 @@ pub async fn answer(
 		agent: &looks,
 		folder: &worktree.path,
 		instructions: &instructions,
-		tools: Some(tools.place.clone()),
+		tools: &tools,
 		session: None,
 		session_used: None,
 	});

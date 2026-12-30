@@ -29,8 +29,37 @@ pub struct Place {
 pub struct Registration {
 	pub workspace: WorkspaceId,
 	pub agent: PutAgent,
-	pub paused: std::sync::Mutex<Option<String>>,
+	pub startup: std::sync::Mutex<Startup>,
 	pub updating: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+pub struct Startup {
+	pub paused: Option<String>,
+	wait: Duration,
+}
+
+impl Startup {
+	pub fn next_wait(&mut self) -> Duration {
+		self.wait = (self.wait * 2).clamp(Duration::from_secs(5), Duration::from_secs(15 * 60));
+		self.wait
+	}
+
+	pub fn began(&mut self) {
+		if self.paused.is_none() {
+			self.wait = Duration::ZERO;
+		}
+	}
+}
+
+#[test]
+fn the_wait_grows_until_a_turn_begins() {
+	let mut startup = Startup::default();
+	for seconds in [5, 10, 20, 40, 80, 160, 320, 640, 900, 900] {
+		assert_eq!(startup.next_wait(), Duration::from_secs(seconds));
+	}
+	startup.began();
+	assert_eq!(startup.next_wait(), Duration::from_secs(5));
 }
 
 impl Place {
@@ -60,7 +89,7 @@ impl Place {
 			place.agents.push(Registration {
 				workspace,
 				agent: agent.registration(&owner),
-				paused: Default::default(),
+				startup: Default::default(),
 				updating: Default::default(),
 			});
 		}

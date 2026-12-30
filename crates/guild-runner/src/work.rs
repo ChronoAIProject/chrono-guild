@@ -96,6 +96,7 @@ enum End {
 }
 
 pub struct Working<'a> {
+	runner: &'a Arc<Runner>,
 	machine: &'a Machine,
 	agent: &'a Agent,
 	run: Run,
@@ -108,7 +109,9 @@ pub struct Working<'a> {
 	/// Whether the workspace counts money in the unit in which a program names it.
 	in_dollars: bool,
 	lines: VecDeque<LogEntry>,
-	errors: VecDeque<String>,
+	error_text: secrets::ErrorText,
+	/// The last lines of standard error and whether each one had room in the log.
+	errors: VecDeque<(String, bool)>,
 	log_is_full: bool,
 	lease: Lease,
 	/// What the agent decided when its turn ended. Guild may not know it yet.
@@ -185,6 +188,7 @@ pub async fn work(
 		}
 	};
 	let mut working = Working {
+		runner,
 		machine,
 		agent,
 		used_before: run.used,
@@ -195,6 +199,7 @@ pub async fn work(
 		worktree,
 		in_dollars,
 		lines: VecDeque::new(),
+		error_text: secrets::ErrorText::default(),
 		errors: VecDeque::new(),
 		log_is_full: false,
 		lease,
@@ -206,13 +211,12 @@ pub async fn work(
 		took: 0,
 		settled: false,
 	};
-	working.all(runner, again, &ended, &mut news).await
+	working.all(again, &ended, &mut news).await
 }
 
 impl Working<'_> {
 	async fn all(
 		&mut self,
-		runner: &Arc<Runner>,
 		again: bool,
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
@@ -249,10 +253,8 @@ impl Working<'_> {
 		match end {
 			End::Told | End::Over => {}
 			End::NotStarted(reason) => {
-				let reason = cut(&reason, 2000);
-				runner.pause(&self.run.agent, &reason);
-				self.line(LogKind::Error, &reason, None);
-				self.send_lines().await;
+				self.runner.pause(&self.run.agent, &reason);
+				self.end_log(&reason).await;
 				let release = Release { reason, counts: false, continuation: None, usage: Some(self.run.used) };
 				self.machine.results.keep(&self.run, Call::Release(release)).await?;
 			}
@@ -267,7 +269,7 @@ impl Working<'_> {
 			}
 			End::Broken(why) => {
 				self.save_files().await;
-				self.line(LogKind::Error, &why, None);
+				self.end_log(&why).await;
 				let failure = failure(self.machine, &self.run, "program_failed", &why).await;
 				let fail = Fail { failure, retryable: true, usage: Some(self.run.used) };
 				self.machine.results.keep(&self.run, Call::Fail(fail)).await?;
@@ -304,6 +306,7 @@ impl Working<'_> {
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
 		self.settled = false;
+		self.error_text = secrets::ErrorText::default();
 		self.errors.clear();
 		let used = self.run.used;
 		if self.run.session.is_none() {
@@ -312,7 +315,7 @@ impl Working<'_> {
 			self.run.session_used = Some(Usage::default()).filter(|none| used == *none);
 		}
 		let instructions = self.voice.instructions(self.agent, Job::Work);
-		let tools = self.machine.tools.open(self.desk.clone());
+		let tools = self.machine.tools.open(Some(self.desk.clone()));
 		let program = Program::start(Start {
 			programs: &self.machine.settings.programs,
 			known: &self.machine.folder,
@@ -320,14 +323,14 @@ impl Working<'_> {
 			agent: self.agent,
 			folder: &self.worktree.path,
 			instructions: &instructions,
-			tools: Some(tools.place.clone()),
+			tools: &tools,
 			session: self.run.session.clone(),
 			session_used: self.run.session_used.map(|sum| tokens(sum, used.input_tokens, used.output_tokens)),
 		})
 		.await;
 		let mut program = match program {
 			Ok(program) => program,
-			Err(error) => return Ok(End::NotStarted(diagnostic(&error.to_string()))),
+			Err(error) => return Ok(End::NotStarted(cut(&self.error_text.clean(&plain(&error.to_string())), 2000))),
 		};
 		let (machine, desk) = (self.machine, self.desk.clone());
 		let finished_in_a_stop = async {
@@ -365,11 +368,13 @@ impl Working<'_> {
 		if matches!(end, Ok(End::Over)) && self.desk.is_done() && self.is_halted().await {
 			end = Ok(End::Halted);
 		}
-		if matches!(end, Ok(End::Stopping | End::Halted | End::Broken(_))) {
+		if matches!(end, Ok(End::Stopping | End::Halted | End::Broken(_) | End::NotStarted(_))) {
 			self.hear_out(said).await;
 		}
-		if let Ok(End::Broken(why) | End::NotStarted(why)) = &mut end {
-			*why = with_errors(why, &self.errors);
+		match &mut end {
+			Ok(End::Broken(why)) => *why = with_errors(why, &self.errors, false),
+			Ok(End::NotStarted(why)) => *why = with_errors(why, &self.errors, true),
+			_ => {}
 		}
 		self.used_before = self.run.used;
 		end
@@ -388,7 +393,7 @@ impl Working<'_> {
 		let mut flush = tokio::time::interval(Duration::from_secs(1));
 		flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		let mut refusals = 0;
-		// Why it could not begin. It ends then without a turn that has seen the work.
+		// A turn may end before the program has taken the next message.
 		let mut early: Option<String> = None;
 		loop {
 			let said = tokio::select! {
@@ -438,12 +443,16 @@ impl Working<'_> {
 					self.line(kind, &text, tool);
 				}
 				Some(Said::Took(took)) => {
+					if self.took == 0 && took > 0 {
+						self.runner.began(&self.run.agent);
+					}
 					self.took = took;
 					early = None;
 					if self.settled {
 						self.messages_taken().await;
 					}
 				}
+				Some(Said::Turn(Err(why))) if self.took == 0 => return Ok(End::NotStarted(why)),
 				// It has not seen everything yet, so another turn follows.
 				Some(Said::Turn(ended)) if self.took < self.sent => early = ended.err(),
 				Some(Said::Turn(Err(why))) => return Ok(End::Broken(why)),
@@ -705,24 +714,45 @@ impl Working<'_> {
 
 	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
 		let stderr = kind == LogKind::Notice;
-		let text = if stderr { diagnostic(text) } else { plain(text) };
+		let mut text = plain(text);
+		if stderr {
+			text = self.error_text.clean(&text);
+		}
 		if text.trim().is_empty() {
 			return;
 		}
+		let room = !self.log_is_full && self.lines.len() < MOST_LINES;
 		if stderr {
 			if self.errors.len() == ERROR_LINES {
 				self.errors.pop_front();
 			}
-			self.errors.push_back(tail(&text, ERROR_CHARS).to_owned());
+			self.errors.push_back((tail(&text, ERROR_CHARS).to_owned(), room));
 		}
-		if self.log_is_full || self.lines.len() >= MOST_LINES {
+		if !room {
 			return;
 		}
 		let text =
 			if stderr { tail(&text, LONGEST_TEXT).to_owned() } else { cut(&secrets::remove(&text), LONGEST_TEXT) };
+		self.queue(kind, text, tool);
+	}
+
+	fn queue(&mut self, kind: LogKind, text: String, tool: Option<String>) {
 		self.run.logged += 1;
 		let (number, at) = (self.run.logged, Timestamp(jiff::Timestamp::now()));
 		self.lines.push_back(LogEntry { number, at, kind, text, tool: tool.map(|tool| cut(&tool, 200)) });
+	}
+
+	async fn end_log(&mut self, reason: &str) {
+		if self.log_is_full {
+			return;
+		}
+		for (text, logged) in std::mem::take(&mut self.errors) {
+			if !logged {
+				self.queue(LogKind::Notice, text, None);
+			}
+		}
+		self.queue(LogKind::Error, cut(&secrets::remove(&plain(reason)), LONGEST_TEXT), None);
+		self.send_lines().await;
 	}
 
 	async fn send_lines(&mut self) {
@@ -850,25 +880,20 @@ fn plain(text: &str) -> String {
 	lines.join("\n")
 }
 
-fn diagnostic(text: &str) -> String {
-	let mut text = plain(text);
-	text.retain(|c| !c.is_control());
-	secrets::remove(&text).trim().to_owned()
-}
-
 fn tail(text: &str, most: usize) -> &str {
 	let at = text.char_indices().rev().nth(most - 1).map_or(0, |(at, _)| at);
 	&text[at..]
 }
 
-fn with_errors(why: &str, errors: &VecDeque<String>) -> String {
-	let why = diagnostic(why);
+fn with_errors(why: &str, errors: &VecDeque<(String, bool)>, release: bool) -> String {
+	let why = secrets::ErrorText::default().clean(&plain(why));
 	if errors.is_empty() {
-		return why;
+		return if release { cut(&why, 2000) } else { why };
 	}
-	let lines = errors.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+	let lines = errors.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n");
 	let last = tail(&lines, ERROR_CHARS);
-	format!("{}\n{last}", cut(&why, 1999 - last.chars().count()))
+	let why = if release { cut(&why, 1999 - last.chars().count()) } else { why };
+	format!("{why}\n{last}")
 }
 
 /// The schema counts characters.
@@ -940,8 +965,8 @@ mod tests {
 	#[test]
 	fn the_end_of_a_long_error_fits_in_the_reason() {
 		let line = "ü".repeat(5000);
-		let errors = VecDeque::from([line.clone(), "last".to_owned()]);
-		let note = with_errors("Ended", &errors);
+		let errors = VecDeque::from([(line, true), ("last".to_owned(), false)]);
+		let note = with_errors("Ended", &errors, true);
 		assert_eq!(note.chars().count(), "Ended\n".len() + ERROR_CHARS);
 		assert!(note.ends_with("ü\nlast"));
 	}

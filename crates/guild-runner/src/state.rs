@@ -110,6 +110,10 @@ impl Folder {
 		self.0.join("work").join(ask.as_str())
 	}
 
+	pub fn check(&self) -> PathBuf {
+		self.0.join("work").join(format!("{ASIDE}{}", random()))
+	}
+
 	/// Work items that have a folder.
 	pub fn works(&self) -> io::Result<BTreeSet<WorkItemId>> {
 		let id = |name: OsString| name.to_str()?.split('.').next()?.to_owned().try_into().ok();

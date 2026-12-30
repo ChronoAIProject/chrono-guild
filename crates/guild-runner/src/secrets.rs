@@ -62,17 +62,39 @@ pub fn remember(secret: &str) {
 }
 
 pub fn remove(text: &str) -> String {
+	private_keys(&without_values(text, false), &mut false)
+}
+
+fn without_values(text: &str, lines: bool) -> String {
 	let mut text = text.to_owned();
 	let newest = NEWEST.read().expect("nobody panics while it is held");
 	for secret in KNOWN.iter().chain(newest.iter()) {
-		if text.contains(secret.as_str()) {
+		if lines && secret.contains('\n') {
+			for part in secret.lines().filter(|line| !line.is_empty()) {
+				text = text.replace(part, GONE);
+			}
+		} else if text.contains(secret.as_str()) {
 			text = text.replace(secret.as_str(), GONE);
 		}
 	}
 	for (beginning, least) in BEGINNINGS {
 		text = without(&text, beginning, *least);
 	}
-	private_keys(&passwords(&text))
+	passwords(&text)
+}
+
+#[derive(Default)]
+pub struct ErrorText {
+	inside_key: bool,
+}
+
+impl ErrorText {
+	pub fn clean(&mut self, text: &str) -> String {
+		let text = private_keys(text, &mut self.inside_key);
+		let mut text = without_values(&text, true).replace(['\r', '\t'], " ");
+		text.retain(|c| c == '\n' || !c.is_control());
+		text.trim().to_owned()
+	}
 }
 
 /// From every text and every name in it. A number can be a secret too.
@@ -134,12 +156,20 @@ fn passwords(text: &str) -> String {
 	out + rest
 }
 
-fn private_keys(text: &str) -> String {
+fn private_keys(text: &str, inside: &mut bool) -> String {
 	const BEGIN: &str = "-----BEGIN ";
 	const END: &str = "-----END ";
 	let mut out = String::with_capacity(text.len());
 	let mut rest = text;
-	while let Some(at) = rest.find(BEGIN) {
+	loop {
+		if *inside {
+			let Some((_, after)) = rest.split_once(END).and_then(|(_, title)| title.split_once("-----")) else {
+				return out;
+			};
+			*inside = false;
+			rest = after;
+		}
+		let Some(at) = rest.find(BEGIN) else { return out + rest };
 		let (before, from) = rest.split_at(at);
 		out.push_str(before);
 		let title = from.lines().next().unwrap_or_default();
@@ -149,13 +179,9 @@ fn private_keys(text: &str) -> String {
 			continue;
 		}
 		out.push_str(GONE);
-		// A key whose end is missing goes up to the end of the text.
-		rest = from.find(END).map_or("", |end| {
-			let last = &from[end + END.len()..];
-			last.find("-----").map_or("", |dashes| &last[dashes + 5..])
-		});
+		*inside = true;
+		rest = from;
 	}
-	out + rest
 }
 
 #[cfg(test)]

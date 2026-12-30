@@ -24,15 +24,13 @@ pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 	command.args(["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
 	// It repeats a text when the agent gets it, which can be in the middle of a turn.
 	command.arg("--replay-user-messages");
-	if let Some(tools) = &start.tools {
-		let guild = json!({ "mcpServers": { "guild": {
-			"type": "http",
-			"url": tools.url,
-			"headers": { "Authorization": format!("Bearer {}", tools.token) },
-		} } });
-		command.arg("--mcp-config").arg(own.put("servers.json", &guild.to_string())?);
-		command.args(["--allowedTools", "mcp__guild"]);
-	}
+	let guild = json!({ "mcpServers": { "guild": {
+		"type": "http",
+		"url": start.tools.url,
+		"headers": { "Authorization": format!("Bearer {}", start.tools.token) },
+	} } });
+	command.arg("--mcp-config").arg(own.put("servers.json", &guild.to_string())?);
+	command.args(["--allowedTools", "mcp__guild"]);
 	bring_skills(&mut command, start.agent, &own.0.join("agent"))?;
 	// Never those of the folder, because its files can come from another agent. They could allow more and start
 	// programs.

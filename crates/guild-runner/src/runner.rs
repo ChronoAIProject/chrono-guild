@@ -320,7 +320,7 @@ impl Runner {
 		// A reconnect can register this agent while its program is being checked.
 		let _updating = at.updating.lock().await;
 		let mut body = at.agent.clone();
-		if !resume && let Some(why) = lock(&at.paused).as_ref() {
+		if !resume && let Some(why) = &lock(&at.startup).paused {
 			body.state = Some(AgentState::Paused);
 			body.description = cut(&format!("The program could not start. {why}\n\n{}", agent.description), 2000);
 		}
@@ -339,7 +339,7 @@ impl Runner {
 			Ok(known) => {
 				self.registered(&known.id, n, known.revision, known.removed.is_some());
 				if resume {
-					*lock(&at.paused) = None;
+					lock(&at.startup).paused = None;
 				}
 				true
 			}
@@ -350,30 +350,35 @@ impl Runner {
 		}
 	}
 
+	pub fn began(&self, agent: &AgentId) {
+		let n = lock(&self.agents)[agent].place;
+		lock(&self.machine.place.agents[n].startup).began();
+	}
+
 	pub fn pause(self: &Arc<Self>, agent: &AgentId, why: &str) {
 		let n = lock(&self.agents)[agent].place;
 		let at = &self.machine.place.agents[n];
 		{
-			let mut paused = lock(&at.paused);
-			if paused.is_some() {
+			let mut startup = lock(&at.startup);
+			if startup.paused.is_some() {
 				return;
 			}
-			*paused = Some(why.to_owned());
+			startup.paused = Some(why.to_owned());
 		}
 		tracing::warn!(%agent, %why, "the program could not start, so the agent takes no more work");
 		let (runner, agent) = (self.clone(), agent.clone());
 		self.spawn(async move {
-			let Machine { settings, folder, place, guild, halted, .. } = &runner.machine;
-			let workspace = &place.agents[n].workspace;
+			let Machine { settings, place, guild, halted, .. } = &runner.machine;
+			let at = &place.agents[n];
+			let workspace = &at.workspace;
 			let mut stopping = runner.machine.stopping.clone();
-			let mut wait = Duration::from_secs(5);
 			loop {
 				runner.register_agent(n, false).await;
+				let wait = lock(&at.startup).next_wait();
 				tokio::select! {
 					() = stop(&mut stopping) => return,
 					() = tokio::time::sleep(wait) => {}
 				}
-				wait = (wait * 2).min(Duration::from_secs(15 * 60));
 				let open = tokio::select! {
 					() = stop(&mut stopping) => return,
 					result = halted.ask(guild, &place.runtime, workspace) => result,
@@ -387,16 +392,22 @@ impl Runner {
 						() = halted.until(workspace, true) => {},
 					}
 				};
-				let ready = program::check(&settings.programs, folder, &agent, &settings.agents[n], until).await;
+				let ready = program::check(&runner.machine, &agent, &settings.agents[n], until).await;
 				if *stopping.borrow() {
 					return;
 				}
-				if ready && runner.register_agent(n, true).await {
-					tracing::info!(%agent, "the program starts again");
-					runner.look_for(workspace.clone(), vec![agent]);
-					return;
+				if ready {
+					break;
 				}
 			}
+			while !runner.register_agent(n, true).await {
+				tokio::select! {
+					() = stop(&mut stopping) => return,
+					() = tokio::time::sleep(Duration::from_secs(2)) => {}
+				}
+			}
+			tracing::info!(%agent, "the program starts again");
+			runner.look_for(workspace.clone(), vec![agent]);
 		});
 	}
 
@@ -635,7 +646,8 @@ impl Runner {
 		let agents = lock(&self.agents);
 		let known = agents.get(agent)?;
 		let at = &self.machine.place.agents[known.place];
-		(!known.removed && lock(&at.paused).is_none()).then(|| self.machine.settings.agents[known.place].clone())
+		(!known.removed && lock(&at.startup).paused.is_none())
+			.then(|| self.machine.settings.agents[known.place].clone())
 	}
 
 	fn workspace(&self, agent: &AgentId) -> Option<WorkspaceId> {

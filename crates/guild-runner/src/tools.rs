@@ -40,13 +40,6 @@ const MOST_VALUES: usize = MAX_JSON_BYTES - 1024;
 /// JSON readers stop at some depth, and a result is stored and sent inside other JSON.
 const DEEPEST_VALUES: usize = 32;
 
-/// Where the tools of one session are, for the program.
-#[derive(Clone)]
-pub struct Place {
-	pub url: String,
-	pub token: String,
-}
-
 /// How the agent wants to end its turn. The last one counts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Decision {
@@ -183,7 +176,7 @@ impl Desk {
 	}
 }
 
-type Desks = Arc<Mutex<HashMap<String, Arc<Desk>>>>;
+type Desks = Arc<Mutex<HashMap<String, Option<Arc<Desk>>>>>;
 
 pub struct Tools {
 	guild: Arc<Guild>,
@@ -193,13 +186,15 @@ pub struct Tools {
 
 /// The tools of a session work until this is dropped.
 pub struct Open {
-	pub place: Place,
+	pub url: String,
+	pub token: String,
+	pub checking: bool,
 	desks: Desks,
 }
 
 impl Drop for Open {
 	fn drop(&mut self) {
-		self.desks.lock().expect("nobody panics while it is held").remove(&self.place.token);
+		self.desks.lock().expect("nobody panics while it is held").remove(&self.token);
 	}
 }
 
@@ -213,11 +208,12 @@ impl Tools {
 		Ok(tools)
 	}
 
-	pub fn open(&self, desk: Arc<Desk>) -> Open {
+	pub fn open(&self, desk: Option<Arc<Desk>>) -> Open {
 		let token = random();
+		let checking = desk.is_none();
 		secrets::remember(&token);
 		self.desks.lock().expect("nobody panics while it is held").insert(token.clone(), desk);
-		Open { place: Place { url: self.url.clone(), token }, desks: self.desks.clone() }
+		Open { url: self.url.clone(), token, checking, desks: self.desks.clone() }
 	}
 }
 
@@ -234,8 +230,9 @@ async fn receive(State(tools): State<Arc<Tools>>, headers: HeaderMap, Json(messa
 			"serverInfo": { "name": "guild", "version": env!("CARGO_PKG_VERSION") },
 		}),
 		Some("ping") => json!({}),
-		Some("tools/list") => json!({ "tools": offered(&desk.task) }),
+		Some("tools/list") => json!({ "tools": desk.map_or_else(Vec::new, |desk| offered(&desk.task)) }),
 		Some("tools/call") => {
+			let Some(desk) = desk else { return StatusCode::FORBIDDEN.into_response() };
 			let name = params["name"].as_str().unwrap_or_default();
 			let (text, failed) = match call(&tools.guild, &desk, name, &params["arguments"]).await {
 				Ok(Value::String(text)) => (text, false),
