@@ -4074,17 +4074,22 @@ exit 1"#,
 
 #[tokio::test(flavor = "multi_thread")]
 async fn startup_cleans_the_error_text() -> Outcome {
-	let setup = Setup::new().await?;
+	let mut setup = Setup::new().await?;
+	setup.environment.push(("TEST_SECRET", "sample\tvalue".into()));
+	setup.again(|s| s).await?;
 	before_program(
 		&setup,
-		r#"printf 'first\tBearer abcdefghijklmnop\nsecond\rBearer abcdefghijklmnop\n' >&2
+		r#"printf 'first\tBearer abcdefghijklmnop\nsecond\rBearer\tabcdefghijklmnop\nthird %s\n' "$TEST_SECRET" >&2
+printf 'fourth a-value-that-\007nobody-may-see\n' >&2
 exit 1"#,
 	)?;
 	let item = setup.give(0, json!([finish()])).await?;
 	let note = setup.first_end(&item.id).await?.note.unwrap();
-	assert!(note.ends_with("first [removed]\nsecond [removed]"));
-	assert!(setup.said(&item.id).await?.starts_with(&["first [removed]".into(), "second [removed]".into()]));
-	assert!(!setup.log()?.contains("abcdefghijklmnop"));
+	let expected = ["first", "second", "third", "fourth"].map(|name| format!("{name} [removed]"));
+	assert!(note.ends_with(&expected.join("\n")));
+	assert!(setup.said(&item.id).await?.starts_with(&expected));
+	let log = setup.log()?;
+	assert!(!log.contains("abcdefghijklmnop") && !log.contains("sample") && !log.contains("nobody-may-see"));
 	setup.finish_after_repair(&item.id).await
 }
 
@@ -4092,16 +4097,21 @@ exit 1"#,
 async fn startup_cleans_the_error_text_before_logging_each_line() -> Outcome {
 	let mut setup = Setup::new().await?;
 	setup.environment.push(("SOME_API_KEY", "sample-one\nsample-two".into()));
+	setup.environment.push(("TEST_SECRET", "{\n  line    \n \n}".into()));
 	setup.again(|s| s).await?;
 	before_program(
 		&setup,
-		&r#"printf '%s\n' "$SOME_API_KEY" '-----BEGIN PRIVATE~ KEY-----' sample-three '-----END PRIVATE KEY-----' 'last' >&2
+		&r#"printf '%s\n' "$SOME_API_KEY" '-----BEGIN PRIVATE~ KEY-----' sample-three '-----END PRIVATE KEY-----' >&2
+echo 'last {line}' >&2
 exit 1"#.replace('~', ""),
 	)?;
 	let item = setup.give(0, json!([finish()])).await?;
 	let note = setup.first_end(&item.id).await?.note.unwrap();
-	assert!(note.ends_with("last") && note.contains("[removed]") && !note.contains("sample-"));
-	assert!(setup.said(&item.id).await?.iter().all(|line| !line.contains("sample-")));
+	assert!(note.starts_with("The program ended before its turn did\n"));
+	assert!(note.ends_with("last {line}") && note.contains("[removed]") && !note.contains("sample-"));
+	let log = setup.said(&item.id).await?;
+	assert!(log.iter().all(|line| !line.contains("sample-")));
+	assert!(log.iter().any(|line| line == "last {line}"));
 	assert!(!setup.log()?.contains("sample-"));
 	setup.finish_after_repair(&item.id).await
 }
