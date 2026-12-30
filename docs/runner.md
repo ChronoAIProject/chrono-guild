@@ -445,7 +445,9 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 
 ## When something goes wrong
 
-When a program ends early, look in the run's `note` if it never began its first turn, or in `failure.message` if it did. The runner cleans the error text and adds the last five nonempty lines of standard error to the reason, up to 1,500 characters. It keeps those lines in the run log even when many lines arrive at once. Everyone who can see the agent can read the reason for a pause.
+When a program ends early, look in the run's `note` if it never began its first turn, or in `failure.message` if it did. The runner cleans the error text before it writes to the log or reports the reason. It keeps words and lines separate so the reason stays readable.
+
+The reason includes the last five nonempty lines of standard error, up to 1,500 characters. The runner keeps those lines in the run log even when many lines arrive at once. Everyone who can see the agent can read the reason for a pause.
 
 After a failed start, the runner checks the program after 5 seconds. It uses the agent's settings and a fresh folder with a copy of the repository if there is one. The check takes no work and starts no turn. If the check succeeds, the runner restores the agent's description and looks for work. If Guild does not answer, the runner tries to register the agent again after 2 seconds.
 

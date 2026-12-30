@@ -4101,17 +4101,18 @@ async fn startup_cleans_the_error_text_before_logging_each_line() -> Outcome {
 	setup.again(|s| s).await?;
 	before_program(
 		&setup,
-		&r#"printf '%s\n' "$SOME_API_KEY" '-----BEGIN PRIVATE~ KEY-----' sample-three '-----END PRIVATE KEY-----' >&2
-echo 'last {line}' >&2
-exit 1"#.replace('~', ""),
+		&r#"printf '%b\n' "$SOME_API_KEY" '-----BEGIN\tPRIVATE~ KEY-----' sample-three '-----END PRIVATE KEY-----' >&2
+echo 'last {line}  line    3' >&2
+exit 1"#
+			.replace('~', ""),
 	)?;
 	let item = setup.give(0, json!([finish()])).await?;
 	let note = setup.first_end(&item.id).await?.note.unwrap();
 	assert!(note.starts_with("The program ended before its turn did\n"));
-	assert!(note.ends_with("last {line}") && note.contains("[removed]") && !note.contains("sample-"));
+	assert!(note.ends_with("last {line}  line    3") && note.contains("[removed]") && !note.contains("sample-"));
 	let log = setup.said(&item.id).await?;
 	assert!(log.iter().all(|line| !line.contains("sample-")));
-	assert!(log.iter().any(|line| line == "last {line}"));
+	assert!(log.iter().any(|line| line == "last {line}  line    3"));
 	assert!(!setup.log()?.contains("sample-"));
 	setup.finish_after_repair(&item.id).await
 }
