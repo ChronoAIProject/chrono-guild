@@ -341,6 +341,13 @@ impl Setup {
 		Ok(runs)
 	}
 
+	async fn first_end(&self, item: &WorkItemId) -> Outcome<Run> {
+		until("the first run ends", 30, async || {
+			Ok(self.runs(item).await?.into_iter().find(|run| run.state != RunState::Active))
+		})
+		.await
+	}
+
 	/// The tokens that each run read.
 	async fn used(&self, item: &WorkItemId) -> Outcome<Vec<u64>> {
 		Ok(self.runs(item).await?.iter().map(|run| run.usage.input_tokens).collect())
@@ -3932,10 +3939,7 @@ async fn a_program_that_exits_at_once_costs_no_attempt_and_waits_for_repair() ->
 fi"#,
 	)?;
 	let item = setup.give(1, json!([finish()])).await?;
-	let first = until("the first run ends", 30, async || {
-		Ok(setup.runs(&item.id).await?.into_iter().find(|run| run.state != RunState::Active))
-	})
-	.await?;
+	let first = setup.first_end(&item.id).await?;
 	let reason = "no access [removed]";
 	let log = setup.said(&item.id).await?;
 	assert_eq!(first.state, RunState::Released, "failure {:?}, log {log:?}", first.failure);
@@ -3974,6 +3978,171 @@ fi"#,
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn startup_checks_do_not_reset_the_wait_for_a_turn() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"read -r message
+case "$message" in
+    *control_request*)
+        if [ -f "$here/checked" ]; then
+            touch "$here/checked-again"
+            exit 1
+        fi
+        touch "$here/checked"
+        echo '{"type":"control_response","response":{"request_id":"check","subtype":"success"}}' ;;
+    *) touch "$here/rejected"; exit 1 ;;
+esac
+exit 0"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Released);
+	let again = setup.folder.join("checked-again");
+	until("the next check after two failed starts", 45, async || Ok(again.exists().then_some(()))).await?;
+	let rejected = fs::metadata(setup.folder.join("rejected"))?.modified()?;
+	let wait = fs::metadata(again)?.modified()?.duration_since(rejected)?;
+	assert!(wait >= Duration::from_secs(10), "{wait:?}");
+	let runs = setup.runs(&item.id).await?;
+	assert_eq!(runs.len(), 2);
+	assert!(runs.iter().all(|run| run.state == RunState::Released));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_retries_registration_without_checking_the_program_again() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	let direct = setup.line.port.to_string();
+	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	before_program(
+		&setup,
+		r#"if [ ! -f "$here/failed" ]; then
+    touch "$here/failed"
+    exit 1
+fi
+read -r message
+case "$message" in
+    *control_request*)
+        echo check >> "$here/checks"
+        echo '{"type":"control_response","response":{"request_id":"check","subtype":"success"}}' ;;
+    *)
+        echo '{"type":"user","isReplay":true}'
+        echo '{"type":"result","subtype":"success","result":"done"}' ;;
+esac
+exit 0"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let office = &setup.office;
+	until("the agent is paused", 20, async || {
+		let agent = office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
+		Ok((agent.state == AgentState::Paused).then_some(()))
+	})
+	.await?;
+	*busy.trouble() = Trouble { with: "w0", times: 1, ..Default::default() };
+	assert_eq!(setup.reach(&item.id, Status::Completed, 40).await?.attempts, 0);
+	assert_eq!(busy.trouble().keys.len(), 1);
+	assert_eq!(fs::read_to_string(setup.folder.join("checks"))?, "check\n");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_returns_the_run_when_the_program_refuses_input_and_stays_open() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"read -r message
+echo 'missing setting' >&2
+echo '{"type":"result","is_error":true,"result":"cannot begin"}'
+read -r message
+exit 1"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let run = setup.first_end(&item.id).await?;
+	assert_eq!(run.state, RunState::Released);
+	assert_eq!(run.note.as_deref(), Some("cannot begin\nmissing setting"));
+	assert_eq!(setup.read(&item.id).await?.attempts, 0);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_cleans_the_error_text() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"printf 'first\tBearer abcdefghijklmnop\nsecond\rBearer abcdefghijklmnop\n' >&2
+exit 1"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let note = setup.first_end(&item.id).await?.note.unwrap();
+	assert!(note.ends_with("first [removed]\nsecond [removed]"));
+	assert!(setup.said(&item.id).await?.starts_with(&["first [removed]".into(), "second [removed]".into()]));
+	assert!(!setup.log()?.contains("abcdefghijklmnop"));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_cleans_the_error_text_before_logging_each_line() -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.environment.push(("SOME_API_KEY", "sample-one\nsample-two".into()));
+	setup.again(|s| s).await?;
+	before_program(
+		&setup,
+		&r#"printf '%s\n' "$SOME_API_KEY" '-----BEGIN PRIVATE~ KEY-----' sample-three '-----END PRIVATE KEY-----' 'last' >&2
+exit 1"#.replace('~', ""),
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let note = setup.first_end(&item.id).await?.note.unwrap();
+	assert!(note.ends_with("last") && note.contains("[removed]") && !note.contains("sample-"));
+	assert!(setup.said(&item.id).await?.iter().all(|line| !line.contains("sample-")));
+	assert!(!setup.log()?.contains("sample-"));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn startup_keeps_the_last_lines_and_error_in_a_busy_log() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"awk 'BEGIN { for (i=1; i<=5005; i++) print i }' >&2
+exit 1"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let run = setup.first_end(&item.id).await?;
+	let note = run.note.unwrap();
+	assert!(note.ends_with("5001\n5002\n5003\n5004\n5005"));
+	let query = LogQuery { after: Some(4990), limit: None };
+	let page = setup.office.person.list_run_log(&setup.office.workspace.id, &run.id, &query).await?;
+	let last = page.items.last().unwrap();
+	assert_eq!((last.kind, &last.text), (LogKind::Error, &note));
+	let notices: Vec<_> = page.items.iter().filter(|e| e.kind == LogKind::Notice).map(|e| e.text.as_str()).collect();
+	assert!(notices.ends_with(&["5001", "5002", "5003", "5004", "5005"]));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_failure_after_startup_keeps_the_whole_reason_in_a_comment() -> Outcome {
+	let setup = Setup::new().await?;
+	let why = format!("first\nsecond\n{}", "x".repeat(2400));
+	let result = json!({"type":"result", "is_error":true, "result":why});
+	before_program(
+		&setup,
+		&format!(
+			r#"read -r message
+echo '{{"type":"user","isReplay":true}}'
+echo 'last notice' >&2
+printf '%s\n' '{result}'
+exit 1"#
+		),
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let failure = setup.first_end(&item.id).await?.failure.unwrap();
+	assert!(failure.message.starts_with("first\nsecond\n"));
+	assert!(failure.message.ends_with("The whole reason is in a comment on this work item."));
+	assert_eq!(setup.comments(&item.id).await?, [format!("{why}\nlast notice")]);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_program_that_needs_input_to_start_gets_no_work_until_it_answers() -> Outcome {
 	let setup = Setup::new().await?;
 	before_program(
@@ -3988,6 +4157,9 @@ async fn a_program_that_needs_input_to_start_gets_no_work_until_it_answers() -> 
         *control_request*initialize*|*initialize*control_request*) ;;
         *) exit 1 ;;
     esac
+    if [ -f .git ] && [ -f README.md ]; then
+        case "$*" in *--mcp-config*) touch "$here/configured" ;; esac
+    fi
     touch "$here/checked"
     echo '{"type":"control_response","response":{"request_id":"check","subtype":"success"}}'
     exit 0
@@ -3997,6 +4169,7 @@ fi"#,
 	let done = setup.reach(&item.id, Status::Completed, 40).await?;
 	let runs = setup.runs(&item.id).await?;
 	assert_eq!((runs.len(), runs[0].state, done.attempts), (2, RunState::Released, 0));
+	assert!(setup.folder.join("configured").exists());
 	setup.clean().await
 }
 
