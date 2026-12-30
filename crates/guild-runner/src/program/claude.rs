@@ -24,13 +24,15 @@ pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 	command.args(["--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json"]);
 	// It repeats a text when the agent gets it, which can be in the middle of a turn.
 	command.arg("--replay-user-messages");
-	let guild = json!({ "mcpServers": { "guild": {
-		"type": "http",
-		"url": start.tools.url,
-		"headers": { "Authorization": format!("Bearer {}", start.tools.token) },
-	} } });
-	command.arg("--mcp-config").arg(own.put("servers.json", &guild.to_string())?);
-	command.args(["--allowedTools", "mcp__guild"]);
+	if let Some(tools) = &start.tools {
+		let guild = json!({ "mcpServers": { "guild": {
+			"type": "http",
+			"url": tools.url,
+			"headers": { "Authorization": format!("Bearer {}", tools.token) },
+		} } });
+		command.arg("--mcp-config").arg(own.put("servers.json", &guild.to_string())?);
+		command.args(["--allowedTools", "mcp__guild"]);
+	}
 	bring_skills(&mut command, start.agent, &own.0.join("agent"))?;
 	// Never those of the folder, because its files can come from another agent. They could allow more and start
 	// programs.
@@ -116,7 +118,14 @@ pub async fn drive(
 	mut output: Lines<BufReader<ChildStdout>>,
 	mut texts: mpsc::UnboundedReceiver<String>,
 	say: mpsc::Sender<Said>,
+	checking: bool,
 ) {
+	if checking {
+		let init = json!({"type":"control_request","request_id":"check","request":{"subtype":"initialize"}});
+		if input.write_all(format!("{init}\n").as_bytes()).await.is_err() {
+			return;
+		}
+	}
 	let mut heard = Heard::default();
 	loop {
 		tokio::select! {
@@ -132,7 +141,13 @@ pub async fn drive(
 			}
 			line = output.next_line() => {
 				let Ok(Some(line)) = line else { return };
-				let Ok(message) = serde_json::from_str(&line) else { continue };
+				let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+				if checking && message["type"] == "control_response" && message["response"]["request_id"] == "check" {
+					if message["response"]["subtype"] == "success" {
+						let _ = say.send(Said::Ready).await;
+					}
+					return;
+				}
 				for said in heard.read(&message) {
 					if say.send(said).await.is_err() {
 						return;

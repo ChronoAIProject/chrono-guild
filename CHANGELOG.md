@@ -4,6 +4,14 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.0.1
+
+This version is not out yet.
+
+**You can go back** as far as with [1.0.0](#100).
+
+If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. Other agents keep working. If the program stops during a turn, the attempt still counts. In both cases the run shows the last lines the program wrote to standard error.
+
 ## 1.0.0
 
 This version is of 31 December 2026 and the first final one. It keeps all 120 operations and 29 kinds of event from draft.10. With `getWorkStats` it has 121 operations. From now on, a later version of v1 [only adds to it](spec/versioning.md#what-you-can-rely-on).

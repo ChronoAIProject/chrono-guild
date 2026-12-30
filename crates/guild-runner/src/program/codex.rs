@@ -103,7 +103,7 @@ impl Begin {
 		// The files in the folder can come from another agent, and Codex trusts a folder that it may change.
 		// Settings in there could then start programs.
 		let folder = start.folder.canonicalize().unwrap_or(start.folder.into());
-		let settings = json!({
+		let mut settings = json!({
 			"cwd": start.folder,
 			"model": start.agent.model,
 			"approvalPolicy": "never",
@@ -114,13 +114,16 @@ impl Begin {
 			},
 			"developerInstructions": start.instructions,
 			// The path leaves servers in `arguments` as they are.
-			"config": { "projects": { folder.to_string_lossy(): { "trust_level": "untrusted" } }, "mcp_servers.guild": {
-				"url": start.tools.url,
-				"http_headers": { "Authorization": format!("Bearer {}", start.tools.token) },
+			"config": { "projects": { folder.to_string_lossy(): { "trust_level": "untrusted" } } },
+		});
+		if let Some(tools) = &start.tools {
+			settings["config"]["mcp_servers.guild"] = json!({
+				"url": tools.url,
+				"http_headers": { "Authorization": format!("Bearer {}", tools.token) },
 				"default_tools_approval_mode": "approve",
 				"tool_timeout_sec": 120,
-			} },
-		});
+			});
+		}
 		let own = skills(start.agent)?.into_values().collect();
 		Ok(Self {
 			session: start.session.clone(),

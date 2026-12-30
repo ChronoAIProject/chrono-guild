@@ -29,6 +29,8 @@ pub struct Place {
 pub struct Registration {
 	pub workspace: WorkspaceId,
 	pub agent: PutAgent,
+	pub paused: std::sync::Mutex<Option<String>>,
+	pub updating: tokio::sync::Mutex<()>,
 }
 
 impl Place {
@@ -55,7 +57,12 @@ impl Place {
 			if !seen.insert((workspace.clone(), &agent.id)) {
 				return Err(format!("the agent `{}` is there twice", agent.id).into());
 			}
-			place.agents.push(Registration { workspace, agent: agent.registration(&owner) });
+			place.agents.push(Registration {
+				workspace,
+				agent: agent.registration(&owner),
+				paused: Default::default(),
+				updating: Default::default(),
+			});
 		}
 		Ok(place)
 	}

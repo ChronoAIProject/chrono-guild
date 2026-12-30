@@ -12,6 +12,7 @@ use std::{
 	os::unix::fs::OpenOptionsExt,
 	path::{Path, PathBuf},
 	process::Stdio,
+	time::Duration,
 };
 
 use guild_client::contract::{common::Usage, ids::AgentId, work::LogKind};
@@ -38,7 +39,7 @@ pub struct Start<'a> {
 	pub folder: &'a Path,
 	/// These come from this machine, and nothing in them comes from Guild.
 	pub instructions: &'a str,
-	pub tools: Place,
+	pub tools: Option<Place>,
 	/// Goes on with an earlier session.
 	pub session: Option<String>,
 	/// What that session has used, if somebody knows.
@@ -47,6 +48,7 @@ pub struct Start<'a> {
 
 #[derive(Debug, PartialEq)]
 pub enum Said {
+	Ready,
 	Session(String),
 	Line {
 		kind: LogKind,
@@ -126,7 +128,10 @@ impl Program {
 				return Err(format!("{:?}: {error}", command.as_std().get_program()).into());
 			}
 		};
-		if let Err(error) = mark.is(&child).await {
+		// A short-lived program can already be gone. Its pipes still hold what it said.
+		if let Err(error) = mark.is(&child).await
+			&& !matches!(child.try_wait(), Ok(Some(_)))
+		{
 			mark.kill().await?;
 			start.known.done_process(&mark)?;
 			return Err(error.into());
@@ -136,15 +141,18 @@ impl Program {
 		let (say, said) = mpsc::channel(256);
 		let input = child.stdin.take().expect("it was asked for");
 		let output = lines(child.stdout.take().expect("it was asked for"));
-		let mut errors = BufReader::new(child.stderr.take().expect("it was asked for")).lines();
+		let mut errors = BufReader::new(child.stderr.take().expect("it was asked for")).split(b'\n');
 		let to_log = say.clone();
 		tokio::spawn(async move {
-			while let Ok(Some(text)) = errors.next_line().await {
+			while let Ok(Some(bytes)) = errors.next_segment().await {
+				let text = String::from_utf8_lossy(&bytes).into_owned();
 				let _ = to_log.send(Said::Line { kind: LogKind::Notice, text, tool: None }).await;
 			}
 		});
 		match start.agent.program {
-			settings::Program::Claude => drop(tokio::spawn(claude::drive(input, output, texts, say))),
+			settings::Program::Claude => {
+				drop(tokio::spawn(claude::drive(input, output, texts, say, start.tools.is_none())))
+			}
 			settings::Program::Codex => drop(tokio::spawn(codex::drive(input, output, texts, say, begin))),
 		}
 		Ok(Self { child, own, known: start.known.clone(), mark, tell, said })
@@ -162,6 +170,45 @@ impl Program {
 		let _ = tokio::task::spawn_blocking(move || drop(self.own)).await;
 		self.said
 	}
+}
+
+/// Waits for the program to initialize without a work item, tools or a turn.
+pub async fn check(
+	programs: &Programs,
+	known: &state::Folder,
+	id: &AgentId,
+	agent: &settings::Agent,
+	until: impl Future<Output = ()>,
+) -> bool {
+	let Ok(own) = Own::new(known, &random()) else { return false };
+	let start = Start {
+		programs,
+		known,
+		id,
+		agent,
+		folder: &own.0,
+		instructions: "",
+		tools: None,
+		session: None,
+		session_used: None,
+	};
+	let Ok(mut program) = Program::start(start).await else { return false };
+	let ready = async {
+		while let Some(said) = program.said.recv().await {
+			match said {
+				Said::Ready | Said::Session(_) => return true,
+				Said::Turn(_) => return false,
+				_ => {}
+			}
+		}
+		false
+	};
+	let started = tokio::select! {
+		() = until => false,
+		result = tokio::time::timeout(Duration::from_secs(30), ready) => result.unwrap_or(false),
+	};
+	program.end().await;
+	started
 }
 
 /// What a person should know about an agent before it starts.

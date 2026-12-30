@@ -3922,6 +3922,7 @@ async fn a_program_that_dies_fails_the_run_and_guild_tries_again() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_that_exits_at_once_costs_no_attempt_and_waits_for_repair() -> Outcome {
 	let setup = Setup::new().await?;
+	let begun = Instant::now();
 	before_program(
 		&setup,
 		r#"if [ "$1" = app-server ] && [ ! -f "$here/repaired" ]; then
@@ -3960,6 +3961,7 @@ fi"#,
 		Ok((fs::read_to_string(setup.folder.join("starts"))?.lines().count() >= 2).then_some(()))
 	})
 	.await?;
+	assert!(begun.elapsed() >= Duration::from_secs(5));
 	assert_eq!(setup.runs(&item.id).await?.len(), 1);
 	assert!(setup.runs(&waiting.id).await?.is_empty());
 	fs::write(setup.folder.join("repaired"), "")?;
@@ -3968,6 +3970,33 @@ fi"#,
 	}
 	let back = agent().await?;
 	assert_eq!((back.state, back.description.as_str()), (AgentState::Active, ""));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_needs_input_to_start_gets_no_work_until_it_answers() -> Outcome {
+	let setup = Setup::new().await?;
+	before_program(
+		&setup,
+		r#"if [ ! -f "$here/checked" ]; then
+    if [ ! -f "$here/failed" ]; then
+        touch "$here/failed"
+        exit 1
+    fi
+    read -r message
+    case "$message" in
+        *control_request*initialize*|*initialize*control_request*) ;;
+        *) exit 1 ;;
+    esac
+    touch "$here/checked"
+    echo '{"type":"control_response","response":{"request_id":"check","subtype":"success"}}'
+    exit 0
+fi"#,
+	)?;
+	let item = setup.give(0, json!([finish()])).await?;
+	let done = setup.reach(&item.id, Status::Completed, 40).await?;
+	let runs = setup.runs(&item.id).await?;
+	assert_eq!((runs.len(), runs[0].state, done.attempts), (2, RunState::Released, 0));
 	setup.clean().await
 }
 

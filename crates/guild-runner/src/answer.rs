@@ -94,7 +94,7 @@ pub async fn answer(
 		agent: &looks,
 		folder: &worktree.path,
 		instructions: &instructions,
-		tools: tools.place.clone(),
+		tools: Some(tools.place.clone()),
 		session: None,
 		session_used: None,
 	});

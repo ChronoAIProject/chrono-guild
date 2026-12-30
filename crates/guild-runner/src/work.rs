@@ -28,6 +28,7 @@ use crate::{
 	prompt::{Job, Voice, with_first},
 	reason::failure,
 	results::{Answered, Results},
+	runner::Runner,
 	secrets,
 	settings::{Agent, Failure, Settings},
 	state::{Folder, Run},
@@ -42,6 +43,8 @@ const LONGEST_SUMMARY: usize = 20_000;
 /// Lines that wait for Guild while it does not answer.
 const MOST_LINES: usize = 5000;
 const LONGEST_BATCH: usize = 200_000;
+const ERROR_LINES: usize = 5;
+const ERROR_CHARS: usize = 1500;
 
 /// Something for a run that comes from outside.
 #[derive(Clone, Debug)]
@@ -87,6 +90,7 @@ enum End {
 	Stopping,
 	/// The workspace was stopped after the agent had finished.
 	Halted,
+	NotStarted(String),
 	/// The program did not work. Another try can help.
 	Broken(String),
 }
@@ -104,6 +108,7 @@ pub struct Working<'a> {
 	/// Whether the workspace counts money in the unit in which a program names it.
 	in_dollars: bool,
 	lines: VecDeque<LogEntry>,
+	errors: VecDeque<String>,
 	log_is_full: bool,
 	lease: Lease,
 	/// What the agent decided when its turn ended. Guild may not know it yet.
@@ -123,7 +128,7 @@ pub struct Working<'a> {
 /// Works until the run is over. `again` says that an earlier process began it. `claimed` is when the claim was
 /// first sent. `ended` says that the run is not valid any more.
 pub async fn work(
-	machine: &Machine,
+	runner: &Arc<Runner>,
 	agent: &Agent,
 	run: Run,
 	again: bool,
@@ -131,6 +136,7 @@ pub async fn work(
 	ended: watch::Sender<bool>,
 	mut news: mpsc::UnboundedReceiver<News>,
 ) -> Result<(), Failure> {
+	let machine = &runner.machine;
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
 	let task = Task::Work(run.held.clone());
 	let expected = run.briefing.as_ref().map_or_else(Vec::new, |briefing| briefing.work_item.expected_values.clone());
@@ -189,6 +195,7 @@ pub async fn work(
 		worktree,
 		in_dollars,
 		lines: VecDeque::new(),
+		errors: VecDeque::new(),
 		log_is_full: false,
 		lease,
 		decided: None,
@@ -199,12 +206,13 @@ pub async fn work(
 		took: 0,
 		settled: false,
 	};
-	working.all(again, &ended, &mut news).await
+	working.all(runner, again, &ended, &mut news).await
 }
 
 impl Working<'_> {
 	async fn all(
 		&mut self,
+		runner: &Arc<Runner>,
 		again: bool,
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
@@ -223,10 +231,11 @@ impl Working<'_> {
 		if again && self.run.session.is_some() {
 			self.desk.recall();
 		}
+		let resuming = self.run.session.is_some();
 		let first = self.first(again);
 		let mut end = self.session(first, ended, news).await;
 		// The session may be on another machine or deleted.
-		if self.run.session.is_some() && self.sent == 1 && self.took == 0 && matches!(end, Ok(End::Broken(_))) {
+		if resuming && self.sent == 1 && matches!(end, Ok(End::NotStarted(_))) {
 			tracing::info!(run = %self.run.held.run_id, "the earlier session cannot go on, so a new one starts");
 			self.run.session = None;
 			self.desk.forget()?;
@@ -239,6 +248,14 @@ impl Working<'_> {
 		tracing::info!(%run, end = ?end, "the run ended");
 		match end {
 			End::Told | End::Over => {}
+			End::NotStarted(reason) => {
+				let reason = cut(&reason, 2000);
+				runner.pause(&self.run.agent, &reason);
+				self.line(LogKind::Error, &reason, None);
+				self.send_lines().await;
+				let release = Release { reason, counts: false, continuation: None, usage: Some(self.run.used) };
+				self.machine.results.keep(&self.run, Call::Release(release)).await?;
+			}
 			End::Stopping | End::Halted if self.kept || self.keep_decided().await? => {}
 			End::Stopping | End::Halted => {
 				let who = if matches!(end, End::Halted) { "workspace" } else { "machine" };
@@ -287,6 +304,7 @@ impl Working<'_> {
 		news: &mut mpsc::UnboundedReceiver<News>,
 	) -> Result<End, Failure> {
 		self.settled = false;
+		self.errors.clear();
 		let used = self.run.used;
 		if self.run.session.is_none() {
 			// A new session has used nothing. If this run used something in another one, the next run could not tell what
@@ -295,18 +313,22 @@ impl Working<'_> {
 		}
 		let instructions = self.voice.instructions(self.agent, Job::Work);
 		let tools = self.machine.tools.open(self.desk.clone());
-		let mut program = Program::start(Start {
+		let program = Program::start(Start {
 			programs: &self.machine.settings.programs,
 			known: &self.machine.folder,
 			id: &self.run.agent,
 			agent: self.agent,
 			folder: &self.worktree.path,
 			instructions: &instructions,
-			tools: tools.place.clone(),
+			tools: Some(tools.place.clone()),
 			session: self.run.session.clone(),
 			session_used: self.run.session_used.map(|sum| tokens(sum, used.input_tokens, used.output_tokens)),
 		})
-		.await?;
+		.await;
+		let mut program = match program {
+			Ok(program) => program,
+			Err(error) => return Ok(End::NotStarted(diagnostic(&error.to_string()))),
+		};
 		let (machine, desk) = (self.machine, self.desk.clone());
 		let finished_in_a_stop = async {
 			loop {
@@ -343,8 +365,11 @@ impl Working<'_> {
 		if matches!(end, Ok(End::Over)) && self.desk.is_done() && self.is_halted().await {
 			end = Ok(End::Halted);
 		}
-		if matches!(end, Ok(End::Stopping | End::Halted)) {
+		if matches!(end, Ok(End::Stopping | End::Halted | End::Broken(_))) {
 			self.hear_out(said).await;
+		}
+		if let Ok(End::Broken(why) | End::NotStarted(why)) = &mut end {
+			*why = with_errors(why, &self.errors);
 		}
 		self.used_before = self.run.used;
 		end
@@ -364,7 +389,7 @@ impl Working<'_> {
 		flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
 		let mut refusals = 0;
 		// Why it could not begin. It ends then without a turn that has seen the work.
-		let mut early = None;
+		let mut early: Option<String> = None;
 		loop {
 			let said = tokio::select! {
 				biased;
@@ -382,8 +407,10 @@ impl Working<'_> {
 			self.settled |= matches!(said, Some(Said::Turn(Ok(_))));
 			match said {
 				None => {
-					return Ok(End::Broken(early.unwrap_or_else(|| "The program ended before its turn did".into())));
+					let why = early.unwrap_or_else(|| "The program ended before its turn did".into());
+					return Ok(if self.took == 0 { End::NotStarted(why) } else { End::Broken(why) });
 				}
+				Some(Said::Ready) => {}
 				Some(Said::Session(session)) => {
 					self.run.session = Some(session);
 					self.machine.folder.put_run(&self.run)?;
@@ -448,7 +475,7 @@ impl Working<'_> {
 					Said::Line { kind, text, tool } => self.line(kind, &text, tool),
 					Said::Took(took) => self.took = took,
 					Said::Turn(Ok(last)) if self.took >= self.sent => self.decided = self.decision(&last),
-					Said::Turn(_) => {}
+					Said::Ready | Said::Turn(_) => {}
 				}
 			}
 		};
@@ -677,14 +704,24 @@ impl Working<'_> {
 	}
 
 	fn line(&mut self, kind: LogKind, text: &str, tool: Option<String>) {
-		// Before the secrets, because a code can stand in the middle of one.
-		let text = &plain(text);
-		if self.log_is_full || text.trim().is_empty() || self.lines.len() >= MOST_LINES {
+		let stderr = kind == LogKind::Notice;
+		let text = if stderr { diagnostic(text) } else { plain(text) };
+		if text.trim().is_empty() {
 			return;
 		}
+		if stderr {
+			if self.errors.len() == ERROR_LINES {
+				self.errors.pop_front();
+			}
+			self.errors.push_back(tail(&text, ERROR_CHARS).to_owned());
+		}
+		if self.log_is_full || self.lines.len() >= MOST_LINES {
+			return;
+		}
+		let text =
+			if stderr { tail(&text, LONGEST_TEXT).to_owned() } else { cut(&secrets::remove(&text), LONGEST_TEXT) };
 		self.run.logged += 1;
 		let (number, at) = (self.run.logged, Timestamp(jiff::Timestamp::now()));
-		let text = cut(&secrets::remove(text), LONGEST_TEXT);
 		self.lines.push_back(LogEntry { number, at, kind, text, tool: tool.map(|tool| cut(&tool, 200)) });
 	}
 
@@ -813,6 +850,27 @@ fn plain(text: &str) -> String {
 	lines.join("\n")
 }
 
+fn diagnostic(text: &str) -> String {
+	let mut text = plain(text);
+	text.retain(|c| !c.is_control());
+	secrets::remove(&text).trim().to_owned()
+}
+
+fn tail(text: &str, most: usize) -> &str {
+	let at = text.char_indices().rev().nth(most - 1).map_or(0, |(at, _)| at);
+	&text[at..]
+}
+
+fn with_errors(why: &str, errors: &VecDeque<String>) -> String {
+	let why = diagnostic(why);
+	if errors.is_empty() {
+		return why;
+	}
+	let lines = errors.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+	let last = tail(&lines, ERROR_CHARS);
+	format!("{}\n{last}", cut(&why, 1999 - last.chars().count()))
+}
+
 /// The schema counts characters.
 pub fn cut(text: &str, most: usize) -> String {
 	match text.char_indices().nth(most - 1) {
@@ -877,6 +935,15 @@ mod tests {
 		] {
 			assert_eq!(plain(text), left, "{text:?}");
 		}
+	}
+
+	#[test]
+	fn the_end_of_a_long_error_fits_in_the_reason() {
+		let line = "ü".repeat(5000);
+		let errors = VecDeque::from([line.clone(), "last".to_owned()]);
+		let note = with_errors("Ended", &errors);
+		assert_eq!(note.chars().count(), "Ended\n".len() + ERROR_CHARS);
+		assert!(note.ends_with("ü\nlast"));
 	}
 
 	#[test]

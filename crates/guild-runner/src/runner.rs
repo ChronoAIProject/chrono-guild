@@ -20,7 +20,7 @@ use guild_client::{
 		lifecycle::Status,
 		org::Workspace,
 		request::Received,
-		runtime::{Acknowledge, PutAgent},
+		runtime::{Acknowledge, AgentState, PutAgent},
 		work::*,
 	},
 };
@@ -35,11 +35,12 @@ use crate::{
 	guild::{Guild, NoAnswer, random},
 	halted::Halted,
 	place::Place,
+	program,
 	results::Results,
 	settings::{Agent, Failure, Settings},
 	state::{self, Folder},
 	tools::Tools,
-	work::{Machine, News, stop, work},
+	work::{Machine, News, cut, stop, work},
 	worktree::{self, Locks, Worktree},
 };
 
@@ -78,7 +79,7 @@ struct Registered {
 }
 
 pub struct Runner {
-	machine: Machine,
+	pub machine: Machine,
 	/// By the id in Guild.
 	agents: Mutex<BTreeMap<AgentId, Registered>>,
 	active: Mutex<HashMap<RunId, Active>>,
@@ -307,28 +308,96 @@ impl Runner {
 
 	/// How many agents Guild knows now. Rule W16 is kept by the person who wrote the settings.
 	async fn register(&self) -> usize {
-		let Place { runtime, agents } = &self.machine.place;
-		for (n, (agent, at)) in self.machine.settings.agents.iter().zip(agents).enumerate() {
-			let put = async |said: &PutAgent| {
-				let put = |c: Client| async move { c.put_agent(&at.workspace, runtime, &agent.id, said).await };
-				self.machine.guild.settle(Duration::from_secs(5), put).await
-			};
-			let mut known = put(&at.agent).await;
-			if known.as_ref().is_err_and(is_older) {
-				tracing::info!(
-					"this Guild is older than the runner, and gives its agents no work that requires a value"
-				);
-				self.unsaid.store(2, Ordering::Relaxed);
-				known = put(&PutAgent { supports: vec![], ..at.agent.clone() }).await;
-			}
-			match known {
-				Ok(known) => {
-					self.registered(&known.id, n, known.revision, known.removed.is_some());
-				}
-				Err(error) => tracing::warn!(name = agent.name, %error, "this agent is not registered"),
-			}
+		for n in 0..self.machine.place.agents.len() {
+			self.register_agent(n, false).await;
 		}
 		lock(&self.agents).len()
+	}
+
+	async fn register_agent(&self, n: usize, resume: bool) -> bool {
+		let Place { runtime, agents } = &self.machine.place;
+		let (agent, at) = (&self.machine.settings.agents[n], &agents[n]);
+		// A reconnect can register this agent while its program is being checked.
+		let _updating = at.updating.lock().await;
+		let mut body = at.agent.clone();
+		if !resume && let Some(why) = lock(&at.paused).as_ref() {
+			body.state = Some(AgentState::Paused);
+			body.description = cut(&format!("The program could not start. {why}\n\n{}", agent.description), 2000);
+		}
+		let put = async |said: &PutAgent| {
+			let put = |c: Client| async move { c.put_agent(&at.workspace, runtime, &agent.id, said).await };
+			self.machine.guild.settle(Duration::from_secs(5), put).await
+		};
+		let mut known = put(&body).await;
+		if known.as_ref().is_err_and(is_older) {
+			tracing::info!("this Guild is older than the runner, and gives its agents no work that requires a value");
+			self.unsaid.store(2, Ordering::Relaxed);
+			body.supports.clear();
+			known = put(&body).await;
+		}
+		match known {
+			Ok(known) => {
+				self.registered(&known.id, n, known.revision, known.removed.is_some());
+				if resume {
+					*lock(&at.paused) = None;
+				}
+				true
+			}
+			Err(error) => {
+				tracing::warn!(name = agent.name, %error, "this agent is not registered");
+				false
+			}
+		}
+	}
+
+	pub fn pause(self: &Arc<Self>, agent: &AgentId, why: &str) {
+		let n = lock(&self.agents)[agent].place;
+		let at = &self.machine.place.agents[n];
+		{
+			let mut paused = lock(&at.paused);
+			if paused.is_some() {
+				return;
+			}
+			*paused = Some(why.to_owned());
+		}
+		tracing::warn!(%agent, %why, "the program could not start, so the agent takes no more work");
+		let (runner, agent) = (self.clone(), agent.clone());
+		self.spawn(async move {
+			let Machine { settings, folder, place, guild, halted, .. } = &runner.machine;
+			let workspace = &place.agents[n].workspace;
+			let mut stopping = runner.machine.stopping.clone();
+			let mut wait = Duration::from_secs(5);
+			loop {
+				runner.register_agent(n, false).await;
+				tokio::select! {
+					() = stop(&mut stopping) => return,
+					() = tokio::time::sleep(wait) => {}
+				}
+				wait = (wait * 2).min(Duration::from_secs(15 * 60));
+				let open = tokio::select! {
+					() = stop(&mut stopping) => return,
+					result = halted.ask(guild, &place.runtime, workspace) => result,
+				};
+				if !matches!(open, Ok(Some(_))) || lock(&runner.agents)[&agent].removed {
+					continue;
+				}
+				let until = async {
+					tokio::select! {
+						() = stop(&mut stopping) => {},
+						() = halted.until(workspace, true) => {},
+					}
+				};
+				let ready = program::check(&settings.programs, folder, &agent, &settings.agents[n], until).await;
+				if *stopping.borrow() {
+					return;
+				}
+				if ready && runner.register_agent(n, true).await {
+					tracing::info!(%agent, "the program starts again");
+					runner.look_for(workspace.clone(), vec![agent]);
+					return;
+				}
+			}
+		});
 	}
 
 	async fn open(&self) -> Result<(Events, StreamId), Failure> {
@@ -565,7 +634,8 @@ impl Runner {
 	fn settings(&self, agent: &AgentId) -> Option<Agent> {
 		let agents = lock(&self.agents);
 		let known = agents.get(agent)?;
-		(!known.removed).then(|| self.machine.settings.agents[known.place].clone())
+		let at = &self.machine.place.agents[known.place];
+		(!known.removed && lock(&at.paused).is_none()).then(|| self.machine.settings.agents[known.place].clone())
 	}
 
 	fn workspace(&self, agent: &AgentId) -> Option<WorkspaceId> {
@@ -740,7 +810,7 @@ impl Runner {
 		let (id, agent) = (run.held.run_id.clone(), run.agent.clone());
 		let active = Active { agent: agent.clone(), work_item: run.work_item.clone(), news, over: over.clone() };
 		lock(&self.active).insert(id.clone(), active);
-		if let Err(error) = work(&self.machine, settings, run, again, sent, over, inbox).await {
+		if let Err(error) = work(self, settings, run, again, sent, over, inbox).await {
 			tracing::error!(run = %id, %error, "the run broke");
 		}
 		lock(&self.active).remove(&id);

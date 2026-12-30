@@ -445,6 +445,8 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 
 ## When something goes wrong
 
+When a program ends early, look in the run's `note` if it never began its first turn, or in `failure.message` if it did. The reason includes the last five nonempty lines of standard error, up to 1,500 characters. The runner also puts those lines in the run log. It strips control characters and hides secrets it recognizes. Everyone who can see the agent can read the reason for a pause.
+
 | What | What the runner does |
 | --- | --- |
 | Guild cannot be reached until the lease ends | It stops the processes of the agent just before, and lets them go on once a heartbeat was accepted |
@@ -457,7 +459,8 @@ If the connection names a `spend_reporter`, the runner sends no cost, and that s
 | An agent leaves a command running | It ends with the run. On macOS, a program of the system itself can escape if it leaves the folder |
 | The runner crashes | Its next start ends what is left of the old processes, and goes on with the same run if its lease is still there. The agent goes on in its session. If there is none yet, or it is gone, a new one gets the whole work again. The log of the runner says whether there was one. What the agent did in the last moments before the crash can be missing in the log of the run. An agent that goes on and had called `finish` need not do it again. Its summary and values still count, unless it decides something else |
 | The runner is stopped with `SIGTERM` | It releases its runs, which counts as no failed try. If an agent has already finished or given up, the runner keeps that on the disk instead and tells Guild now or after its next start |
-| The program ends without a word | The run fails, and Guild offers the work again |
+| The program ends before it takes the first message | The runner gives the work back without using an attempt. It pauses that agent and puts the reason in the agent's description, the run's `note` and the runner's log. Other agents keep working. The runner checks the program without taking work after 5 seconds, then waits twice as long each time, up to 15 minutes. Once the program starts, the runner restores the description and takes work again. Restart the runner to read the settings again and try at once |
+| The program ends during a turn | The run fails and the attempt counts. Guild offers the work again if there are attempts left |
 | The reason of a failure has more than 2,000 characters | It writes the whole reason in a comment on the work item first, or in up to five if it is longer than one comment can be. The failure keeps the beginning and says so. If Guild does not take the comment, the failure arrives with the beginning alone, and the runner's log has a warning |
 | The answer to a result was lost | The result is on disk and is sent again, also after a restart |
 
