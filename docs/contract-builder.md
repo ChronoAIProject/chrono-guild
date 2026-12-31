@@ -4,6 +4,10 @@ The builder runs only on sources of this repository. Building other sources need
 without network access, read-only tools, resource limits and a throwaway disk. This command
 has no such isolation. It does not publish, approve or start a contract.
 
+For a complete example, see [Write a text](contracts/write-a-text.md).
+Its [source and build record](../contracts/built-in/write-a-text/) show how a
+review and a person's approval stay tied to the same draft.
+
 ## Try the example
 
 Start in the repository root with rustup, Python 3.9 or later, curl, shasum and unzip.
@@ -175,8 +179,10 @@ pub proof fn start_order(r: Trace, i: int)
 ```
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
-sentence and a predicate. The builder takes the sentence from there, inserting the exact
-release label for either vote promise. The whole sentence must fit in 300 characters.
+sentence and a predicate. For drafts without checks or a merge, the
+[builder](../crates/contract-builder/src/outline.rs) describes those same predicates
+in terms of writing and reviewing. It inserts the exact release label for either
+vote promise. The whole sentence must fit in 300 characters.
 This leaves 166 characters for the release option in `// promise person_where_needed`.
 The usual 200-character option limit fits `// promise person_said_yes`.
 The builder generates a separate proof that calls the matching
@@ -269,3 +275,33 @@ scripts/verify.sh --contracts
 
 The first command works without Verus. The second uses the local installation.
 The last downloads and checks the pinned tools as CI does.
+The ordinary [built-in tests](../crates/contract-builder/tests/built_in.rs)
+compare each pair of source files with the hash in its version record.
+The proofs job also rebuilds each pair on Linux and macOS. It keeps the original
+publication and build times, then compares the module and the whole record byte for byte.
+
+## Add a built-in contract
+
+1. Create `contracts/built-in/<key>/`. The key must match `^[a-z0-9_-]+$` and be
+   1 to 64 characters long. Use a real folder and regular files. Links are refused.
+2. Write [the two files](#write-the-two-files), [outline.json](../contracts/built-in/write-a-text/outline.json)
+   and [contract.rs](../contracts/built-in/write-a-text/contract.rs).
+   Prove every promise with a library predicate. The small example above has a
+   custom promise, so it cannot be a built-in as written.
+3. From the repository root run [`scripts/build-builtin.sh <key>`](../scripts/build-builtin.sh).
+   For example, run `scripts/build-builtin.sh write-a-text`. Include the generated
+   [contract.wasm](../contracts/built-in/write-a-text/contract.wasm) and
+   [version.json](../contracts/built-in/write-a-text/version.json) beside the sources.
+   Keep only these four files.
+4. Follow [write_a_text.rs](../crates/contract-builder/tests/write_a_text.rs).
+   Run the module in the engine, validate answers and turns, check state payloads,
+   and cover success, failure and limits. Add one change that breaks each proof.
+   Run [the checks](#reproduce-the-checks), including `scripts/verify.sh --contracts`.
+5. Write a page in `docs/contracts/` and link it from this guide and the
+   [contracts specification](../spec/contracts.md). The checks find new folders
+   automatically. Adding a folder does not enable the server calls.
+
+After a library change, rebuild every built-in with `scripts/build-builtin.sh --all`.
+The script uses `VERUS` or the installation above and downloads the pinned release
+if neither is available. It waits for every selected contract to pass before
+replacing any files.

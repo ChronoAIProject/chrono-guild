@@ -275,6 +275,45 @@ pub fn release(step: &StepOutline) -> u32 {
 	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
 }
 
+// Describe the same library predicates for a draft with one review.
+// The proof of a revision covers its references to the draft and review.
+fn draft_sentences(promises: &mut [Promise]) {
+	for p in promises {
+		let description = match p.id.as_str() {
+			"outline" => {
+				"Every change of phase follows the outline, even on the final turn. \
+				Each step is allowed at that point, goes to the named role and refers only to earlier answers."
+			}
+			"start_order" => "The run asks for a first draft exactly once, at the start.",
+			"fresh_gate" => "Every finished draft gets its own review. Earlier approvals do not carry over.",
+			"repairs" => {
+				"Each revision request links to the draft and its review outcome. The writer can revise twice."
+			}
+			"on_red" => {
+				"If the reader approves, the draft goes to the approver. Otherwise the run requests a revision \
+				or, if none remain, asks a person what to do. A refusal or any answer to that last question ends the run \
+				without a result."
+			}
+			"independent_reviews" => {
+				"A successful run needs approval from a reader who did not write or revise any draft."
+			}
+			"person_said_yes" => {
+				"The last answer before the run returns a draft is a person choosing “{release}” for that draft."
+			}
+			"right_result" => "A successful run returns the latest draft.",
+			"frontier" => {
+				"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts."
+			}
+			"progress" => {
+				"Each answer brings the run closer to its end. There are at most seven answers and eight orders, \
+				including the final order."
+			}
+			_ => continue,
+		};
+		p.text = description.into();
+	}
+}
+
 // The vote policy is known only when binding promises. On a refusal,
 // locate the selected option in the original JSON, including escapes.
 fn option_offset(json: &str, step: &StepOutline) -> Result<usize> {
@@ -340,6 +379,8 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 					.replace("{orders}", &(12 + 9 * repairs).to_string());
 			}
 		}
+	} else if !code && !o.steps.iter().any(|s| s.kind == StepKind::Check) {
+		draft_sentences(promises);
 	}
 	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
 		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
