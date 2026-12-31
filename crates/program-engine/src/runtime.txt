@@ -1,0 +1,5 @@
+wasmi v2.0.6 [deterministic,extra-checks,memory64,portable-dispatch,simd,stable,std,validate]
+wasmi_collections v2.0.6 [std]
+wasmi_core v2.0.6 [deterministic,memory64,simd,std]
+wasmi_ir v2.0.6 [memory64,simd,std]
+wasmparser v0.228.0 [features,simd,std,validate]

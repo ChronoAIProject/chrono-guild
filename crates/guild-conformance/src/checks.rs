@@ -17,11 +17,12 @@ use guild_client::{
 		ask::*,
 		common::*,
 		confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy, ConfirmedRequest},
+		contracts::{ApproveContract, ContractQuery, CreateContract, MoveContractRun, StartContract, VersionState},
 		erasure::*,
 		error::ErrorCode as E,
 		event::*,
 		identity::{ClearIdentity, Subject},
-		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
+		ids::{AgentId, AskId, ContractId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		inbox::{AuditOutcome, InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
 		operation::{EventOrder, EventQuery, StreamQuery},
@@ -67,6 +68,7 @@ checks! {
 	where_a_person_can_work
 	idempotency_keys
 	requests_are_checked
+	contract_versions_and_availability
 	connecting_and_signed_events
 	agents_keep_their_id
 	a_model_is_a_label
@@ -402,6 +404,79 @@ async fn requests_are_checked(kit: Arc<Kit>) -> Outcome {
 		let (status, code) = send(body, with_key).await?;
 		ensure!((status, code.as_str()) == expected, "{what}: got {status} {code}");
 	}
+	Ok(())
+}
+
+async fn contract_versions_and_availability(kit: Arc<Kit>) -> Outcome {
+	let person = &kit.person.1;
+	let id = &person.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let item = person.create_work_item(id, &task(None), &key()).await?.id;
+	let contract = ContractId::try_from("ctr_01kd2yq6v8w3x5z7a9b1c2d3e4".to_owned())?;
+	let source = CreateContract::BuiltIn { built_in: "example".into() };
+	let approval = ApproveContract { hash: "ab".repeat(32), roles: Default::default(), checks: Default::default() };
+	let start: StartContract = serde_json::from_value(json!({ "needs": {} }))?;
+	let catalog = person.list_built_in_contracts().await;
+	if catalog.as_ref().is_err_and(|err| err.code() == Some(E::NotFound)) {
+		refused("listBuiltInContracts", catalog, E::NotFound)?;
+		refused("listContracts", person.list_contracts(id, &ContractQuery::default()).await, E::NotFound)?;
+		refused("createContract", person.create_contract(id, &source, &key()).await, E::NotFound)?;
+		refused("getContract", person.get_contract(id, &contract).await, E::NotFound)?;
+		refused(
+			"listContractVersions",
+			person.list_contract_versions(id, &contract, &first_page()).await,
+			E::NotFound,
+		)?;
+		refused(
+			"publishContractVersion",
+			person.publish_contract_version(id, &contract, &source, &key()).await,
+			E::NotFound,
+		)?;
+		refused("getContractVersion", person.get_contract_version(id, &contract, 1).await, E::NotFound)?;
+		refused("approveContract", person.approve_contract(id, &contract, 1, &approval).await, E::NotFound)?;
+		refused("revokeContractApproval", person.revoke_contract_approval(id, &contract, 1).await, E::NotFound)?;
+	} else {
+		ensure!(
+			catalog?.items.iter().all(|c| c.version.state == VersionState::Built && c.version.source.is_none()),
+			"a built-in contract has no build or shows its source"
+		);
+		let outline = json!({
+			"name":"Checks", "needs":[], "roles":[], "limits":{"steps":1,"at_once":1,"days":1},
+			"steps":[], "states":[], "commands":[]
+		})
+		.to_string();
+		let rust = "fn check() {}";
+		let files = CreateContract::Source { outline: outline.clone(), source: rust.into() };
+		let same = key();
+		let created = person.create_contract(id, &files, &same).await?;
+		ensure!(created.newest_version == 1 && created.approved_version.is_none(), "the first version needs approval");
+		ensure!(person.create_contract(id, &files, &same).await? == created, "createContract did not replay");
+		refused("a different contract", person.create_contract(id, &source, &same).await, E::IdempotencyConflict)?;
+		let cid = &created.id;
+		let next = person.publish_contract_version(id, cid, &files, &key()).await?;
+		ensure!(
+			next.number == 2 && next.state == VersionState::Submitted && next.source.is_none(),
+			"publish returned the wrong version"
+		);
+		let read = person.get_contract_version(id, cid, 1).await?;
+		ensure!(read.state == VersionState::Submitted && read.hash == next.hash, "the same files need the same hash");
+		let returned = read.source.context("the files are missing")?;
+		ensure!(returned.outline == outline && returned.rust == rust, "the files changed");
+		let listed = person.list_contract_versions(id, cid, &first_page()).await?;
+		ensure!(listed.items.iter().all(|v| v.source.is_none()), "only a single read may return source");
+		let request = ApproveContract { hash: read.hash, ..approval };
+		refused("approve submitted files", person.approve_contract(id, cid, 1, &request).await, E::InvalidState)?;
+		ensure!(person.get_contract(id, cid).await?.approved_version.is_none(), "submitted files were approved");
+	}
+	refused("startContract", person.start_contract(id, &contract, &start, &key()).await, E::NotFound)?;
+	refused("getContractRun", person.get_contract_run(id, &item).await, E::NotFound)?;
+	refused("getContractGraph", person.get_contract_graph(id, &item).await, E::NotFound)?;
+	refused("listContractHistory", person.list_contract_history(id, &item, &first_page()).await, E::NotFound)?;
+	refused("verifyContractRun", person.verify_contract_run(id, &item).await, E::NotFound)?;
+	refused(
+		"moveContractRun",
+		person.move_contract_run(id, &item, &MoveContractRun { to_version: 2 }, &key()).await,
+		E::NotFound,
+	)?;
 	Ok(())
 }
 

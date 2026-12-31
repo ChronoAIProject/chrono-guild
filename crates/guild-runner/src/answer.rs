@@ -45,6 +45,11 @@ pub async fn answer(
 		_ if asked.state != AskState::Open || asked.to != Party::Agent(id.clone()) => {
 			return Ok(());
 		}
+		_ if agent.program == crate::settings::Program::Commands => {
+			let note = Some("This agent only runs commands.".into());
+			let why = PassAsk { reason: PassReason::NeedsPerson, note, usage: None };
+			return pass_on(machine, workspace, id, &asked, why).await;
+		}
 		AskBody::Question { .. } if asked.work_item_id.is_none() => AskKind::Overview,
 		AskBody::Question { .. } => AskKind::Question,
 		AskBody::Review { .. } => AskKind::Review,
@@ -89,7 +94,7 @@ pub async fn answer(
 	);
 	let voice = Voice::new();
 	let tools = machine.tools.open(Some(desk.clone()));
-	let looks = Agent { access: Access::Read, arguments: vec![], ..agent.clone() };
+	let looks = Agent { access: Access::Read, arguments: None, ..agent.clone() };
 	let instructions = voice.instructions(agent, Job::Answer { shown });
 	let program = Program::start(Start {
 		programs: &machine.settings.programs,

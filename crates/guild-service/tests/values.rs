@@ -208,7 +208,8 @@ async fn a_list_that_nobody_could_fill_is_refused() -> Outcome {
 	assert_eq!(code(update(&office, &item, large).await), Some(ErrorCode::PayloadTooLarge));
 	// A newer client can know a type that this Guild does not.
 	let new = expects(json!([{ "name": "a", "type": "date" }]))?;
-	assert_eq!(new[0].kind, ValueType::Unknown);
+	assert_eq!(new[0].kind, ValueType::Unknown("date".into()));
+	assert_eq!(wrong(update(&office, &item, new).await), ["/expected_values/0/type"]);
 	let most = expects(json!((0..30).map(|n| text(&"a".repeat(64 - n))).collect::<Vec<_>>()))?;
 	assert_eq!(update(&office, &item, most.clone()).await?.expected_values, most);
 	guild.clean().await
@@ -524,5 +525,90 @@ async fn an_agent_that_can_no_longer_return_values_keeps_its_run() -> Outcome {
 	let refused = create(&office, wanted).await;
 	assert_eq!(wrong(refused), ["/assignee/id"]);
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_checks_addresses_and_commits() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let list = expects(json!([
+		{"name":"page", "type":"url", "required":true},
+		{"name":"revision", "type":"commit", "required":true}
+	]))?;
+	let item = create(&office, |task| task.expected_values = list).await?;
+	let run = take(&office, 1, &item).await?;
+	let result = |url: &str, id: &str| Some(json!({"values":{"page":url,"revision":id}}));
+	let bad = submit(&office, 1, &run, result("https://user@example.org", "HEAD")).await;
+	assert_eq!(wrong(bad), ["/result/output/values/page", "/result/output/values/revision"]);
+	let done = submit(&office, 1, &run, result("https://example.org", &"a".repeat(64))).await?;
+	assert_eq!(done.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_future_type_survives_firing_a_trigger_and_claiming_its_item() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let template = json!({
+		"title":"Test", "goal":"Hold", "assignee":to(&office, 1),
+		"expected_values":amount()?
+	});
+	let hook = serde_json::from_value(json!({"name":"Hook","source":{"type":"webhook"},"template":template}))?;
+	let id = &office.workspace.id;
+	let made = office.person.create_trigger(id, &hook, &random()).await?;
+	let key = format!("{id}/{}", made.trigger.id);
+	guild
+		.edit("triggers", &key, |doc| {
+			doc["trigger"]["template"]["expected_values"][0]["type"] = "decimal".into();
+		})
+		.await?;
+	let item = office.person.get_work_item(id, fire(&guild, &made).await?.as_str()).await?;
+	let run = take(&office, 1, &item).await?;
+	let stored = guild.all("triggers").await?;
+	assert_eq!(stored[0]["trigger"]["template"]["expected_values"][0]["type"], "decimal");
+	assert_eq!(guild.all("work_items").await?[0]["item"]["expected_values"][0]["type"], "decimal");
+	assert_eq!(serde_json::to_value(read(&office, &item).await?.expected_values)?[0]["type"], "decimal");
+	let bad = submit(&office, 1, &run, Some(json!({"values":{"amount":123}}))).await;
+	assert_eq!(wrong(bad), ["/result/output/values/amount"]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_type_lost_by_an_older_server_needs_a_new_list() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let item = create(&office, |task| task.expected_values = amount().unwrap()).await?;
+	guild
+		.edit("work_items", &format!("{}/{}", office.workspace.id, item.id), |doc| {
+			doc["item"]["expected_values"][0]["type"] = "unknown".into();
+		})
+		.await?;
+	let run = take(&office, 1, &item).await?;
+	let output = Some(json!({"values":{"amount":42}}));
+	let bad = submit(&office, 1, &run, output.clone()).await;
+	assert!(bad.as_ref().is_err_and(|e| e.to_string().contains("unknown type")), "{bad:?}");
+	assert_eq!(wrong(bad), ["/result/output/values/amount"]);
+	update(&office, &item, amount()?).await?;
+	assert_eq!(submit(&office, 1, &run, output).await?.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_only_agent_cannot_supply_an_unknown_value() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild).await?;
+	let optional = expects(json!([{"name":"a","type":"number"},{"name":"b","type":"number"}]))?;
+	let item = create(&office, |task| (task.assignee, task.expected_values) = (to(&office, 0), optional)).await?;
+	guild
+		.edit("work_items", &format!("{}/{}", office.workspace.id, item.id), |doc| {
+			doc["item"]["expected_values"][1]["type"] = "decimal".into();
+		})
+		.await?;
+	let run = take(&office, 0, &item).await?;
+	let bad = submit(&office, 0, &run, Some(json!({"values":{"a":"one","b":2}}))).await;
+	assert_eq!(wrong(bad), ["/result/output/values/b"]);
+	let done = submit(&office, 0, &run, Some(json!({"values":{"a":"one"}}))).await?;
+	assert_eq!(done.status, Status::Completed);
 	guild.clean().await
 }

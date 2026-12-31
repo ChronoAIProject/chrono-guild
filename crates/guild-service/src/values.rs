@@ -20,7 +20,7 @@ pub fn check_list(expected: &[ExpectedValue]) -> Result<(), Fault> {
 			return wrong("name", "is there twice");
 		}
 		match value.kind {
-			ValueType::Unknown => return wrong("type", "is not known"),
+			ValueType::Unknown(_) => return wrong("type", "is not known"),
 			ValueType::Choice if value.choices.is_empty() => return wrong("choices", "is required for a `choice`"),
 			ValueType::Choice => {}
 			_ if !value.choices.is_empty() => return wrong("choices", "goes only with the type `choice`"),
@@ -86,10 +86,16 @@ impl Cx<'_> {
 			Party::Agent(id) => self.agent(id).await?.agent.returns_values(),
 			Party::Member(_) => true,
 		};
-		if !knows && !requires_values(expected) {
-			return Ok(());
-		}
-		let errors = wrong_values(expected, result.output.as_ref());
+		let errors = if knows || requires_values(expected) {
+			wrong_values(expected, result.output.as_ref())
+		} else {
+			// Keep the exemption for known optional values. Never accept one whose type we lost.
+			expected
+				.iter()
+				.filter(|v| matches!(v.kind, ValueType::Unknown(_)))
+				.flat_map(|v| wrong_values(std::slice::from_ref(v), result.output.as_ref()))
+				.collect()
+		};
 		if errors.is_empty() {
 			return Ok(());
 		}

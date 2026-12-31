@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        share: [0, 1, 2]
+        share: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -107,22 +107,77 @@ jobs:
       - run: python3 scripts/check_deployment.py --mock restart runner viewer key
 
   proofs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: scripts/verify.sh
+      - run: rustup target add wasm32-unknown-unknown
+      - run: scripts/verify.sh --contracts
+
+  program-engine:
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - machine: ubuntu-24.04
+            arch: x86_64
+          - machine: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - run: rustup target add wasm32-unknown-unknown
+      - run: crates/program-engine/tests/fixtures/build.sh
+      - name: Check the engine identity alone and with workspace features
+        run: |
+          check_runtime() {
+            cargo tree --locked --target all --prefix none --format '{p} [{f}]' --no-dedupe "$@" |
+              grep -E '^(wasmi(_collections|_core|_ir)?|wasmparser) v' |
+              LC_ALL=C sort -u | diff -u crates/program-engine/src/runtime.txt -
+          }
+          check_runtime -p program-engine -e normal
+          check_runtime -p program-engine --features code -e normal
+          check_runtime --workspace --all-features -e normal,dev
+      - run: cargo test --locked -p program-engine -- --nocapture
+      - run: cargo test --locked --release -p program-engine -- --nocapture
+      - name: Rebuild QuickJS on both systems and the stripper on Linux, then check both hashes
+        run: crates/program-engine/guests/check.sh
+      - name: Check the Code identity alone and with workspace features
+        run: |
+          check_code_runtime() {
+            expected=$1
+            shift
+            cargo tree --locked --target all --prefix none --format '{p} [{f}]' --no-dedupe "$@" |
+              grep -E '^(indexmap|ryu-js|serde_json) v' |
+              LC_ALL=C sort -u | diff -u "$expected" -
+          }
+          runtime=crates/program-engine/src/code-runtime.txt
+          check_code_runtime "$runtime" -p program-engine --features code -e normal
+          # The service and runner enable one additional JSON feature.
+          sed '/^serde_json /s/,preserve_order,/,preserve_order,raw_value,/' "$runtime" > target/workspace-code-runtime.txt
+          check_code_runtime target/workspace-code-runtime.txt --workspace --all-features -e normal,dev
+      - run: cargo test --locked --release -p program-engine --features code,serde_json/raw_value keeps_every_key
+      - run: cargo test --locked -p program-engine --features code -- --nocapture
+      - run: cargo test --locked --release -p program-engine --features code -- --nocapture
 
   # One name for all of them. It must not be skipped, because GitHub takes a skipped check for a good one.
   rust:
-    needs: [lint, suites, conformance, proofs]
+    needs: [lint, suites, conformance, proofs, program-engine]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "$RESULTS" = "success success success success" ]'
+      - run: '[ "$RESULTS" = "success success success success success" ]'
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
 

@@ -313,7 +313,9 @@ fn offered(task: &Task) -> Vec<Value> {
 					"values": {
 						"type": "object",
 						"additionalProperties": true,
-						"description": "The `expected_values` of your work item, and other named values that you were asked for: an object with exactly those names. Leave it out if there are none",
+						"description": "Give the `expected_values` and any other values requested as an object with exactly those names. Leave it out if there are none. \
+						A `url` starts with https://, has at most 2048 characters and no credentials, spaces or control characters. \
+						A `commit` has 40 or 64 lowercase hexadecimal digits.",
 					},
 				}),
 				&["summary"],
@@ -378,7 +380,7 @@ fn offered(task: &Task) -> Vec<Value> {
 							"type": "object",
 							"properties": {
 								"name": text("Letters, digits, `_`, `.` and `-`"),
-								"type": { "enum": ["number", "text", "boolean", "choice"] },
+								"type": { "enum": ["number", "text", "boolean", "choice", "url", "commit"] },
 								"choices": { "type": "array", "items": { "type": "string" }, "description": "For `choice`" },
 								"required": { "type": "boolean", "description": "Whether a result without it is refused" },
 								"description": text("What it means"),
@@ -547,7 +549,7 @@ fn values(given: Option<Value>) -> Result<Option<Map<String, Value>>, Failure> {
 
 /// What is wrong with the values, in words for the agent.
 fn misses(expected: &[ExpectedValue], values: Option<&Map<String, Value>>) -> Option<String> {
-	let wrong = wrong_values(expected, Some(&json!({ "values": values })));
+	let wrong = wrong_values_for_agent(expected, Some(&json!({ "values": values })));
 	let each =
 		wrong.iter().map(|one| format!("`{}` {}", one.field.rsplit('/').next().unwrap_or_default(), one.message));
 	(!wrong.is_empty()).then(|| {

@@ -4,9 +4,10 @@ use guild_contract::{
 	ask::*,
 	common::{Actor, Leader, OffReason, Participant, UpdateLimits, UpdateWorkspaceLimits},
 	confirmation::ConfirmedBy,
+	contracts::*,
 	erasure::{ErasureNeed, ErasureState},
 	error::ErrorCode,
-	event::{ActorType, AskKind, CORE_EVENTS, EVENT_TYPES, Event, EventSlice, WaitKind},
+	event::{ActorType, AskKind, CORE_EVENTS, ContractChanged, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
 	lifecycle::{Cause, Status, next},
@@ -25,6 +26,7 @@ use guild_contract::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// Builds a value that a schema allows. `full` includes the optional fields.
 fn sample(schema: &Value, root: &Value, full: bool) -> Value {
@@ -126,6 +128,19 @@ fn round_trip<T: JsonSchema + Serialize + DeserializeOwned>() {
 }
 
 #[test]
+fn url_and_commit_are_expected_value_types() {
+	let schema = schema_for!(ValueType).to_value();
+	assert!(schema["oneOf"].is_array());
+	for name in ["url", "commit"] {
+		let value = json!(name);
+		let kind: ValueType = serde_json::from_value(value.clone()).unwrap();
+		assert!(!matches!(kind, ValueType::Unknown(_)));
+		assert_eq!(serde_json::to_value(kind).unwrap(), value);
+		check(&schema, &value, name);
+	}
+}
+
+#[test]
 fn a_role_name_has_the_same_limit_wherever_it_is_used() {
 	let team = schema_for!(DepartmentRole).to_value();
 	let assign = schema_for!(guild_contract::common::Assignee).to_value();
@@ -177,6 +192,255 @@ fn bodies_match_their_published_schemas() {
 	round_trip::<ClearIdentity>();
 	round_trip::<HistoryEntry>();
 	round_trip::<Assign>();
+}
+
+fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
+	let schema = schema_for!(T).to_value();
+	check(&schema, &value, std::any::type_name::<T>());
+	let parsed: T = serde_json::from_value(value.clone()).unwrap();
+	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+}
+
+const CONTRACT: &str = "ctr_01kd2yq6v8w3x5z7a9b1c2d3e4";
+const ITEM: &str = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
+const MEMBER: &str = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
+const AT: &str = "2026-12-22T10:00:00Z";
+
+#[test]
+fn a_contract_version_carries_its_outline_build_and_examples() {
+	let by = json!({"type":"member","id":MEMBER});
+	let hash = "ab".repeat(32);
+	wire::<Contract>(json!({
+		"id":CONTRACT,"workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":2,"name":"Check",
+		"state":"active","built_in":"check","newest_version":1,"approved_version":1,
+		"created_by":by,"created_at":AT,"updated_at":AT
+	}));
+	let outline = json!({
+		"name":"Check","needs":[
+			{"name":"level","type":"choice","required":true,"about":"How much to check","choices":["all","some"]},
+			{"name":"fast","type":"yes_no","required":false}
+		],
+		"roles":[{"name":"reader","about":"Read the result","never":["writer"],"apart":"owners","person":true},
+			{"name":"writer","about":"Write the result"}],
+		"limits":{"steps":200,"at_once":20,"days":30},
+		"steps":[{"number":1,"kind":"check","name":"Test","role":"writer","run":"test",
+				"gives":[{"name":"count","type":"number","required":true}]},
+			{"number":2,"kind":"decide","name":"Decide","role":"reader","options":["all","some"],"release":"all"}],
+		"states":[{"number":1,"name":"Start","steps":[1,2],"next":[{"to":1,"when":"again"}]}],
+		"commands":["test"]
+	});
+	let roles = json!({"reader":by});
+	let checks = json!({"test":"agt_01kd2yq6v8w3x5z7a9b1c2d3e4"});
+	let approval =
+		json!({"hash":hash,"roles":roles,"checks":checks,"approved_by":MEMBER,"approved_at":AT,"revision":2});
+	wire::<ApproveContract>(json!({"hash":hash,"roles":roles,"checks":checks}));
+	let graph = json!({
+		"contract":{"version":1,"hash":hash,"name":"Check"},"example":"all_good","partial":false,
+		"nodes":[{"id":"first","number":1,"kind":"start","name":"Start","wave":0,"state":"planned"}],"edges":[]
+	});
+	let mut version = json!({
+		"number":1,"hash":hash,"state":"built","outline":outline,
+		"promises":[{"id":"checks_all","text":"Every change gets a check.","proven":true}],"proven":true,
+		"build":{"source_sha256":hash,"module_sha256":hash,"compiler":"1","verus":"2","library":"3",
+			"built_by":by,"built_at":AT},
+		"examples":[{"example":"all_good","needs":{"level":"all"},"graph":graph}],"published_by":by,"published_at":AT
+	});
+	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
+	version["contract_id"] = json!(CONTRACT);
+	version["source"] = json!({"outline":outline.to_string(),"rust":"fn check() {}"});
+	version["approval"] = approval;
+	wire::<ContractVersion>(version);
+	wire::<Problem>(json!({"file":"source.rs","line":1,"column":2,"text":"Missing step"}));
+}
+
+#[test]
+fn contract_requests_accept_only_the_declared_fields() {
+	wire::<CreateContract>(json!({"built_in":"check"}));
+	wire::<PublishContractVersion>(json!({"outline":"{}","source":"fn check() {}"}));
+	for bad in [
+		json!({}),
+		json!({"outline":"{}"}),
+		json!({"source":"text"}),
+		json!({"built_in":"check","outline":"{}","source":"text"}),
+		json!({"built_in":"check","extra":true}),
+	] {
+		assert!(serde_json::from_value::<CreateContract>(bad).is_err());
+	}
+	wire::<ContractQuery>(json!({"state":"active","q":"check","limit":4,"cursor":"next"}));
+	wire::<ContractQuery>(json!({}));
+	wire::<StartContract>(json!({"needs":{}}));
+	wire::<StartContract>(json!({
+		"version":1,"needs":{"level":"all"},"title":"Test","department_id":"dep_01kd2yq6v8w3x5z7a9b1c2d3e4",
+		"project_id":"prj_01kd2yq6v8w3x5z7a9b1c2d3e4","priority":"high","labels":["test"],
+		"originator_subject":"person","creator_ref":"chat","follows_id":ITEM
+	}));
+	wire::<MoveContractRun>(json!({"to_version":2}));
+	assert!(serde_json::from_value::<ContractQuery>(json!({"extra":1})).is_err());
+	assert!(serde_json::from_value::<StartContract>(json!({"needs":{},"extra":1})).is_err());
+	assert!(serde_json::from_value::<MoveContractRun>(json!({"to_version":1,"extra":1})).is_err());
+	assert!(
+		serde_json::from_value::<ApproveContract>(json!({"hash":"ab".repeat(32),"roles":{},"checks":{},"extra":1}))
+			.is_err()
+	);
+}
+
+/// The example in `spec/contracts.md`, computed from its rules alone.
+#[test]
+fn the_guide_example_has_these_hashes() {
+	let guide = include_str!("../../../spec/contracts.md");
+	let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+	let entries: Vec<ChainEntry> = serde_json::from_str(example).unwrap();
+	let sha = |parts: &[&[u8]]| -> [u8; 32] { Sha256::digest(parts.concat()).into() };
+	let hex = |bytes: [u8; 32]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+	let length = |text: &str| (text.len() as u64).to_be_bytes();
+	let outline = include_str!("../../../contracts/builder/tests/small/outline.json");
+	let source = include_str!("../../../contracts/builder/tests/small/contract.rs");
+	let contract = sha(&[&length(outline), outline.as_bytes(), &length(source), source.as_bytes()]);
+	let mut prev = [0; 32];
+	let kinds = ["started", "turn", "event", "turn", "event", "turn", "ended"];
+	assert_eq!(entries.len(), kinds.len());
+	for (i, entry) in entries.iter().enumerate() {
+		assert_eq!(entry.number, i as u64 + 1);
+		assert_eq!(entry.contract, hex(contract));
+		assert_eq!(entry.prev, hex(prev));
+		let kind = kinds[i];
+		assert_eq!(serde_json::to_value(entry.kind).unwrap(), kind);
+		// This example has ASCII keys, ordinary strings and small integers.
+		let mut body = serde_json::to_value(&entry.body).unwrap();
+		body.sort_all_objects();
+		let body = sha(&[&serde_json::to_vec(&body).unwrap()]);
+		assert_eq!(entry.body_sha256, hex(body));
+		let at = entry.at.0.as_millisecond() as u64;
+		prev = sha(&[
+			b"guild-contract-history-1\n",
+			&entry.number.to_be_bytes(),
+			&prev,
+			&contract,
+			&length(kind),
+			kind.as_bytes(),
+			&at.to_be_bytes(),
+			&body,
+		]);
+		assert_eq!(entry.hash, hex(prev));
+	}
+	let approval: Approval = serde_json::from_value(entries[0].body.as_ref().unwrap()["approval"].clone()).unwrap();
+	assert_eq!(approval.hash, hex(contract));
+}
+
+/// These bounds cannot be raised once a version is out.
+#[test]
+fn contract_requests_have_their_lower_bounds() {
+	let spec = openapi::document();
+	let schema = |name: &str| &spec["components"]["schemas"][name]["properties"];
+	assert_eq!(schema("StartContract")["version"]["minimum"], 1);
+	assert_eq!(schema("MoveContractRun")["to_version"]["minimum"], 1);
+	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_-]+$");
+	assert_eq!(schema("CreateContract")["built_in"]["maxLength"], 64);
+	for (file, bytes) in [("outline", 32_768), ("source", 98_304)] {
+		let field = &schema("CreateContract")[file];
+		assert_eq!(field["x-max-bytes"], bytes);
+		assert!(field.get("maxLength").is_none());
+	}
+	for (name, field) in [("StepOutline", "options"), ("GraphNode", "options"), ("Need", "choices")] {
+		assert_eq!(schema(name)[field]["items"]["minLength"], 1, "{name}.{field}");
+	}
+	assert_eq!(schema("NodeSubject")["digest"]["pattern"], "^[0-9a-f]{64}$");
+	let mut paths = 0;
+	for (path, calls) in spec["paths"].as_object().unwrap() {
+		if !path.contains("{number}") {
+			continue;
+		}
+		let shared = calls["parameters"].as_array().into_iter().flatten();
+		let own = calls.as_object().unwrap().values().filter_map(|call| call["parameters"].as_array()).flatten();
+		for parameter in shared.chain(own).filter(|parameter| parameter["name"] == "number") {
+			paths += 1;
+			assert_eq!((&parameter["schema"]["type"], &parameter["schema"]["minimum"]), (&json!("integer"), &json!(1)));
+		}
+	}
+	assert!(paths >= 2);
+}
+
+#[test]
+fn a_run_links_its_steps_evidence_and_history() {
+	let hash = "ab".repeat(32);
+	let head = json!({"number":3,"hash":hash});
+	let by = json!({"type":"member","id":MEMBER});
+	let run = "run_01kd2yq6v8w3x5z7a9b1c2d3e4";
+	wire::<ContractRun>(json!({
+		"work_item_id":ITEM,"contract_id":CONTRACT,"version":1,"hash":hash,"state":"done","head":head,
+		"steps":{"ordered":2,"open":0,"limit":10},"ordered_in":1,"started_by":by,"started_at":AT,"ended_at":AT
+	}));
+	let evidence = json!({"kind":"check","command":"test","exit_code":0,"duration_ms":100,
+		"output_sha256":hash,"commit":"0123456789abcdef0123456789abcdef01234567","passed":true,"run_id":run,"by":by});
+	wire::<ContractGraph>(json!({
+		"contract":{"id":CONTRACT,"version":1,"hash":hash,"name":"Test"},
+		"run":{"work_item_id":ITEM,"state":"done","head":3},"partial":false,
+		"nodes":[{"id":"a","number":1,"kind":"work","name":"Write","wave":1,"state":"done"},
+			{"id":"b","number":2,"kind":"check","name":"Test","wave":2,"ordered_in":1,"state":"done",
+			"outcome":"passed","role":"reader","who":by,"waits_for":"place","work_item_id":ITEM,"key":"EX-2",
+			"ask_id":"ask_01kd2yq6v8w3x5z7a9b1c2d3e4","options":["again"],"subject":{"of":"a","digest":hash,"commit":"abc"},
+			"evidence":evidence,"replaced_by":"c","started_at":AT,"ended_at":AT}],
+		"edges":[{"from":"a","to":"b","kind":"result"}]
+	}));
+	wire::<Evidence>(json!({"kind":"work","values":{"count":3},"run_id":run,"by":by}));
+	wire::<Evidence>(json!({"kind":"review","approved":false,"findings":"Try again","cut":true,"by":by,"run_id":run}));
+	wire::<Evidence>(json!({"kind":"decide","choice":"again","by":by,"at":AT}));
+	let mut entry =
+		json!({"number":3,"prev":hash,"contract":hash,"kind":"turn","at":AT,"body_sha256":hash,"hash":hash});
+	wire::<ChainEntry>(entry.clone());
+	entry["erased"] = json!(true);
+	wire::<ChainEntry>(entry.clone());
+	entry.as_object_mut().unwrap().remove("erased");
+	entry["body"] = json!({"action":"again"});
+	wire::<ChainEntry>(entry.clone());
+	for body in [json!([1]), json!("text"), json!(1)] {
+		entry["body"] = body;
+		assert!(serde_json::from_value::<ChainEntry>(entry.clone()).is_err());
+	}
+	wire::<Verification>(json!({"ok":false,"head":head,"entries":[{"number":1,"result":"follows"},
+		{"number":2,"result":"erased"},{"number":3,"result":"differs","problem":"Hash differs"}]}));
+}
+
+#[test]
+fn work_items_and_questions_keep_their_old_shape() {
+	let mut question = json!({"kind":"question","text":"Which?","choices":["one","two"]});
+	let old: AskBody = serde_json::from_value(question.clone()).unwrap();
+	assert!(matches!(old, AskBody::Question { closed: false, .. }));
+	wire::<AskBody>(question.clone());
+	question["closed"] = json!(true);
+	wire::<AskBody>(question);
+	let mut item = json!({
+		"id":ITEM,"key":"EX-1","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Test",
+		"goal":"Check","acceptance_criteria":[],"status":"backlog","holds":[],"priority":"normal","labels":[],
+		"department_id":null,"project_id":null,"parent_id":null,"root_id":ITEM,"depth":0,"blocked_by":[],
+		"assignee":null,"originator":MEMBER,"created_by":{"type":"member","id":MEMBER},"review":{"type":"none"},
+		"due_at":null,"not_before":null,"resources":[],"limits":{},"run_id":null,"fence":null,"attempts":0,
+		"revisions_requested":0,"returns":0,"handoffs":0,"usage":{"input_tokens":0,"output_tokens":0},
+		"created_at":AT,"updated_at":AT,"closed_at":null
+	});
+	let old: WorkItem = serde_json::from_value(item.clone()).unwrap();
+	assert!(old.contract.is_none() && old.step.is_none());
+	wire::<WorkItem>(item.clone());
+	item["contract"] = json!({"contract_id":CONTRACT,"version":1,"hash":"ab".repeat(32),"state":"running","head":3});
+	wire::<WorkItem>(item.clone());
+	item.as_object_mut().unwrap().remove("contract");
+	item["step"] = json!({"run_item_id":ITEM,"number":1,"kind":"work","name":"Write","role":"writer"});
+	wire::<WorkItem>(item);
+}
+
+#[test]
+fn contracts_have_one_event_and_three_person_only_changes() {
+	wire::<ContractChanged>(json!({"id":CONTRACT,"revision":2,"fields":["approved_version"],
+		"newest_version":1,"approved_version":1}));
+	let operations: Vec<_> = OPERATIONS.iter().filter(|op| op.tag == "Contracts").collect();
+	assert_eq!(operations.len(), 15);
+	for op in operations {
+		let admin = matches!(op.id, "approveContract" | "revokeContractApproval" | "moveContractRun");
+		assert_eq!(op.person, admin, "{}", op.id);
+		assert_eq!(op.access == Access::Admin, admin, "{}", op.id);
+		assert!(!op.acting_run, "{}", op.id);
+		assert!(!op.summary.contains("Guild") && !op.notes.contains("Guild"));
+	}
 }
 
 #[test]
@@ -556,12 +820,18 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
-		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
-		KeyState KeyRefusal QuestionsToPeople ErrorCode;
-		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
+		Recipient OrganizationRole OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
+		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState ExampleKind NeedType Apart StepKind ContractRunState
+		NodeKind NodeState NodeOutcome WaitReason EdgeKind ChainKind VerificationResult;
+		Evidence WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};
+	// A client also keeps the original name of a new value type.
+	let new = json!("new_in_v1_9");
+	let kind: ValueType = serde_json::from_value(new.clone()).unwrap();
+	assert_eq!(kind, ValueType::Unknown("new_in_v1_9".into()));
+	assert_eq!(serde_json::to_value(kind).unwrap(), new);
 	// A client reads an unknown event through `Received`.
-	let otherwise = HashSet::from(["Event"]);
+	let otherwise = HashSet::from(["Event", "ValueType"]);
 	for (name, schema) in answers() {
 		let says = |text: &str| schema["description"].as_str().is_some_and(|about| about.ends_with(text));
 		if schema["x-complete"] == true {
@@ -591,9 +861,11 @@ fn everything_that_a_caller_sends_has_a_highest_size() {
 		let fixed = ["enum", "const", "pattern"];
 		assert!(!is("integer") || has(&["maximum"]), "a number without `maximum`: {place}");
 		assert!(!is("array") || has(&["maxItems"]), "a list without `maxItems`: {place}");
-		let ends =
-			has(&["maxLength"]) || has(&fixed) || schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
-		assert!(!is("string") || ends, "a text without `maxLength`: {place}");
+		let ends = has(&["maxLength"])
+			|| schema["x-max-bytes"].as_u64().is_some_and(|n| n > 0)
+			|| has(&fixed)
+			|| schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
+		assert!(!is("string") || ends, "a text without a size limit: {place}");
 		for (name, inner) in schema["properties"].as_object().into_iter().flatten() {
 			look(inner, root, &format!("{place}.{name}"), seen);
 		}

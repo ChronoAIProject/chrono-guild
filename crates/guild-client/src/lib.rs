@@ -16,13 +16,17 @@ pub use guild_contract as contract;
 use guild_contract::{
 	ask::{AnswerAsk, Ask, AskQuery, CreateAsk, PassAsk},
 	common::{ExternalIdQuery, Fence, NewArtifact, Page, PageQuery, Revision},
+	contracts::{
+		ApproveContract, BuiltInContract, ChainEntry, Contract, ContractGraph, ContractQuery, ContractRun,
+		ContractVersion, CreateContract, MoveContractRun, PublishContractVersion, StartContract, Verification,
+	},
 	erasure::{CreateErasure, Erasure, FindPersonRecords, PersonRecord},
 	error::{ErrorCode, Problem},
 	event::{EventSlice, EventsGone},
 	identity::ClearIdentity,
 	ids::{
-		AgentId, AskId, CommentId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId, ProjectId, RunId,
-		RuntimeId, StreamId, TriggerId, WorkItemId, WorkspaceId,
+		AgentId, AskId, CommentId, ContractId, DepartmentId, ErasureId, GuidanceId, InboxEntryId, InvitationId,
+		ProjectId, RunId, RuntimeId, StreamId, TriggerId, WorkItemId, WorkspaceId,
 	},
 	inbox::{AuditRecord, InboxEntry, InboxQuery, InboxState, Me, Readiness, UpdateInboxEntry},
 	operation::{EventQuery, Method, OPERATIONS, StreamQuery},
@@ -715,6 +719,105 @@ impl Client {
 		self.call("restoreAgent", &[id.as_str(), agent.as_str()]).revision(revision).key(key).json().await
 	}
 
+	pub async fn list_built_in_contracts(&self) -> Reply<Page<BuiltInContract>> {
+		self.call("listBuiltInContracts", &[]).json().await
+	}
+
+	pub async fn list_contracts(&self, id: &WorkspaceId, query: &ContractQuery) -> Reply<Page<Contract>> {
+		self.call("listContracts", &[id.as_str()]).query(query).json().await
+	}
+
+	pub async fn create_contract(&self, id: &WorkspaceId, body: &CreateContract, key: &str) -> Reply<Contract> {
+		self.call("createContract", &[id.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_contract(&self, id: &WorkspaceId, contract: &ContractId) -> Reply<Contract> {
+		self.call("getContract", &[id.as_str(), contract.as_str()]).json().await
+	}
+
+	pub async fn list_contract_versions(
+		&self,
+		id: &WorkspaceId,
+		contract: &ContractId,
+		query: &PageQuery,
+	) -> Reply<Page<ContractVersion>> {
+		self.call("listContractVersions", &[id.as_str(), contract.as_str()]).query(query).json().await
+	}
+
+	pub async fn publish_contract_version(
+		&self,
+		id: &WorkspaceId,
+		contract: &ContractId,
+		body: &PublishContractVersion,
+		key: &str,
+	) -> Reply<ContractVersion> {
+		self.call("publishContractVersion", &[id.as_str(), contract.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_contract_version(
+		&self,
+		id: &WorkspaceId,
+		contract: &ContractId,
+		number: u32,
+	) -> Reply<ContractVersion> {
+		self.call("getContractVersion", &[id.as_str(), contract.as_str(), &number.to_string()]).json().await
+	}
+
+	pub async fn approve_contract(
+		&self,
+		id: &WorkspaceId,
+		contract: &ContractId,
+		number: u32,
+		body: &ApproveContract,
+	) -> Reply<ContractVersion> {
+		self.call("approveContract", &[id.as_str(), contract.as_str(), &number.to_string()]).body(body).json().await
+	}
+
+	pub async fn revoke_contract_approval(&self, id: &WorkspaceId, contract: &ContractId, number: u32) -> Reply<()> {
+		self.call("revokeContractApproval", &[id.as_str(), contract.as_str(), &number.to_string()]).empty().await
+	}
+
+	pub async fn start_contract(
+		&self,
+		id: &WorkspaceId,
+		contract: &ContractId,
+		body: &StartContract,
+		key: &str,
+	) -> Reply<WorkItem> {
+		self.call("startContract", &[id.as_str(), contract.as_str()]).body(body).key(key).json().await
+	}
+
+	pub async fn get_contract_run(&self, id: &WorkspaceId, item: &WorkItemId) -> Reply<ContractRun> {
+		self.call("getContractRun", &[id.as_str(), item.as_str()]).json().await
+	}
+
+	pub async fn get_contract_graph(&self, id: &WorkspaceId, item: &WorkItemId) -> Reply<ContractGraph> {
+		self.call("getContractGraph", &[id.as_str(), item.as_str()]).json().await
+	}
+
+	pub async fn list_contract_history(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		query: &PageQuery,
+	) -> Reply<Page<ChainEntry>> {
+		self.call("listContractHistory", &[id.as_str(), item.as_str()]).query(query).json().await
+	}
+
+	pub async fn verify_contract_run(&self, id: &WorkspaceId, item: &WorkItemId) -> Reply<Verification> {
+		self.call("verifyContractRun", &[id.as_str(), item.as_str()]).json().await
+	}
+
+	pub async fn move_contract_run(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &MoveContractRun,
+		key: &str,
+	) -> Reply<ContractRun> {
+		self.call("moveContractRun", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+	}
+
 	/// An agent needs [`Client::during`] with the run of the parent.
 	/// Set `on_failure` to [`End`](contract::work::OnFailure::End) for work that cannot safely be retried.
 	/// Set `blocker_failed` to [`Cancel`](contract::work::BlockerFailed::Cancel) to withdraw a dependent item.
@@ -859,7 +962,34 @@ impl Client {
 		body: &Claim,
 		key: &str,
 	) -> Reply<Briefing> {
-		self.call("claimWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+		self.claim(id, item, body, key).json().await
+	}
+
+	fn claim(&self, id: &WorkspaceId, item: &WorkItemId, body: &Claim, key: &str) -> Call {
+		self.call("claimWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key)
+	}
+
+	/// Also read `input` from the same reply as a type of your choice. For example, use
+	/// `Box<serde_json::value::RawValue>` to keep the exact spelling of numbers.
+	pub async fn claim_work_item_with_input<I: DeserializeOwned>(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Claim,
+		key: &str,
+	) -> Reply<(Briefing, Option<I>)> {
+		#[derive(Deserialize)]
+		struct WithInput<I> {
+			work_item: Input<I>,
+		}
+		#[derive(Deserialize)]
+		struct Input<I> {
+			input: Option<I>,
+		}
+		let (bytes, request_id) = self.claim(id, item, body, key).send().await?;
+		let read =
+			|| Ok((serde_json::from_slice(&bytes)?, serde_json::from_slice::<WithInput<I>>(&bytes)?.work_item.input));
+		read().map_err(|source| Error::Unreadable { source, request_id })
 	}
 
 	pub async fn list_runs(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Run>> {

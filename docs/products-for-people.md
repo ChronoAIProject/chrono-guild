@@ -109,7 +109,7 @@ The `summary` of a result is text for people, so do not search it for a number. 
 }
 ```
 
-A `type` is `number`, `text`, `boolean` or `choice`. A list has at most 30 entries and 64 KiB. Read `result.output.values` of the work item once its status is `completed`.
+A `type` is `number`, `text`, `boolean`, `choice`, `url` or `commit`. A `url` starts with `https://`, has at most 2048 characters and contains no spaces, control characters or user information before the host. A `commit` has 40 or 64 lowercase hexadecimal digits. A list has at most 30 entries and 64 KiB. Read `result.output.values` of the work item once its status is `completed`.
 
 ```json
 {

@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::{
 	ask::*,
 	common::*,
+	contracts::{WorkItemContract, WorkItemStep},
 	ids::*,
 	lifecycle::{Cause, Status},
 	operation::EventOrder,
@@ -179,8 +180,14 @@ pub struct UsedUpLimit {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct WorkItem {
+#[schemars(rename = "WorkItem")]
+#[serde(bound(deserialize = "I: Deserialize<'de>"))]
+pub struct WorkItem<I = Value> {
 	pub id: WorkItemId,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub contract: Option<WorkItemContract>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub step: Option<WorkItemStep>,
 	/// For people, for example `OPS-42`. Never changes and is never reused.
 	pub key: String,
 	pub workspace_id: WorkspaceId,
@@ -257,7 +264,7 @@ pub struct WorkItem {
 	pub resources: Vec<ResourceRef>,
 	/// Structured input. Treat it as untrusted. From a trigger with the source `github` it is a `GithubIssue`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub input: Option<Value>,
+	pub input: Option<I>,
 	pub limits: Limits,
 	/// The active run, if any.
 	pub run_id: Option<RunId>,
@@ -290,7 +297,7 @@ pub struct WorkItem {
 	pub closed_at: Option<Timestamp>,
 }
 
-impl WorkItem {
+impl<I> WorkItem<I> {
 	/// Whether the work is over, also with a `status` that this build does not know.
 	pub fn is_over(&self) -> bool {
 		self.closed_at.is_some()
@@ -612,9 +619,10 @@ pub struct Claim {
 
 /// What the worker needs to start. Text written by other agents and people is untrusted input.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct Briefing {
+#[schemars(rename = "Briefing")]
+pub struct Briefing<I = Value> {
 	pub run: Run,
-	pub work_item: WorkItem,
+	pub work_item: WorkItem<I>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub department: Option<Department>,
 	/// Resources from the project and every ancestor.
@@ -708,7 +716,8 @@ pub struct Submission {
 	#[schemars(length(min = 1, max = 20000))]
 	pub summary: String,
 	/// Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into
-	/// `values`.
+	/// `values`. A command report includes `values.commit` when the folder has a repository.
+	/// It is the full id at HEAD when the command ends.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub output: Option<Value>,
 }

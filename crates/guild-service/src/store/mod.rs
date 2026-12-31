@@ -738,13 +738,21 @@ impl Tx {
 		!self.written.is_empty()
 	}
 
-	/// Nothing is visible to anyone else before this returns. Dropping a transaction discards it.
+	/// Dropping a transaction before starting its commit discards it.
 	pub async fn commit(self) -> Result<(), Fault> {
+		self.commit_then(|_| {}).await
+	}
+
+	/// Report whether the commit succeeded even if the caller left while it was in flight.
+	pub async fn commit_then(self, done: impl FnOnce(bool) + Send + 'static) -> Result<(), Fault> {
 		match self.backend {
-			Backend::Memory(tx) => tx.commit(self.written),
-			Backend::Mongo(tx) => tx.commit(self.written).await?,
+			Backend::Memory(tx) => {
+				tx.commit(self.written);
+				done(true);
+				Ok(())
+			}
+			Backend::Mongo(tx) => tx.commit(self.written, done).await,
 		}
-		Ok(())
 	}
 }
 

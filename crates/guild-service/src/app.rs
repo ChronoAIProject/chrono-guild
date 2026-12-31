@@ -43,6 +43,7 @@ pub struct App {
 	/// Subjects of services that a connection can name to report what runs cost.
 	pub spend_reporters: BTreeSet<String>,
 	pub work_stats: bool,
+	pub contracts: bool,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	/// Where the address of a caller stands in `X-Forwarded-For`, counted from the end. 0 is the connection's own.
@@ -62,10 +63,9 @@ pub struct App {
 	pub places: Places,
 	pub unread: Unread,
 	pub key_uses: KeyUses,
-	/// Set at the signal to stop. Every request has its answer by then. Until `draining`, new ones are welcome,
-	/// but callers hear that they should go elsewhere.
+	/// The deadline for HTTP answers, set at the signal to stop.
 	pub answers_by: watch::Sender<Option<Instant>>,
-	/// Later than the signal. Background work ends or goes to other replicas, and no new connection comes.
+	/// After the stop delay, streams end and background work goes to other replicas.
 	pub draining: watch::Sender<bool>,
 	/// What `/readyz` said last about NyxID: another replica reaches it and this one does not.
 	pub left_to_others: AtomicBool,
@@ -119,6 +119,7 @@ impl App {
 			directory_accounts: BTreeSet::new(),
 			spend_reporters: BTreeSet::new(),
 			work_stats: false,
+			contracts: false,
 			identity_secret: None,
 			address_position: None,
 			push,
@@ -179,6 +180,7 @@ pub struct Checks {
 	fields: HashMap<&'static str, Value>,
 	bodies: HashMap<&'static str, Validator>,
 	queries: HashMap<&'static str, Validator>,
+	outline: Validator,
 }
 
 impl Checks {
@@ -194,6 +196,7 @@ impl Checks {
 			fields: HashMap::new(),
 			bodies: HashMap::new(),
 			queries: HashMap::new(),
+			outline: compile(document["components"]["schemas"]["Outline"].clone()),
 		};
 		for operation in OPERATIONS {
 			let method = format!("{:?}", operation.method).to_lowercase();
@@ -223,6 +226,11 @@ impl Checks {
 		check(self.bodies.get(operation), body)
 	}
 
+	pub fn valid_outline(&self, value: &Value) -> bool {
+		let schema = &self.document["components"]["schemas"]["Outline"];
+		self.outline.is_valid(value) && self.unknown(&[schema], value, "").is_none()
+	}
+
 	fn target(&self, schema: &Value) -> Option<&Value> {
 		schema["$ref"].as_str().and_then(|path| self.document.pointer(path.trim_start_matches('#')))
 	}
@@ -249,14 +257,18 @@ impl Checks {
 		match value {
 			Value::Object(fields) => {
 				let named: Vec<&Value> = parts.iter().map(|p| &p["properties"]).filter(|p| p.is_object()).collect();
-				let takes_any = |p: &&Value| !matches!(p["additionalProperties"], Value::Null | Value::Bool(false));
-				if named.is_empty() || parts.iter().any(takes_any) {
+				let additional: Vec<_> =
+					parts.iter().map(|p| &p["additionalProperties"]).filter(|p| p.is_object()).collect();
+				if (named.is_empty() && additional.is_empty())
+					|| parts.iter().any(|p| p["additionalProperties"] == true)
+				{
 					return None;
 				}
 				fields.iter().find_map(|(name, value)| {
 					let at = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
 					let inner: Vec<&Value> = named.iter().filter_map(|p| p.get(name)).collect();
-					if inner.is_empty() { Some(at) } else { self.unknown(&inner, value, &at) }
+					let schemas = if inner.is_empty() { &additional } else { &inner };
+					if schemas.is_empty() { Some(at) } else { self.unknown(schemas, value, &at) }
 				})
 			}
 			Value::Array(items) => {

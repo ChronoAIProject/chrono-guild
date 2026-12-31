@@ -9,7 +9,6 @@ use guild_contract::{
 	error::ErrorCode,
 	ids::AgentId,
 	lifecycle::Cause,
-	org::Owner,
 	runtime::AgentOwner,
 	usage::*,
 	work::{RunState, SpendSource},
@@ -59,14 +58,8 @@ impl Cx<'_> {
 		let agent = self.agent(agent).await?.agent;
 		let connection: Option<ConnectionDoc> = self.tx.get(&within(&self.workspace_id(), &agent.runtime_id)).await?;
 		let Some(reporter) = connection.and_then(|doc| doc.connection.spend_reporter) else { return Ok(None) };
-		let owner = match (&agent.owner, self.workspace().workspace.owner.clone()) {
-			// The workspace can go to someone else before the report comes. Whoever has it now pays for this.
-			(AgentOwner::Workspace, Owner::Person(subject)) => {
-				let payer: Option<MemberDoc> = self.tx.get(&within(&self.workspace_id(), &subject)).await?;
-				payer.map_or(AgentOwner::Workspace, |doc| AgentOwner::Member(doc.member.id))
-			}
-			_ => agent.owner,
-		};
+		// The workspace can go to someone else before the report comes. Whoever has it now pays for this.
+		let owner = self.effective_owner(agent.owner).await?;
 		Ok(Some(Bill { reporter, agent: agent.id, owner, total: None }))
 	}
 

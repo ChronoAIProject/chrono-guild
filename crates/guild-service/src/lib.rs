@@ -11,6 +11,7 @@ pub mod bodies;
 mod boxed;
 mod confirmed;
 pub mod connections;
+mod contracts;
 mod costs;
 mod cx;
 mod docs;

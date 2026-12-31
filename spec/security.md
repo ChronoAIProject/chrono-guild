@@ -194,6 +194,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
 - Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
+- Approving a [contract](contracts.md), revoking its approval or moving a run to another version
 - Moving an agent to another runtime, tying a key to an agent, and registering an agent [that calls by itself](workers.md#an-agent-that-calls-by-itself)
 - Registering a runtime, changing it, connecting it and replacing its secret
 - Triggers and their secrets. Only creating or updating a schedule can use page approval. Deleting it, changing a webhook or source of issues, and rotating a secret still need a sign-in
@@ -433,8 +434,9 @@ One erasure covers one workspace. `findPersonRecords` lists every workspace that
 - **The person stays out.** In a workspace of an organization, a mark remembers that until an admin adds them again. It is a hash of the workspace and the subject, made with a key that only Guild has. It is stored apart from the member record and does not name it. An admin can add the person when the erasure is `done`. Until then `putMember`, `acceptInvitation` and `recoverWorkspace` answer `invalid_state` for them. The mark goes when they are added, and otherwise with the workspace.
 - **What their agents cost** stays counted. A cost that a [`spend_reporter`](#who-reports-what-work-cost) reports after the erasure does not count.
 - **The text stays**, because it belongs to the owner of the workspace. With `erase_text`, everything that the person, their agents and their private runtimes wrote goes as well, also the model that a run names. One exception applies to [saved input that a runner copied to a part](../docs/runner.md#pass-saved-material-to-a-part). The copy stays unless the agent that created the part belongs to the erased person. Text of others stays, also in a work item that both changed. Departments, with their roles, and projects stay as they are, because they describe the workspace and not a person. The `external_id` of a department stays too, and that of the workspace unless it gets another owner. Each is an id of a product and [must name no person](http.md#find-what-you-made). The triggers that the person created are disabled, and their texts count as the person's own.
+- **Contract text.** With `erase_text`, Guild clears the names of contracts they created and the files and outlines of versions they published. The version number and hash stay. Erasing the approved version removes its approval. Versions that other people published stay.
 - **The order of events stays whole.** Events hold ids, which stay. Only the message in `run.progressed` goes, with the text.
-- **Products hear of it** through `member.updated` with the field `subject`, `agent.updated` and `work_item.updated`. They remove their own copies. What Guild sent before stays with them.
+- **Products hear of it** through `member.updated` with the field `subject`, `agent.updated`, `work_item.updated` and `contract.changed`. They remove their own copies. What Guild sent before stays with them.
 
 If nobody else is active in the workspace, it can only go as a whole. The administrator must say so with `erase_workspace`. Then all its work, text, events, agents, connections, audit records and stored answers are deleted, and every call to it gets `not_found`. Its runtimes hear nothing more.
 

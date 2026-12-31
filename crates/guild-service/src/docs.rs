@@ -8,6 +8,7 @@ use std::{
 use guild_contract::{
 	ask::{Ask, AskBody, AskState, StopReason},
 	common::*,
+	contracts::{Approval, Contract, ContractVersion},
 	erasure::{Erasure, ErasureState},
 	event::Event,
 	identity::ClearIdentity,
@@ -46,6 +47,8 @@ pub const MEMBERS_VERSION: i64 = 3;
 pub const AGENTS_VERSION: i64 = 1;
 pub const DEPARTMENTS_VERSION: i64 = 1;
 pub const PROJECTS_VERSION: i64 = 1;
+pub const CONTRACTS_VERSION: i64 = 1;
+pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 5;
 /// The first version that includes the label marks.
@@ -364,15 +367,37 @@ fn led_by_an_agent<'de, D: Deserializer<'de>>(from: D) -> Result<Department, D::
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct ContractDoc {
+	pub contract: Contract,
+	pub approval: Option<Approval>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ContractVersionDoc {
+	pub workspace_id: WorkspaceId,
+	pub contract_id: ContractId,
+	pub version: ContractVersion,
+}
+
+impl ContractVersionDoc {
+	pub fn key_for(workspace: &WorkspaceId, contract: &ContractId, number: u32) -> String {
+		format!("{workspace}/{contract}/{number:010}")
+	}
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectDoc {
 	pub workspace_id: WorkspaceId,
 	pub project: Project,
 }
 
+/// Keep JSON numbers in check arguments as written, also across a read and a later write.
+pub type StoredItem = WorkItem<Box<serde_json::value::RawValue>>;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ItemDoc {
 	#[serde(with = "crate::costs")]
-	pub item: Costly<WorkItem>,
+	pub item: Costly<StoredItem>,
 	/// None until the runs and child links of an older item have been read together.
 	#[serde(default)]
 	pub timing: Option<Timing>,
@@ -1320,6 +1345,16 @@ docs! {
 		"workspace" => [d.workspace_id.as_str()],
 		"active" => (d.project.state == Lifecycle::Active).then_some(d.workspace_id.as_str()),
 		"v" => [PROJECTS_VERSION]
+	];
+	ContractDoc "contracts" together, |d| within(&d.contract.workspace_id, &d.contract.id), [
+		"workspace" => [d.contract.workspace_id.as_str()],
+		"state" => [word(d.contract.state)],
+		"v" => [CONTRACTS_VERSION]
+	];
+	ContractVersionDoc "contract_versions" together, |d| Self::key_for(&d.workspace_id, &d.contract_id, d.version.number), [
+		"workspace" => [d.workspace_id.as_str()],
+		"contract" => [d.contract_id.as_str()],
+		"v" => [CONTRACT_VERSIONS_VERSION]
 	];
 	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],

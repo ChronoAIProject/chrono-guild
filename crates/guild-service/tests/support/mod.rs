@@ -821,6 +821,26 @@ impl Guild {
 		Ok(office.person.get_department(workspace, id).await?)
 	}
 
+	/// Supply the first build in the database because the server never builds submitted files.
+	pub async fn build_contract(&self, workspace: &WorkspaceId, contract: &ContractId) -> Outcome {
+		self.edit("contract_versions", &format!("{workspace}/{contract}/0000000001"), |doc| {
+			let v = &mut doc["version"];
+			v["state"] = json!("built");
+			v["build"] = json!({
+				"source_sha256":v["hash"],"module_sha256":"cd".repeat(32),
+				"compiler":"1","verus":"1","library":"1","built_by":{"type":"system"},"built_at":v["published_at"]
+			});
+			let name = v["outline"]["name"].clone();
+			v["promises"] = json!([{"id":"ends","text":name,"proven":true}]);
+			v["proven"] = json!(true);
+			v["problems"] = json!([{"file":"source","line":1,"column":1,"text":name}]);
+			v["examples"] = json!([{"example":"all_good","needs":{},"graph":{
+				"contract":{"name":name,"version":1,"hash":v["hash"]},"partial":false,"nodes":[],"edges":[]
+			}}]);
+		})
+		.await
+	}
+
 	/// Makes these events of a workspace, counted from 1, this many days older.
 	pub async fn age_events(
 		&self,

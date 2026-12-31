@@ -2,7 +2,9 @@
 
 use std::{
 	borrow::Cow,
-	collections::VecDeque,
+	collections::{BTreeSet, VecDeque},
+	ffi::{OsStr, OsString},
+	path::Path,
 	sync::{LazyLock, RwLock},
 };
 
@@ -52,7 +54,21 @@ const BEGINNINGS: &[(&str, usize)] = &[
 	("Bearer ", 12),
 ];
 
+/// A token command can read a variable with any name. Keep its name even after the token rotates.
+static PRIVATE: RwLock<BTreeSet<OsString>> = RwLock::new(BTreeSet::new());
+
 pub fn remember(secret: &str) {
+	if !secret.is_empty() {
+		let mut private = PRIVATE.write().expect("nobody panics while it is held");
+		for (name, value) in std::env::vars_os() {
+			let bytes = value.as_encoded_bytes();
+			if bytes == secret.as_bytes()
+				|| (secret.len() >= SHORTEST && bytes.windows(secret.len()).any(|part| part == secret.as_bytes()))
+			{
+				private.insert(name);
+			}
+		}
+	}
 	let mut newest = NEWEST.write().expect("nobody panics while it is held");
 	if secret.len() >= SHORTEST && !newest.iter().any(|value| value == secret) {
 		newest.push_back(secret.into());
@@ -60,6 +76,25 @@ pub fn remember(secret: &str) {
 			newest.pop_front();
 		}
 	}
+}
+
+/// A check must not inherit the runner key or a path to the settings, including a link to the file.
+pub fn private_variable(name: &OsStr, value: &OsStr, settings: &Path, folder: &Path) -> bool {
+	use std::os::unix::fs::MetadataExt;
+
+	if PRIVATE.read().expect("nobody panics while it is held").contains(name) {
+		return true;
+	}
+	let path = Path::new(value);
+	let same = |path: &Path| {
+		path == settings
+			|| std::fs::metadata(path).is_ok_and(|file| {
+				file.is_file()
+					&& std::fs::metadata(settings)
+						.is_ok_and(|ours| (ours.dev(), ours.ino()) == (file.dev(), file.ino()))
+			})
+	};
+	same(path) || (path.is_relative() && same(&folder.join(path)))
 }
 
 pub fn remove(text: &str) -> String {

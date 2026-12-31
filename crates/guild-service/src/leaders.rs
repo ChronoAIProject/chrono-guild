@@ -34,14 +34,14 @@ pub fn is_up(agent: &Agent) -> bool {
 }
 
 impl Cx<'_> {
-	pub async fn leader_of(&mut self, item: &WorkItem) -> Result<Option<AgentId>, Fault> {
+	pub async fn leader_of(&mut self, item: &StoredItem) -> Result<Option<AgentId>, Fault> {
 		match &item.department_id {
 			Some(id) => Ok(self.department(id).await?.leader().cloned()),
 			None => Ok(None),
 		}
 	}
 
-	pub async fn leads(&mut self, who: &Who, item: &WorkItem) -> Result<bool, Fault> {
+	pub async fn leads(&mut self, who: &Who, item: &StoredItem) -> Result<bool, Fault> {
 		let Some(Party::Agent(id)) = who.party() else { return Ok(false) };
 		Ok(self.leader_of(item).await? == Some(id))
 	}
@@ -168,7 +168,7 @@ impl Cx<'_> {
 	}
 
 	/// Whoever must find someone else, if there is anyone: the department, else the coordinator.
-	pub async fn router_for(&mut self, item: &WorkItem) -> Result<Option<Router>, Fault> {
+	pub async fn router_for(&mut self, item: &StoredItem) -> Result<Option<Router>, Fault> {
 		if let Some(id) = &item.department_id
 			&& self.department(id).await?.department.state == Lifecycle::Active
 		{

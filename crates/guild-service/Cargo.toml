@@ -28,6 +28,7 @@ getrandom = "0.4"
 google-cloud-auth = { version = "1.20", default-features = false, features = ["default-rustls-provider"] }
 guild-client = { path = "../guild-client", optional = true }
 guild-contract = { path = "../guild-contract", features = ["spec"] }
+guild-contract-kit = { path = "../guild-contract-kit" }
 guild-rules = { path = "../guild-rules" }
 guild-valkey = { path = "../guild-valkey" }
 hmac = "0.13"
@@ -40,7 +41,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "f13456b0b87f4226166d0b81c6f7084714b68ae8" }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 serde_urlencoded = "0.7"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

@@ -37,7 +37,7 @@ use crate::{
 	place::Place,
 	program,
 	results::Results,
-	settings::{Agent, Failure, Settings},
+	settings::{Agent, Failure, Program, Settings},
 	state::{self, Folder},
 	tools::Tools,
 	work::{Machine, News, cut, stop, work},
@@ -791,18 +791,29 @@ impl Runner {
 		workspace: &WorkspaceId,
 		item: &WorkItemId,
 	) -> Result<(), Failure> {
-		let body = &Claim { lease_seconds: Some(self.machine.settings.lease_seconds), accepts_guidance: true };
+		let body = &Claim {
+			lease_seconds: Some(self.machine.settings.lease_seconds),
+			accepts_guidance: settings.program != Program::Commands,
+		};
 		let (key, sent) = (&random(), Instant::now());
-		let claim = |c: Client| async move { c.as_agent(agent).claim_work_item(workspace, item, body, key).await };
+		let claim = |c: Client| async move {
+			let client = c.as_agent(agent);
+			if settings.program == Program::Commands {
+				client.claim_work_item_with_input(workspace, item, body, key).await
+			} else {
+				client.claim_work_item(workspace, item, body, key).await.map(|briefing| (briefing, None))
+			}
+		};
 		// Guild may have it although no answer came. A repeat with the same key gets the same run.
 		let patience = Duration::from_secs(self.machine.settings.lease_seconds.into());
-		let briefing = self.machine.guild.settle(patience, claim).await?;
+		let (briefing, raw_input) = self.machine.guild.settle(patience, claim).await?;
 		let key = briefing.work_item.key.clone();
 		let run = state::Run {
 			agent: agent.clone(),
 			held: Held::from(&briefing),
 			work_item: item.clone(),
 			briefing: Some(briefing),
+			raw_input,
 			session: None,
 			session_used: None,
 			logged: 0,
@@ -876,14 +887,19 @@ impl Runner {
 		};
 		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
 		self.spawn(async move {
-			let _turn = runner.answering.acquire().await;
 			let mut next = Some(agent);
 			while let Some(agent) = next {
-				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent))
-					&& let Err(error) =
+				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent)) {
+					let _turn = if settings.program == Program::Commands {
+						None
+					} else {
+						runner.answering.acquire().await.ok()
+					};
+					if let Err(error) =
 						answer::answer(&runner.machine, &workspace, &settings, &agent, &ask, &news).await
-				{
-					tracing::warn!(%agent, %ask, %error, "no answer");
+					{
+						tracing::warn!(%agent, %ask, %error, "no answer");
+					}
 				}
 				let mut asks = lock(&runner.asks);
 				next = asks.get_mut(&ask).and_then(|answering| answering.again.take());

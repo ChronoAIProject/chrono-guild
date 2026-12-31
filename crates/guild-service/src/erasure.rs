@@ -75,7 +75,7 @@ macro_rules! step {
 				let done: Result<_, Fault> = async { $work }.await;
 				let done = done?;
 				if cx.tx.wrote() {
-					cx.commit().await?;
+					boxed(|| cx.commit()).await?;
 				}
 				Ok(done)
 			};
@@ -650,6 +650,49 @@ impl Job<'_> {
 		}
 	}
 
+	async fn contracts(&self, own: &Own) -> Result<(), Fault> {
+		let here = &self.erasure.workspace_id;
+		let records = Query::default().is("workspace", here.as_str());
+		each!(self, Some(here), records.clone(), AT_ONCE, |cx, doc: ContractDoc| {
+			let mut doc = doc;
+			if own.did(&doc.contract.created_by) && doc.contract.name != GONE {
+				doc.contract.name = GONE.into();
+				doc.save(cx, &["name"]).await?;
+			}
+		});
+		each!(self, Some(here), records, AT_ONCE, |cx, doc: ContractVersionDoc| {
+			let mut doc = doc;
+			let version = &mut doc.version;
+			if own.did(&version.published_by) && version.source.take().is_some() {
+				let outline = &mut version.outline;
+				outline.name = GONE.into();
+				outline.needs.clear();
+				outline.roles.clear();
+				outline.commands.clear();
+				outline.steps.clear();
+				outline.states.clear();
+				version.examples.clear();
+				version.problems.clear();
+				version.promises.clear();
+				version.proven = false;
+				version.build = None;
+				version.state = guild_contract::contracts::VersionState::Refused;
+				cx.tx.put(&doc).await?;
+				let mut contract: ContractDoc =
+					cx.tx.get(&within(here, &doc.contract_id)).await?.ok_or_else(not_found)?;
+				let fields: &[_] = if contract.contract.approved_version == Some(doc.version.number) {
+					contract.contract.approved_version = None;
+					contract.approval = None;
+					&["versions", "approved_version", "approval"]
+				} else {
+					&["versions"]
+				};
+				contract.save(cx, fields).await?;
+			}
+		});
+		Ok(())
+	}
+
 	/// Removes what the person, their agents and their private runtimes wrote.
 	async fn text(&self, runtimes: &[RuntimeId]) -> Result<(), Fault> {
 		let (here, id) = (&self.erasure.workspace_id, self.member);
@@ -671,6 +714,7 @@ impl Job<'_> {
 			}
 			tokio::time::sleep(BREATH).await;
 		}
+		boxed(|| self.contracts(&own)).await?;
 		let questions = Query::default().is("item", here.as_str());
 		each!(self, Some(here), questions, AT_ONCE, |cx, doc: AskDoc| {
 			own.forget_ask(cx, doc, &Traces::default()).await?;
@@ -791,7 +835,7 @@ impl Own {
 				doc.ask.extensions = Extensions::default();
 			}
 			match &mut doc.ask.body {
-				AskBody::Question { text, choices } if asked => {
+				AskBody::Question { text, choices, .. } if asked => {
 					*text = GONE.into();
 					choices.clear();
 				}

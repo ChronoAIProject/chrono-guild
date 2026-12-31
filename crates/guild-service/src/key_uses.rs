@@ -14,11 +14,11 @@ use guild_contract::{
 	org::Owner,
 	runtime::{KeyRefusal, KeyState, KeyStatus},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 use crate::{
 	app::Shared,
-	background::{drained, in_time, interval, report},
+	background::{in_time, interval, report},
 	cx::Cx,
 	docs::{AgentDoc, KeyUseDoc, MemberDoc, WorkspaceDoc, owner_key, within},
 	fault::Fault,
@@ -96,9 +96,9 @@ impl KeyUses {
 	}
 
 	/// What is to be stored now. Forgets who has not come for a while.
-	fn due(&self, now: i64) -> BTreeMap<String, i64> {
+	fn due(&self, now: i64, flush: bool) -> BTreeMap<String, i64> {
 		let mut uses = self.uses.lock().expect("no holder panics");
-		let old = |time: i64| now - time >= BEHIND_MS;
+		let old = |time: i64| flush || now - time >= BEHIND_MS;
 		uses.retain(|_, last| last.stored != Some(last.at) || !old(last.at));
 		let due = uses.iter().filter(|(_, last)| last.stored.is_none_or(|stored| stored < last.at && old(stored)));
 		due.map(|(of, last)| (of.clone(), last.at)).collect()
@@ -114,21 +114,23 @@ impl KeyUses {
 	}
 }
 
-/// Until the replica drains.
-pub async fn watch(app: Shared) {
+/// A key can sign in until the last HTTP request ends, even after the streams close.
+pub async fn watch(app: Shared, mut served: oneshot::Receiver<()>) {
 	// Until a moment ago, a replica of an older version may have run, which stores nothing here. So the start of a
 	// replica counts as a use by everyone.
 	app.key_uses.note(KeyUseDoc::EVERYONE.to_owned(), now());
-	let mut draining = app.draining.subscribe();
 	let mut look = interval(LOOK);
 	loop {
-		tokio::select! {
-			_ = look.tick() => {}
-			() = app.key_uses.heard.notified() => {}
-			() = drained(&mut draining) => return,
-		}
-		report("uses of agent keys", in_time(store(&app)).await);
+		let last = tokio::select! {
+			_ = look.tick() => false,
+			() = app.key_uses.heard.notified() => false,
+			_ = &mut served => true,
+		};
+		report("uses of agent keys", in_time(store(&app, last)).await);
 		tell_all(&app).await;
+		if last {
+			return;
+		}
 	}
 }
 
@@ -183,8 +185,8 @@ pub async fn ended(app: &Shared, whose: &str, id: &str, at: i64) -> Result<(), F
 	Ok(())
 }
 
-async fn store(app: &Shared) -> Result<(), Fault> {
-	let due = app.key_uses.due(now());
+async fn store(app: &Shared, last: bool) -> Result<(), Fault> {
+	let due = app.key_uses.due(now(), last);
 	if due.is_empty() {
 		return Ok(());
 	}
@@ -239,7 +241,7 @@ mod tests {
 	fn a_time_is_stored_at_once_and_then_once_a_minute() {
 		let uses = KeyUses::default();
 		let due = |now: i64| {
-			let due = uses.due(now);
+			let due = uses.due(now, false);
 			uses.stored(due.clone());
 			due.into_values().collect::<Vec<_>>()
 		};
@@ -252,6 +254,7 @@ mod tests {
 			stored.extend(due(now));
 		}
 		assert_eq!(stored, [0, 60_000, 120_000, 180_000, 240_000]);
+		assert_eq!(uses.due(299_999, true)["agent"], 285_000);
 		// The last use is stored too, and then nothing is left.
 		assert_eq!((due(299_999), due(300_000)), (vec![], vec![285_000]));
 		assert!(!uses.uses.lock().unwrap().is_empty());

@@ -12,6 +12,7 @@ use guild_client::contract::{
 	inbox::AuditOutcome,
 	operation::{Access, Method, OPERATIONS, Operation, Output, Repeat},
 };
+use guild_service::http::UNAVAILABLE;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
@@ -25,6 +26,16 @@ type Ids = BTreeMap<&'static str, String>;
 fn body(operation: &str) -> Option<Value> {
 	let task = json!({ "title": WORD, "goal": WORD });
 	Some(match operation {
+		"createContract" | "publishContractVersion" => json!({
+			"outline":json!({
+				"name":WORD,"needs":[],"roles":[],"limits":{"steps":1,"at_once":1,"days":1},
+				"steps":[],"states":[],"commands":[]
+			}).to_string(),
+			"source":WORD,
+		}),
+		"approveContract" => json!({"hash":"ab".repeat(32),"roles":{},"checks":{}}),
+		"startContract" => json!({"needs":{}}),
+		"moveContractRun" => json!({"to_version":2}),
 		"updateInboxEntry" => json!({ "state": "read" }),
 		"createWorkspace" => json!({
 			"owner": { "type": "person", "id": "mallory" }, "name": "Mine", "key_prefix": "MINE",
@@ -88,7 +99,7 @@ fn body(operation: &str) -> Option<Value> {
 }
 
 fn fill(text: &str, ids: &Ids) -> String {
-	ids.iter().fold(text.to_owned(), |text, (name, id)| text.replace(&format!("{{{name}}}"), id))
+	ids.iter().fold(text.replace("{number}", "1"), |text, (name, id)| text.replace(&format!("{{{name}}}"), id))
 }
 
 struct Caller {
@@ -201,6 +212,8 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 	let here = format!("/v1/workspaces/{}", id(&made));
 	ids.insert("workspace_id", id(&made));
 	ids.insert("member_id", made["escalation_contact"].as_str().unwrap().to_owned());
+	let contract = post(Method::POST, format!("{here}/contracts"), None, body("createContract").unwrap()).await?;
+	ids.insert("contract_id", id(&contract));
 	let wanted = json!({ "name": WORD, "principal": service, "delivery": { "type": "stream" } });
 	let made = post(Method::POST, "/v1/runtimes".into(), None, wanted).await?;
 	let runtime = id(&made["runtime"]);
@@ -268,21 +281,27 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 /// The parameters of the path, apart from the workspace, that name something with an id.
 fn named(operation: &Operation) -> BTreeSet<&'static str> {
 	let names = operation.path.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'));
-	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id"].contains(name)).collect()
+	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id", "number"].contains(name)).collect()
+}
+
+fn available() -> impl Iterator<Item = &'static Operation> {
+	OPERATIONS.iter().filter(|op| !UNAVAILABLE.contains(&op.id))
 }
 
 /// For those who belong to it.
 fn in_a_workspace() -> impl Iterator<Item = &'static Operation> {
 	let inside = |one: &&Operation| one.path.contains("{workspace_id}") && one.access != Access::Operator;
-	OPERATIONS.iter().filter(inside)
+	available().filter(inside)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let (theirs, own) = (full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?);
 	let nowhere = missing(&theirs);
-	let before = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
+	let kinds =
+		["work_items", "agents", "members", "connections", "departments", "triggers", "contracts", "contract_versions"];
+	let before = guild.snapshot(kinds).await?;
 
 	let callers = [
 		Caller::new("a person", "dev-person-mallory", None),
@@ -334,8 +353,8 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 	}
 	assert!(wrong.is_empty(), "{} of {checked}:\n{}", wrong.len(), wrong.join("\n"));
 	assert!(checked > 500, "{checked}");
-	let after = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
-	let of_them = |all: &[Vec<Value>; 6]| -> Vec<String> {
+	let after = guild.snapshot(kinds).await?;
+	let of_them = |all: &[Vec<Value>]| -> Vec<String> {
 		all.iter().flatten().map(Value::to_string).filter(|doc| doc.contains(&theirs["workspace_id"])).collect()
 	};
 	assert_eq!(of_them(&before), of_them(&after));
@@ -344,7 +363,7 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	// One of the two has the smaller id, whichever of them asks.
 	let both = [full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?];
 	let spec: Value = serde_json::from_str(include_str!("../../../spec/openapi.json"))?;
@@ -396,7 +415,7 @@ async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let ids = full(&guild, "alice", "svc").await?;
 	let root = client(&guild.url, "dev-person-root");
 	let workspace = ids["workspace_id"].clone().try_into()?;
@@ -413,7 +432,18 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 		(answer.0, &said["code"], &said["conflict"])
 			== (StatusCode::CONFLICT, &json!("invalid_state"), &json!({ "stopped": true }))
 	};
-	let kinds = ["work_items", "agents", "members", "connections", "departments", "asks", "runs", "triggers"];
+	let kinds = [
+		"work_items",
+		"agents",
+		"members",
+		"connections",
+		"departments",
+		"asks",
+		"runs",
+		"triggers",
+		"contracts",
+		"contract_versions",
+	];
 	let before = until("the queue is held", 20, async || {
 		let now = guild.snapshot(kinds).await?;
 		let queued = |doc: &&Value| doc["item"]["status"] == "queued";
@@ -450,8 +480,9 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 }
 
 /// What the page on security lists. Removing one from the contract's table must be a decision.
-const FOR_PEOPLE: [&str; 31] = [
+const FOR_PEOPLE: [&str; 34] = [
 	"acceptInvitation",
+	"approveContract",
 	"clearIdentity",
 	"createAgent",
 	"createDepartment",
@@ -464,6 +495,7 @@ const FOR_PEOPLE: [&str; 31] = [
 	"findPersonRecords",
 	"getMyWorkspaces",
 	"moveAgent",
+	"moveContractRun",
 	"putAgentKey",
 	"putConnection",
 	"putMember",
@@ -473,6 +505,7 @@ const FOR_PEOPLE: [&str; 31] = [
 	"removeMember",
 	"restoreAgent",
 	"resumeWorkspace",
+	"revokeContractApproval",
 	"revokeInvitation",
 	"rotateRuntimeSecret",
 	"rotateTriggerSecret",
@@ -484,25 +517,22 @@ const FOR_PEOPLE: [&str; 31] = [
 	"updateWorkspace",
 ];
 
-#[tokio::test(flavor = "multi_thread")]
-async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
-	let marked: BTreeSet<_> = OPERATIONS.iter().filter(|operation| operation.person).map(|one| one.id).collect();
-	assert_eq!(marked, BTreeSet::from(FOR_PEOPLE));
+type Headers = Vec<(&'static str, String)>;
 
-	let nyxid = NyxId::start().await?;
-	let mut guild = Guild::serve(&nyxid).await?;
-	guild.add().await?;
-	let ids = with_nyxid(&nyxid, &guild).await?;
+fn bearer(token: String) -> Headers {
+	vec![("authorization", format!("Bearer {token}"))]
+}
+
+fn credentials(nyxid: &NyxId, ids: &Ids) -> Vec<(&'static str, Headers)> {
 	let (agent, runtime, key, key_id) = (&ids["agent_id"], &ids["runtime_id"], &ids["key"], &ids["key_id"]);
 	let marked = |more: Value| {
 		let mut claims = NyxId::claims(Some("board"), "alice");
 		claims.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
 		nyxid.sign(&claims)
 	};
-	let bearer = |token: String| vec![("authorization", format!("Bearer {token}"))];
 	let asserted = |claims: Value| vec![("x-nyxid-identity-token", nyxid.sign(&claims))];
 	let acting = |id: &str| [bearer(nyxid.service("robot")), vec![("acting-as", id.to_owned())]].concat();
-	let credentials = [
+	vec![
 		("the runner", bearer(nyxid.access_for("runner", "alice"))),
 		("a delegated token", bearer(marked(json!({ "delegated": true })))),
 		("someone who acts for her", bearer(marked(json!({ "act": { "sub": "robot" } })))),
@@ -512,26 +542,63 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 		("a service account", bearer(nyxid.service("robot"))),
 		("an agent", acting(agent)),
 		("a runtime", acting(runtime)),
-	];
+	]
+}
+
+async fn ask(guild: &Guild, ids: &Ids, operation: &Operation, headers: &[(&str, String)]) -> Outcome<(u16, Value)> {
 	let http = reqwest::Client::new();
-	let ask = async |operation: &Operation, headers: &[(&str, String)]| {
-		let mut request = http.request(method(operation), format!("{}{}", guild.url, fill(operation.path, &ids)));
-		for (name, value) in headers {
-			request = request.header(*name, value);
+	let mut request = http.request(method(operation), format!("{}{}", guild.url, fill(operation.path, ids)));
+	for (name, value) in headers {
+		request = request.header(*name, value);
+	}
+	request = request.header("idempotency-key", random()).header("if-match", "\"1\"");
+	if let Some(body) = body(operation.id) {
+		request = request.header("content-type", "application/json").body(fill(&body.to_string(), ids));
+	}
+	let answer = request.send().await?;
+	let status = answer.status().as_u16();
+	let said: Value = serde_json::from_str(&answer.text().await?).unwrap_or_default();
+	Outcome::Ok((status, said["code"].clone()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unavailable_operations_return_not_found_to_every_caller() -> Outcome {
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
+	guild.add().await?;
+	let ids = with_nyxid(&nyxid, &guild).await?;
+	let mut callers = credentials(&nyxid, &ids);
+	callers.extend([
+		("a person", bearer(nyxid.person("alice"))),
+		("a stranger", bearer(nyxid.person("mallory"))),
+		("no sign-in", vec![]),
+	]);
+	for name in UNAVAILABLE {
+		let operation = OPERATIONS.iter().find(|op| op.id == *name).unwrap();
+		for (who, headers) in &callers {
+			let answer = ask(&guild, &ids, operation, headers).await?;
+			assert_eq!(answer, (404, json!("not_found")), "{name} by {who}");
 		}
-		request = request.header("idempotency-key", random()).header("if-match", "\"1\"");
-		if let Some(body) = body(operation.id) {
-			request = request.header("content-type", "application/json").body(fill(&body.to_string(), &ids));
-		}
-		let answer = request.send().await?;
-		let status = answer.status().as_u16();
-		let said: Value = serde_json::from_str(&answer.text().await?).unwrap_or_default();
-		Outcome::Ok((status, said["code"].clone()))
-	};
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
+	let marked: BTreeSet<_> = OPERATIONS.iter().filter(|operation| operation.person).map(|one| one.id).collect();
+	assert_eq!(marked, BTreeSet::from(FOR_PEOPLE));
+
+	let nyxid = NyxId::start().await?;
+	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
+	guild.add().await?;
+	let ids = with_nyxid(&nyxid, &guild).await?;
+	let credentials = credentials(&nyxid, &ids);
 	let mut wrong = vec![];
-	for operation in OPERATIONS.iter().filter(|operation| operation.person) {
+	for operation in available().filter(|operation| operation.person) {
 		for (name, headers) in &credentials {
-			let answer = ask(operation, headers).await?;
+			let answer = ask(&guild, &ids, operation, headers).await?;
 			if answer != (403, json!("person_required")) {
 				wrong.push(format!("{} by {name}: {answer:?}", operation.id));
 			}
@@ -540,8 +607,8 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 	assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 	// Her own token counts only while NyxID says so.
 	nyxid.silence(true);
-	for operation in OPERATIONS.iter().filter(|operation| operation.person) {
-		let answer = ask(operation, &bearer(nyxid.person("alice"))).await?;
+	for operation in available().filter(|operation| operation.person) {
+		let answer = ask(&guild, &ids, operation, &bearer(nyxid.person("alice"))).await?;
 		assert_eq!(answer, (503, json!("identity_unavailable")), "{}", operation.id);
 	}
 	assert_eq!(guild.all("workspaces").await?[0]["workspace"]["name"], "Hers");
@@ -555,6 +622,7 @@ async fn a_token_for_one_answer_is_refused_everywhere_else() -> Outcome {
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
 	guild.settings.push(("GUILD_NYXID_CONFIRMING_CLIENTS", "chat".into()));
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let mut ids = with_nyxid(&nyxid, &guild).await?;
 	ids.insert("ask_id", "ask_01jgfj0000e8g9q8q8q8q8q8q8".into());
@@ -574,7 +642,7 @@ async fn a_token_for_one_answer_is_refused_everywhere_else() -> Outcome {
 		Outcome::Ok((status, said["code"].as_str().unwrap_or_default().to_owned()))
 	};
 	let (mut wrong, mut read) = (vec![], 0);
-	for operation in OPERATIONS.iter().filter(|one| !matches!(one.access, Access::Public | Access::Signed)) {
+	for operation in available().filter(|one| !matches!(one.access, Access::Public | Access::Signed)) {
 		let expected = match operation.id {
 			// Guild goes on to look for the ask, and this one is made up.
 			"answerAsk" => ErrorCode::NotFound,
@@ -640,6 +708,7 @@ async fn with_nyxid(nyxid: &NyxId, guild: &Guild) -> Outcome<Ids> {
 /// The ids that a path can hold, and how each begins.
 fn named_anywhere() -> impl Iterator<Item = (&'static str, &'static str)> {
 	[
+		("contract_id", "ctr"),
 		("department_id", "dep"),
 		("invitation_id", "inv"),
 		("trigger_id", "trg"),
@@ -658,6 +727,7 @@ async fn a_token_for_one_request_is_refused_everywhere_else() -> Outcome {
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
 	guild.settings.push(("GUILD_NYXID_REQUEST_CLIENTS", "chat".into()));
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let ids = with_nyxid(&nyxid, &guild).await?;
 	let entry = json!({
@@ -666,7 +736,7 @@ async fn a_token_for_one_request_is_refused_everywhere_else() -> Outcome {
 	});
 	let token = nyxid.sign(&NyxId::confirmed_claims("alice", json!([entry])));
 	let caller = Caller::new("", &token, None);
-	for operation in OPERATIONS.iter().filter(|op| !matches!(op.access, Access::Public | Access::Signed)) {
+	for operation in available().filter(|op| !matches!(op.access, Access::Public | Access::Signed)) {
 		// Even createRuntime here has other headers and a different body.
 		let expected = if operation.person { ErrorCode::PersonRequired } else { ErrorCode::Forbidden };
 		let (status, text) = call(&guild.url, &caller, operation, &ids, "").await?;

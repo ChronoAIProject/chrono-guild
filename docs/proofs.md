@@ -1,7 +1,7 @@
 # Add a proof
 
-Read [decision 13](decisions/0013-verus.md) for what the checks cover.
-Use Linux or macOS on x86-64 or Arm64 with rustup, curl, shasum, unzip, and Python 3.
+Read [decision 13](decisions/0013-verus.md) for service rules and [decision 15](decisions/0015-contract-kit.md) for workflow contracts.
+Use Linux or macOS on x86-64 or Arm64 with rustup, Cargo, curl, shasum, unzip, and Python 3.
 
 1. Move a decision with no I/O into [guild-rules](../crates/guild-rules/src/lib.rs). Call it from the service.
    A larger subject gets a file of its own next to `lib.rs`. Keep one Rust body. Leave database reads, time sources, and error messages with the caller.
@@ -14,8 +14,27 @@ Use Linux or macOS on x86-64 or Arm64 with rustup, curl, shasum, unzip, and Pyth
    Properties of many steps go into a `verus!` block with `spec fn` and `proof fn`. [steps.rs](../crates/guild-rules/src/steps.rs) is an example.
 3. Add a boundary test to [rules.rs](../crates/guild-rules/tests/rules.rs) and test the service through its public calls.
 4. Run `scripts/verify.sh` at the root. It checks the pinned archive before unpacking it and removes the tools on exit.
-   CI includes this job in `rust`. Every function that the service can call needs a promise that Verus has checked. No proof skips are allowed.
-   [check_proofs.py](../scripts/check_proofs.py) compares the source with what Verus reports.
+   CI includes this job in `rust`. Every function that the service or a module can call needs a promise that Verus has checked. No proof skips are allowed.
+   [check_proofs.py](../scripts/check_proofs.py) compares each crate's source with its own Verus report.
+
+## Workflow contracts
+
+Put shared rules and wire types in [kit.rs](../crates/guild-contract-kit/src/kit.rs).
+Start a gate with `begin` and apply each event with `record`. An open gate has evidence
+for the same subject from distinct reviewers when two are required.
+The round count never exceeds the original limit. In a valid [history](../crates/guild-contract-kit/src/trace.rs),
+orders keep their numbers and each answer consumes a pending order exactly once.
+The [builder](contract-builder.md) checks each library promise against the contract's own
+transitions. The [sample histories](../crates/guild-contract-kit/tests/proofs/claims.rs)
+exercise each predicate and its counterexamples. They cannot prove a particular program.
+Guild must bind reviews and checks to immutable results and authenticate each person who answers a decision.
+
+Check [the codec](../crates/guild-contract-kit/src/wire.rs) against the same byte specification in both directions.
+Run `cargo test --locked -p guild-contract-kit` for [boundaries and round trips](../crates/guild-contract-kit/tests/contract_kit.rs).
+The workspace tests build the host library. The CI proof step runs [verify.sh](../scripts/verify.sh)
+with `--contracts`. It installs `wasm32-unknown-unknown` with rustup, builds the kit for it
+and runs the builder tests, including the history proofs and both phase sets.
+Keeping the target in that step avoids an extra download for unrelated workspace builds.
 
 ## Check that the proof fails
 
@@ -23,10 +42,20 @@ In a scratch copy, break the Rust body while keeping the contract. Run the same 
 Look for a failed postcondition or arithmetic check. A compiler or download error proves nothing.
 Restore the body, run the check again, and record both results in the pull request.
 
-Verus rejected each of these changes separately.
+Verus rejected each of these changes separately. For a property of histories, change the
+specification that builds the history and keep the theorem unchanged.
 
 | Rule | Change to the Rust body | What caught it |
 | --- | --- | --- |
+| Gate | Count two reviews by the same reviewer in `opens`, or accept a review of another subject in `mark` | The promise of each function |
+| Rounds | Grant a round at the limit | The promise of `try_round()` and possible overflow |
+| `kit::gate_law` | Remove the reviewer comparison from `ready` | The open gate can lack distinct approvals |
+| `kit::rounds_law` | Charge a round on a false request instead of a true one | The exact tally |
+| `kit::seen_iff` | Treat a single event as an empty history | The event is missing from the evidence |
+| `trace::every_edge` | Accept an issued count below the number sent | The exact count at delivery |
+| `trace::once` | Let an already answered order stay pending | Two answers can name the same order |
+| `trace::sent_prefix` | Prepend the next turn's orders | Earlier orders move |
+| Words | Copy the third byte into the second, accept trailing bytes, or write one word too many | The byte specification, full consumption and the frame limit |
 | Claim | Allow a candidate to claim an item outside the queue | Its promise |
 | Steps | Start completed work again, or let failed work go straight to `working` | Closed work changes in one case only |
 | Steps | Let `resume` make an item `working` | Only a claim does that |

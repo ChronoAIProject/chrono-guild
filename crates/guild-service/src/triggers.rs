@@ -606,7 +606,10 @@ impl Cx<'_> {
 		let open = Query::default().is("workspace", self.workspace_id().as_str()).is("open", 1);
 		let open: Vec<ItemDoc> = self.tx.find(open.is("involved", about(&id, number))).await?;
 		// The trigger can have been for another repository before.
-		let of = |item: &ItemDoc| Some(item.item.input.as_ref()?.get("repository")?.as_str()?.to_owned());
+		let of = |item: &ItemDoc| {
+			let input: Value = serde_json::from_str(item.item.input.as_ref()?.get()).ok()?;
+			Some(input.get("repository")?.as_str()?.to_owned())
+		};
 		let open = open.into_iter().find(|item| of(item).is_some_and(|name| name.eq_ignore_ascii_case(repository)));
 		let now = self.time();
 		let fired = match (wish, open) {
@@ -619,9 +622,16 @@ impl Cx<'_> {
 				}
 				self.actor = Actor::Trigger(id.clone());
 				// Its author can have changed it since. The person who asks for it now has seen it as it is now.
-				let input = Some(serde_json::to_value(&issue).map_err(Fault::internal)?);
-				if item.item.input != input {
-					item.item.input = input;
+				let input = serde_json::to_value(&issue).map_err(Fault::internal)?;
+				let old = item
+					.item
+					.input
+					.as_ref()
+					.map(|v| serde_json::from_str::<Value>(v.get()))
+					.transpose()
+					.map_err(Fault::internal)?;
+				if old.as_ref() != Some(&input) {
+					item.item.input = Some(serde_json::value::to_raw_value(&input).map_err(Fault::internal)?);
 					self.edited(&mut item, &["input"]).await?;
 				}
 				self.go(&mut item, Cause::Start, None).await?;

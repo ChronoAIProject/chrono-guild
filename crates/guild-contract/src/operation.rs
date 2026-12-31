@@ -3,8 +3,8 @@
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 
 use crate::{
-	ask::*, common::*, erasure::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*, runtime::*,
-	trigger::*, usage::*, view::*, work::*,
+	ask::*, common::*, contracts::*, erasure::*, error::ErrorCode, event::EventSlice, identity::*, inbox::*, org::*,
+	runtime::*, trigger::*, usage::*, view::*, work::*,
 };
 
 pub type TypeFn = fn(&mut SchemaGenerator) -> Schema;
@@ -294,6 +294,7 @@ const DEPARTMENTS: &str = "Departments";
 const PROJECTS: &str = "Projects";
 const RUNTIMES: &str = "Runtimes";
 const AGENTS: &str = "Agents";
+const CONTRACTS: &str = "Contracts";
 const WORK: &str = "Work items";
 const RUNS: &str = "Runs";
 const ASKS: &str = "Asks";
@@ -1411,6 +1412,177 @@ pub const OPERATIONS: &[Operation] = &[
 	op("getReadiness", Get, "/readyz", OPERATIONS_TAG, A::Public, R::Safe, "Report that the service can do work")
 		.notes("Answers 503 while draining or when the database does not answer. Otherwise it also says which version of the contract this Guild serves, to everyone and without a sign-in.")
 		.ok(of::<Readiness>),
+	op(
+		"listBuiltInContracts",
+		Get,
+		"/v1/built-in-contracts",
+		CONTRACTS,
+		A::Subject,
+		R::Safe,
+		"List built-in contracts",
+	)
+	.ok(of::<Page<BuiltInContract>>),
+	op(
+		"listContracts",
+		Get,
+		"/v1/workspaces/{workspace_id}/contracts",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"List contracts",
+	)
+	.query(of::<ContractQuery>)
+	.ok(of::<Page<Contract>>),
+	op(
+		"createContract",
+		Post,
+		"/v1/workspaces/{workspace_id}/contracts",
+		CONTRACTS,
+		A::Worker,
+		R::Key,
+		"Create a contract",
+	)
+	.notes("Choose a built-in contract or send the outline and source together. Requires permission to create work.")
+	.body(of::<CreateContract>)
+	.created(of::<Contract>),
+	op(
+		"getContract",
+		Get,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Read a contract",
+	)
+	.ok(of::<Contract>),
+	op(
+		"listContractVersions",
+		Get,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"List versions of a contract",
+	)
+	.query(of::<PageQuery>)
+	.ok(of::<Page<ContractVersion>>),
+	op(
+		"publishContractVersion",
+		Post,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions",
+		CONTRACTS,
+		A::Worker,
+		R::Key,
+		"Publish a version of a contract",
+	)
+	.notes("Choose a built-in contract or send the outline and source together. Requires permission to create work.")
+	.body(of::<PublishContractVersion>)
+	.created(of::<ContractVersion>),
+	op(
+		"getContractVersion",
+		Get,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions/{number}",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Read a version of a contract with its source",
+	)
+	.ok(of::<ContractVersion>),
+	op(
+		"approveContract",
+		Put,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions/{number}/approval",
+		CONTRACTS,
+		A::Admin,
+		R::Natural,
+		"Approve a version and assign its roles and checks",
+	)
+	.person()
+	.notes("Approve the exact `hash`. Errors point to `/roles/<name>` for an assignment and `/checks/<name>` for a command.")
+	.body(of::<ApproveContract>)
+	.ok(of::<ContractVersion>)
+	.errors(&[E::NotIndependent]),
+	op(
+		"revokeContractApproval",
+		Delete,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions/{number}/approval",
+		CONTRACTS,
+		A::Admin,
+		R::Natural,
+		"Revoke approval of a contract version",
+	)
+	.person(),
+	op(
+		"startContract",
+		Post,
+		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/runs",
+		CONTRACTS,
+		A::Member,
+		R::Key,
+		"Start a contract as a work item",
+	)
+	.notes("Requires permission to create work. The run is a root, so `originator_subject` and `follows_id` have the rules of `createWorkItem` and `Acting-Run` is refused. Input errors point to `/needs/<name>`.")
+	.body(of::<StartContract>)
+	.created(of::<WorkItem>)
+	.errors(&[E::LimitReached, E::NotIndependent]),
+	op(
+		"getContractRun",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Read the contract run of a work item",
+	)
+	.notes("Requires access to the work item.")
+	.ok(of::<ContractRun>),
+	op(
+		"getContractGraph",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/graph",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Read the steps of a run and how they connect",
+	)
+	.notes("Requires access to the work item.")
+	.ok(of::<ContractGraph>),
+	op(
+		"listContractHistory",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/history",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Read the history of a contract run",
+	)
+	.notes("Requires access to the work item. Entries whose text was erased have no `body`.")
+	.query(of::<PageQuery>)
+	.ok(of::<Page<ChainEntry>>),
+	op(
+		"verifyContractRun",
+		Get,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/verification",
+		CONTRACTS,
+		A::Viewer,
+		R::Safe,
+		"Check the chain of entries in a contract run",
+	)
+	.notes("Requires access to the work item.")
+	.ok(of::<Verification>),
+	op(
+		"moveContractRun",
+		Post,
+		"/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/move",
+		CONTRACTS,
+		A::Admin,
+		R::Key,
+		"Move a run to another version of the contract",
+	)
+	.person()
+	.body(of::<MoveContractRun>)
+	.ok(of::<ContractRun>)
+	.errors(&[E::NotIndependent]),
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, JsonSchema)]
