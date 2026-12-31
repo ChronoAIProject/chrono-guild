@@ -9,7 +9,6 @@ use guild_contract::{
 	ids::*,
 	operation::{EventOrder, EventQuery},
 	runtime::*,
-	work::WorkItem,
 };
 
 use crate::{
@@ -166,6 +165,7 @@ pub fn work_item(body: &EventBody) -> Option<&WorkItemId> {
 		| B::MemberUpdated(_)
 		| B::AgentUpdated(_)
 		| B::ConnectionUpdated(_)
+		| B::ContractChanged(_)
 		| B::TriggerUpdated(_) => None,
 	}
 }
@@ -443,7 +443,7 @@ pub async fn list_events(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 /// The work items that these events are about, if the caller may read them.
 async fn named(cx: &mut Cx<'_>, who: &Who, events: &[Event]) -> Result<Vec<EventWorkItem>, Fault> {
 	let ids: BTreeSet<&WorkItemId> = events.iter().filter_map(|event| work_item(&event.body)).collect();
-	let named = |WorkItem { id, key, title, root_id, .. }: WorkItem, seen: bool| {
+	let named = |StoredItem { id, key, title, root_id, .. }: StoredItem, seen: bool| {
 		seen.then_some(EventWorkItem { id, key, title, root_id })
 	};
 	Ok(cx.each_item(who, ids, named).await?.into_values().flatten().collect())

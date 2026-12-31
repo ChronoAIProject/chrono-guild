@@ -163,7 +163,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Ids are a prefix, `_` and 26 lowercase characters. Treat them as opaque text.
 - Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
 - Money is an integer number of millionths of the workspace's `spend_unit`.
-- A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. Any other number there is a 64-bit float, so send a longer one as text.
+- A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. For a [command check](workers.md#report-a-command), Guild keeps the exact spelling of numbers in `input.check.with`. Elsewhere any other number is a 64-bit float. Send a longer one as text if the reader needs it.
 - In an answer or event, a field that is null says the same as a field that is missing. Guild sends some one way and some the other.
 - A name is one line with something to see in it. This holds for `name`, `title`, `display_name` and each label. Line breaks, U+2028 and U+2029, and other control characters are refused, and so is a name of blanks or invisible characters only. Signs for the reading direction are allowed. A name from before this rule stays, and a request that sends it again unchanged is accepted.
 - An address is a complete URI without a user name or password. The `url` of a pause for `authorization` is `https`, because people click it. `http` works there only for `localhost`, `127.0.0.1` and `[::1]`. Every other address can have any scheme except `javascript`, `data`, `vbscript` and `blob`.

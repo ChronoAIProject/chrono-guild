@@ -1138,6 +1138,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "url",
  "zeroize",
 ]
 
@@ -1176,6 +1177,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "toml",
  "tracing",

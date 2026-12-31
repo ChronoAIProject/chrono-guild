@@ -117,7 +117,13 @@ pub enum Choice {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AskBody {
 	/// A person or agent needs information.
-	Question { text: String, choices: Vec<String> },
+	Question {
+		text: String,
+		choices: Vec<String>,
+		/// If true, the answer must equal one of the choices.
+		#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+		closed: bool,
+	},
 	/// Is the submitted result acceptable?
 	Review { run_id: RunId, round: u32 },
 	/// Which worker should take this?

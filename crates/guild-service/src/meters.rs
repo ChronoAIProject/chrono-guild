@@ -117,7 +117,7 @@ struct Scope {
 	spend: Option<u64>,
 	department_id: Option<DepartmentId>,
 	/// The work item that has the limit.
-	item: Option<WorkItem>,
+	item: Option<StoredItem>,
 }
 
 impl Scope {
@@ -213,7 +213,7 @@ fn sees_spend(who: &Who) -> bool {
 }
 
 /// Whether what the work item and all below it use of a period is counted on its own.
-pub fn has_period_limit(item: &WorkItem) -> bool {
+pub fn has_period_limit(item: &StoredItem) -> bool {
 	item.limits.max_runs_per_period.is_some() || item.limits.max_spend_micros_per_period.is_some()
 }
 
@@ -293,7 +293,7 @@ impl Cx<'_> {
 	}
 
 	/// The workspace, and the departments and limited work items that this one is in or below.
-	async fn scopes(&mut self, item: Option<&WorkItem>) -> Result<Vec<Scope>, Fault> {
+	async fn scopes(&mut self, item: Option<&StoredItem>) -> Result<Vec<Scope>, Fault> {
 		let period = self.period_ms();
 		let mut scopes = self.common_scopes();
 		let mut at = item.cloned();
@@ -354,7 +354,7 @@ impl Cx<'_> {
 
 	/// Counts a new run, an ask that starts an agent, or reported spend. A question to the coordinator is for
 	/// no work item.
-	pub async fn charge(&mut self, item: Option<&WorkItem>, runs: u64, spend: u64) -> Result<(), Fault> {
+	pub async fn charge(&mut self, item: Option<&StoredItem>, runs: u64, spend: u64) -> Result<(), Fault> {
 		if runs == 0 && spend == 0 {
 			return Ok(());
 		}

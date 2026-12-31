@@ -27,7 +27,7 @@ pub fn command(start: &Start) -> Result<Command, Failure> {
 	// Its sandbox lets commands write to `TMPDIR`, which is the agent's own, and otherwise also to this folder of
 	// everybody.
 	command.args(["-c", "sandbox_workspace_write.exclude_slash_tmp=true"]);
-	if !start.agent.personal_settings {
+	if !start.agent.personal_settings.unwrap_or_default() {
 		let home = start.known.codex(start.id);
 		prepare(&home, &sign_in())?;
 		command.env("CODEX_HOME", home);
@@ -126,7 +126,7 @@ impl Begin {
 			session: start.session.clone(),
 			used: start.session_used,
 			settings,
-			personal: start.agent.personal_settings,
+			personal: start.agent.personal_settings.unwrap_or_default(),
 			root: start.agent.skills.clone(),
 			own,
 		})

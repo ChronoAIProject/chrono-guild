@@ -92,6 +92,9 @@ Clients must ignore unknown fields and event types, and must have a default for 
 | `role` of an assignee | The work is for this role in the department, or below it. Show the department, and send the `role` along when you give the same assignee again |
 | `role` of a review | Somebody with this role reviews. Show who has the review from the open ask |
 | `questions_to_people` of a workspace | Go by `to` in each ask. It always names who has the question |
+| Kind of step, or status of a step, in a contract | Show it with its name, and offer no action for it |
+| Kind of evidence in a contract run | Show that there is evidence of another kind. Never count it as passed |
+| Type of a contract's input, or a rule for a role | Show the contract, and do not offer to start or approve it |
 | Kind of leader | Show that the department has a leader of another kind. Never treat it as a department without one |
 | Type of an expected value | Show its name and description. Pass on what the agent gives |
 | Kind of ask | If it is put to your agent, [pass it on](workers.md#ask-answer-and-review) and do not start the agent. On a page, show that a question is open, and offer no answer |

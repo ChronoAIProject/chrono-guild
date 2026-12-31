@@ -209,7 +209,7 @@ impl Cx<'_> {
 	}
 
 	/// The work item as the caller may read it.
-	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<WorkItem, Fault> {
+	async fn shown(&mut self, who: &Who, doc: ItemDoc) -> Result<StoredItem, Fault> {
 		let sees = self.purse(who).await?.sees_all(doc.spenders.as_ref());
 		let paused = doc.paused_on().cloned();
 		let used_up_limit = self.used_up_limits(who, [&doc]).await?.remove(&doc.item.id);
@@ -221,13 +221,13 @@ impl Cx<'_> {
 		Ok(item)
 	}
 
-	pub async fn parent_holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
+	pub async fn parent_holder(&mut self, item: &StoredItem) -> Result<Option<Party>, Fault> {
 		let Some(parent) = &item.parent_id else { return Ok(None) };
 		let parent = self.item(parent).await?.item;
 		self.holder(&parent).await
 	}
 
-	pub fn state_of(item: &WorkItem) -> WorkState {
+	pub fn state_of(item: &StoredItem) -> WorkState {
 		WorkState {
 			id: item.id.clone(),
 			key: item.key.clone(),
@@ -864,7 +864,7 @@ impl Cx<'_> {
 
 	/// The lowest ceiling among the workspace, every ancestor, the first root of the line, and the
 	/// departments of all these.
-	pub async fn limits(&mut self, item: &WorkItem) -> Result<Limits, Fault> {
+	pub async fn limits(&mut self, item: &StoredItem) -> Result<Limits, Fault> {
 		let mut limits = Limits::default();
 		for (_, own) in self.all_limits(item).await? {
 			lower(&mut limits, &own);
@@ -873,7 +873,7 @@ impl Cx<'_> {
 	}
 
 	/// Each of these, and who has it. The one of the workspace is the first.
-	pub async fn all_limits(&mut self, item: &WorkItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
+	pub async fn all_limits(&mut self, item: &StoredItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
 		let mut all = vec![(LimitOf::Workspace, limits)];
@@ -1055,6 +1055,30 @@ impl Cx<'_> {
 		}
 	}
 
+	/// Reading through a floating point number loses both digits and the spelling of exponents.
+	/// Only a check needs the original JSON. Other inputs keep their usual representation.
+	fn saved_input(&self, value: Value) -> Result<Box<serde_json::value::RawValue>, Fault> {
+		use serde_json::value::{RawValue, to_raw_value};
+
+		if !value.pointer("/check/with").is_some_and(Value::is_object) {
+			return to_raw_value(&value).map_err(Fault::internal);
+		}
+		#[derive(serde::Deserialize)]
+		struct Create {
+			input: Box<RawValue>,
+		}
+		let call = self.call();
+		let raw = if call.operation.id == "receiveHook" {
+			serde_json::from_slice(&call.body).map_err(Fault::internal)?
+		} else {
+			serde_json::from_slice::<Create>(&call.body).map_err(Fault::internal)?.input
+		};
+		if raw.get().len() > MAX_JSON_BYTES {
+			return Err(refuse(ErrorCode::PayloadTooLarge, "`input` is over 64 KiB."));
+		}
+		Ok(raw)
+	}
+
 	/// Stores new work after every check, as the current actor's.
 	pub async fn create(
 		&mut self,
@@ -1070,8 +1094,10 @@ impl Cx<'_> {
 			format!("{}-{}", workspace.workspace.key_prefix, workspace.items)
 		};
 		let id: WorkItemId = self.id();
-		let item = WorkItem {
+		let item = StoredItem {
 			id: id.clone(),
+			contract: None,
+			step: None,
 			key: number,
 			workspace_id: self.workspace_id(),
 			revision: Revision(1),
@@ -1106,7 +1132,7 @@ impl Cx<'_> {
 			due_at: wanted.due_at,
 			not_before: wanted.not_before,
 			resources: wanted.resources,
-			input: wanted.input,
+			input: wanted.input.map(|value| self.saved_input(value)).transpose()?,
 			limits: wanted.limits,
 			run_id: None,
 			fence: None,
@@ -1370,7 +1396,7 @@ impl Cx<'_> {
 }
 
 /// What the rules make of this cause now.
-fn next_step(item: &WorkItem, cause: Cause) -> Result<Work, Fault> {
+fn next_step(item: &StoredItem, cause: Cause) -> Result<Work, Fault> {
 	let from = item.status;
 	let next = from.rule().zip(cause.rule()).and_then(|(status, cause)| {
 		let now = Work { status, held: item.run_id.is_some(), fence: item.fence.map_or(0, |fence| fence.0) };
@@ -1383,7 +1409,7 @@ fn next_step(item: &WorkItem, cause: Cause) -> Result<Work, Fault> {
 }
 
 /// Whether it is on offer to people of its department and to no agent.
-fn open_to_people(item: &WorkItem, candidates: &[Party]) -> bool {
+fn open_to_people(item: &StoredItem, candidates: &[Party]) -> bool {
 	matches!(item.assignee, Some(Assignee::Department { .. }))
 		&& !candidates.is_empty()
 		&& candidates.iter().all(|candidate| matches!(candidate, Party::Member(_)))
@@ -1394,7 +1420,7 @@ pub fn passes(doc: &ItemDoc, reason: StopReason) -> u32 {
 }
 
 /// The ask that the work item waits for, if Guild stopped it.
-pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
+pub fn open_decision(item: &StoredItem) -> Option<&AskId> {
 	match &item.waiting_for {
 		Some(WaitFor::Decision { ask_id }) => Some(ask_id),
 		_ => None,
@@ -1660,7 +1686,7 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let doc = cx.readable_item(&who).await?;
 	let comment_count = cx.comments_on(&who, &doc).await?;
-	Reply::json(200, &WorkItem { comment_count, ..cx.shown(&who, doc).await? })
+	Reply::json(200, &StoredItem { comment_count, ..cx.shown(&who, doc).await? })
 }
 
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1696,7 +1722,7 @@ pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if query.claimable == Some(true) {
 		// An organization can lower the caller's role without changing the stored offers.
 		if matches!(&who, Who::Member(member) if member.role < Role::Member) {
-			return Pages::<ItemDoc, WorkItem>::new(find, query.limit, query.cursor)?.reply(cx);
+			return Pages::<ItemDoc, StoredItem>::new(find, query.limit, query.cursor)?.reply(cx);
 		}
 		find = match who.party() {
 			Some(party) => find.is("candidate", party_id(&party)),
@@ -2011,7 +2037,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	Reply::json(200, &answered)
 }
 
-fn not_claimable(detail: &str, item: &WorkItem, used: Option<&UsedUp>, who: &Who) -> Refusal {
+fn not_claimable(detail: &str, item: &StoredItem, used: Option<&UsedUp>, who: &Who) -> Refusal {
 	Refusal {
 		code: ErrorCode::NotClaimable,
 		detail: detail.into(),
@@ -2138,7 +2164,7 @@ async fn briefing(
 	doc: ItemDoc,
 	mut run: Run,
 	agent: Option<Agent>,
-) -> Result<Briefing, Fault> {
+) -> Result<Briefing<Box<serde_json::value::RawValue>>, Fault> {
 	let purse = cx.purse(who).await?;
 	run.usage.spend_micros = Some(0);
 	let by_item = || Query::default().is("item", doc.item.id.as_str());

@@ -23,6 +23,15 @@ pub struct Changed<I> {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractChanged {
+	#[serde(flatten)]
+	pub change: Changed<ContractId>,
+	pub newest_version: u32,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub approved_version: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceChanged {
 	#[serde(flatten)]
 	pub change: Changed<WorkspaceId>,
@@ -468,6 +477,7 @@ events! {
 	LimitReached(LimitUsedUp) "limit.reached" "A period limit or a limit on a root was used up. Runs and spend put new claims on hold. Messages, questions and follow-ups stop only the next one.";
 	TriggerUpdated(TriggerChanged) "trigger.updated" "A trigger was created, changed, enabled, disabled or deleted.";
 	TriggerFiredEvent(TriggerFired) "trigger.fired" "A trigger fired or skipped a firing.";
+	ContractChanged(ContractChanged) "contract.changed" "A contract, its versions or its approval changed. The subject is the contract id.";
 }
 
 /// The events a runtime needs for the core operations.
