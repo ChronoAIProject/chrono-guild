@@ -395,11 +395,32 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
+### Two ways to get a review
+
+| What you need | What to set |
+| --- | --- |
+| The result counts only after somebody accepts it | Set `review` on the work item |
+| A separate result, such as a test report, or a second reading by somebody else | Create a work item with the original's id in `checks_id` |
+
+**With [`review`](coordination.md#review),** Guild asks the reviewer as soon as the worker submits a result. The work moves to `in_review`. Only the verdict `approve` completes it. `request_changes` sends the same work item back to its assigned worker or department with the feedback. Each new submission starts another round. When the number of change requests reaches `max_revisions`, Guild stops for a [decision](coordination.md#decisions). A person can then accept the result.
+
+**With [`checks_id`](coordination.md#let-somebody-else-check-the-work),** you can give the check to a department or a role. Nobody who worked on the original or any part of it gets the check. Whoever gave out the check reads its result, as text or values, and acts on it. The check never holds up the original. To wait for the original's result, put its id in `blocked_by` too. The check can then start only when the original is `completed`. If you set `review` on the original, this normally means the reviewer has approved it.
+
+**Do not give the same reviewer the same review twice.** Read `notes` in the `201` answer to `createWorkItem`. A note is never a refusal. Guild has already created the work. Print each `detail` in order, even if you do not know its `code`.
+
+- `review_by_itself` means Guild will ask for review on submission. There is no need for a separate check for that review.
+- `review_open` means the assignee already has an open review of an item in `checks_id` or `blocked_by`. The note names that item in `work_item_id` and gives the review in `review`.
+
+**To see who is reviewing the result,** read `reviews` in `getWorkItem` or on a child or blocker under `related` in a briefing. Guild shows the newest 20, oldest first. An empty list (`[]`) means no reviews. If the field is absent, Guild says nothing about reviews here. Lists, events and older servers omit it. So does Guild when you cannot read the reviews.
+
+Each entry gives the start time in `since`. Check `open` to see if the review is still in progress and `ended_at` to see when it ended. When present, `reviewer` names whoever has the review now or had it at the end.
+
+- With `kind` set to `ask`, `ask_id` names the review ask, `run_id` the run that submitted the result and `round` the submission number, starting at 1. An answered ask has a `verdict`.
+- With `kind` set to `work_item`, `work_item_id` names the separate work item that checks this one. Its `status` tells you how that work is going or how it ended.
+
 ### Ask for a review of a child
 
-When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child. A [request for changes](coordination.md#review) sends the child back to its assigned worker or department unless Guild stops for a decision.
-
-Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
+When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child.
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 

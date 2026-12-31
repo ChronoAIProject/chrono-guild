@@ -222,7 +222,7 @@ Unless [`on_failure` is `end`](#failures), the holder can give the work item to 
 
 ## Review
 
-`review` says who checks the result before the work item completes.
+`review` says who checks the result before the work item completes. See [Two ways to get a review](workers.md#two-ways-to-get-a-review) to choose between `review` and a separate check.
 
 A reviewer must not have held any run of the work item or of anything below it. Guild refuses to give the work, or any part of it, to its named reviewer, and leaves that reviewer out of an `open` department's candidates. With `leader`, the leader of the department reviews. The coordinator does it if the leader did a part of the work, or cannot act because it is paused or `offline`, for example. If that holds for the coordinator too, or there is none, the escalation contact reviews. A leader who only does not answer loses the review to the escalation contact.
 

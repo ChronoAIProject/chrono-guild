@@ -454,6 +454,8 @@ In a workspace where agents ask people [through a lead](../spec/coordination.md#
 
 **When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review.
 
+`give_work` returns Guild's review notes as sentences in `notes`. Read them before you give out another part. See [Two ways to get a review](../spec/workers.md#two-ways-to-get-a-review) to choose between `reviewer` and `checks`.
+
 When `to` names a department, `role` chooses who works and `reviewer` can name a [role for review](../spec/coordination.md#review). For example, `"role": "Writer", "reviewer": "role:Tester"` asks a writer to do the work and a tester to review it. Copy the name after `role:` from `directory`, including spaces. Even a role named `me` is distinct from the lead itself. Use `role:me` for that role. If nobody with the role can review, Guild tries the leader next.
 
 With `me`, the review comes to the lead as a question in a separate session, even while the lead is working. That session gets the ask, the work item and the earlier questions and answers it can read. It knows nothing else from the lead's working session. The lead can finish only after its parts end, so it should `wait` for `children` to make room for other work.
@@ -511,7 +513,7 @@ If one of them ends in another way, the part behind it waits [until somebody dec
 
 If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles. Copy the name including any spaces. A blank name is refused. With `give_work` or `hand_off`, give the `role` beside the id of the department. A coordinator can do the same with `route` when the work has no assignee. The work then goes to whoever has the role and is free, there or below.
 
-With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. The tool tells the agent to name the part in `blocked_by` too.
+With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. Add the part to `blocked_by` to wait for its result.
 
 An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses an agent or person with `route`. The work already has a department.
 

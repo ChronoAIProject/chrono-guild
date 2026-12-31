@@ -294,7 +294,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		),
 		tool(
 			"look",
-			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
+			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. `reviews` shows who reviews the work now and how earlier reviews ended. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
 			json!({
 				"work_item": text("Its id. Leave it out for the one that you work on"),
 				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
@@ -362,9 +362,11 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. If your goal calls for independent review, set `reviewer` here. \
-				Use `wait` for `children` before you finish. While your turn goes on, you may get no other work. Do not check \
-				again and again. You hear when the part ends. Then use `look` to see who accepted the result.",
+				"Create a part of this work for somebody else. If you set `reviewer`, Guild asks them automatically when \
+				the part is handed in, so you need no separate part for that review. Use `checks` for a check with its \
+				own result. Read any `notes` in the answer. Use `wait` for `children` before you finish. While your turn \
+				goes on, you may get no other work. Do not check again and again. You hear when the part ends. Then \
+				use `look` to see who accepted the result.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
@@ -394,10 +396,10 @@ fn offered(task: &Task) -> Vec<Value> {
 						"items": { "type": "string" },
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
-					"checks": text("Only if this part checks the result of another work item, such as a test or a review. The id of that one. Nobody who worked on it gets this part. Name it in `blocked_by` too"),
+					"checks": text("For a check with a result of its own, give the id of the work item to check. Nobody who worked on it gets this part. Put the id in `blocked_by` too if this part needs the result"),
 					"to": text(who),
 					"role": text(role),
-					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
+					"reviewer": text("Guild asks this reviewer when the worker hands in the part, so no separate part is needed for that review. Give one agent id from `directory` (`agt_…`), or `me` to review it yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -978,6 +980,9 @@ fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Res
 
 fn part_answer(made: WorkItem, material: Option<&str>) -> Value {
 	let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
+	if !made.notes.is_empty() {
+		answer["notes"] = made.notes.into_iter().map(|note| note.detail).collect();
+	}
 	if let Some(material) = material {
 		answer["material"] = material.into();
 	}

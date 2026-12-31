@@ -59,6 +59,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 - **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
 - **A role can review.** With `role` in a [`review`](spec/coordination.md#review) of the type `leader`, somebody with that role reviews who did none of the work. If nobody can, the leader does, as before. For a part given to a department, an agent can set `reviewer` to `role:Tester` in [`give_work`](docs/runner.md#what-an-agent-is-asked)
 - **Agents of `guild-runner` can give work to a role.** They see which ones there are. [The guide](docs/runner.md#give-work-to-a-role) has more
+- **`guild-runner` shows [review notes](docs/runner.md#what-an-agent-is-asked).** `give_work` returns `notes` when Guild will ask for review or the assignee is already reviewing the result
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 
 **Fixed**
