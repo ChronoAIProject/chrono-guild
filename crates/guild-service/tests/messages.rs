@@ -473,6 +473,153 @@ async fn a_restart_message_wakes_a_time_pause_once() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restart_message_respects_a_future_start() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let run = begin(&office, person, 0, None, &listening()).await?;
+	let item = &run.work_item.id;
+	let paused = worker.pause_run(&Held::from(&run), &time_pause(), &random()).await?;
+	let later = Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24));
+	let edit = UpdateWorkItem { not_before: Some(Some(later)), ..Default::default() };
+	person.update_work_item(id, item, paused.revision, &edit, &random()).await?;
+
+	let restart = SendGuidance { restart: true, ..message("Start now", Recipient::Worker) };
+	let sent = send(person, &office, item, &restart).await?;
+	let back = person.get_work_item(id, item.as_str()).await?;
+	assert_eq!((back.status, back.holds, back.not_before), (Status::Queued, vec![Hold::NotBefore], Some(later)));
+	assert_eq!((back.waiting_for, back.paused_run_id), (None, None));
+	assert_eq!(sent.effect, Some(GuidanceEffect::NextStart));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_message_respects_blockers_and_capacity() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let blocker = office.assign(0).await?;
+	let restart = SendGuidance { restart: true, ..message("Start now", Recipient::Worker) };
+	for (paused, hold) in [(true, Hold::Blocked), (false, Hold::Blocked), (true, Hold::Capacity)] {
+		let run = begin(&office, person, 0, None, &listening()).await?;
+		let item = &run.work_item.id;
+		if paused {
+			worker.pause_run(&Held::from(&run), &time_pause(), &random()).await?;
+		}
+		if hold == Hold::Blocked {
+			person.put_blocker(id, item, &blocker.id).await?;
+		} else {
+			worker.claim_work_item(id, &blocker.id, &listening(), &random()).await?;
+		}
+
+		let sent = send(person, &office, item, &restart).await?;
+		let back = person.get_work_item(id, item.as_str()).await?;
+		assert_eq!(back.status, Status::Queued);
+		assert_eq!((back.waiting_for, back.paused_run_id, back.run_id), (None, None, None));
+		assert_eq!(back.holds, if paused { vec![hold] } else { vec![hold, Hold::NotBefore] });
+		assert_eq!(sent.effect, Some(GuidanceEffect::NextStart));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parent_holder_wakes_the_third_short_pause_after_the_return_delay() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(1));
+	let parent = begin(&office, person, 0, None, &listening()).await?;
+	let above = office.worker(0).during(&Held::from(&parent));
+	let mut child = begin(&office, person, 1, Some(&parent.work_item.id), &listening()).await?;
+	let item = child.work_item.id.clone();
+	let restart = SendGuidance { restart: true, ..message("Start now", Recipient::Worker) };
+	for _ in 0..2 {
+		worker.pause_run(&Held::from(&child), &time_pause(), &random()).await?;
+		assert_eq!(send(&above, &office, &item, &restart).await?.effect, Some(GuidanceEffect::Woken));
+		child = worker.claim_work_item(id, &item, &listening(), &random()).await?;
+	}
+	worker.pause_run(&Held::from(&child), &time_pause(), &random()).await?;
+	let sent = send(&above, &office, &item, &restart).await?;
+	assert_eq!(sent.effect, Some(GuidanceEffect::Woken));
+	let back = person.get_work_item(id, item.as_str()).await?;
+	assert_eq!((back.status, back.holds, back.not_before), (Status::Queued, vec![Hold::NotBefore], None));
+	until("the return delay ends", 15, async || {
+		Ok(worker.claim_work_item(id, &item, &listening(), &random()).await.ok())
+	})
+	.await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_refusal_is_the_same_for_both_pauses() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 4).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(1));
+	let parent = begin(&office, person, 0, None, &listening()).await?;
+	let child = begin(&office, person, 1, Some(&parent.work_item.id), &listening()).await?;
+	let sibling = begin(&office, person, 2, Some(&parent.work_item.id), &listening()).await?;
+	let beside = office.worker(2).during(&Held::from(&sibling));
+	let creator = office.worker(3);
+	let root = begin(&office, &creator, 1, None, &listening()).await?;
+	let restart = SendGuidance { restart: true, ..message("Start now", Recipient::Worker) };
+	for (from, run) in [(&beside, child), (&creator, root)] {
+		let item = &run.work_item.id;
+		let refusal = async || {
+			let Err(Error::Refused(refusal)) = send(from, &office, item, &restart).await else {
+				panic!("expected a refusal");
+			};
+			let problem = refusal.problem;
+			(problem.status, problem.code, problem.detail)
+		};
+		worker.pause_run(&Held::from(&run), &time_pause(), &random()).await?;
+		let timed = refusal().await;
+		send(person, &office, item, &restart).await?;
+		let next = worker.claim_work_item(id, item, &listening(), &random()).await?;
+		let until = WaitFor::Authorization { reason: "Sign in".into(), url: None };
+		let wait = Pause { until, continuation: None, usage: None };
+		worker.pause_run(&Held::from(&next), &wait, &random()).await?;
+		assert_eq!(refusal().await, timed);
+		assert_eq!((timed.0, timed.1), (403, ErrorCode::Forbidden));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_can_wake_work_and_only_the_send_reply_has_the_effect() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let run = begin(&office, &office.person, 0, None, &listening()).await?;
+	let item = &run.work_item.id;
+	office.worker(0).pause_run(&Held::from(&run), &time_pause(), &random()).await?;
+	office.person.put_member(id, "admin", &PutMember::new("Admin", Role::Admin)).await?;
+	let admin = client(&guild.url, "dev-person-admin");
+	let restart = SendGuidance { restart: true, ..message("Start now", Recipient::Worker) };
+	let sent = send(&admin, &office, item, &restart).await?;
+	assert_eq!(sent.effect, Some(GuidanceEffect::Woken));
+
+	let http = reqwest::Client::new();
+	let post = |path: &str| {
+		http.post(format!("{}/v1/workspaces/{id}/work-items/{item}/{path}", guild.url))
+			.bearer_auth("dev-service-svc")
+			.header("acting-as", office.agents[0].id.as_str())
+	};
+	let claim = post("claim").header("idempotency-key", random()).header("content-type", "application/json");
+	let reply = claim.body("{}").send().await?.error_for_status()?;
+	let briefing: serde_json::Value = serde_json::from_slice(&reply.bytes().await?)?;
+	assert!(briefing.get("effect").is_none());
+	assert_eq!(briefing["guidance"][0]["id"], sent.guidance.id.as_str());
+	assert!(briefing["guidance"][0].get("effect").is_none());
+	let take = post(&format!("guidance/{}/take", sent.guidance.id));
+	let run_id = briefing["run"]["id"].as_str().ok_or("missing run id")?;
+	let reply = take.header("acting-run", run_id).send().await?.error_for_status()?;
+	let taken: serde_json::Value = serde_json::from_slice(&reply.bytes().await?)?;
+	assert_eq!(taken["state"], "taken");
+	assert!(taken.get("effect").is_none());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_parent_holder_can_restart_only_a_time_pause() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;
