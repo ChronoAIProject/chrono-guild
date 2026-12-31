@@ -20,6 +20,7 @@ use guild_client::{
 		ask::*,
 		common::*,
 		confirmation::ConfirmedBy,
+		contracts::CreateContract,
 		erasure::*,
 		error::ErrorCode,
 		event::*,
@@ -438,6 +439,9 @@ async fn unwritten(guild: &Guild) -> Outcome<BTreeSet<String>> {
 		("artifacts", "Artifact", "artifact"),
 		("asks", "Ask", "ask"),
 		("comments", "Comment", "comment"),
+		("contracts", "Contract", "contract"),
+		("contract_versions", "Source", "version/source"),
+		("contract_versions", "Outline", "version/outline"),
 		("guidance", "Guidance", "guidance"),
 		("history", "HistoryEntry", "entry"),
 		("logs", "LogEntry", "entries"),
@@ -448,7 +452,11 @@ async fn unwritten(guild: &Guild) -> Outcome<BTreeSet<String>> {
 		let (mut takes, mut has) = (BTreeSet::new(), BTreeSet::new());
 		takes_text(schemas, &schemas[name], kind, &[name], &mut takes);
 		assert!(!takes.is_empty(), "{name} is not in the contract");
-		guild.all(kind).await?.iter().for_each(|doc| holds_theirs(&doc[within], kind, &mut has));
+		guild
+			.all(kind)
+			.await?
+			.iter()
+			.for_each(|doc| holds_theirs(doc.pointer(&format!("/{within}")).unwrap_or(&Value::Null), kind, &mut has));
 		left.extend(takes.into_iter().filter(|field| {
 			!has.iter()
 				.any(|at| at.strip_prefix(field.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
@@ -664,7 +672,7 @@ async fn every_workspace_that_knows_a_person_is_found() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
-	let guild = Guild::start(2).await?;
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let office = open(&guild).await?;
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
@@ -678,12 +686,26 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"external_id": "example.com:site",
 	});
 	let team = office.person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
+	let files = |text: &str| CreateContract::Source {
+		outline: json!({
+			"name":text, "limits":{"steps":1,"at_once":1,"days":1},
+			"needs":[{"name":"value","type":"choice","about":text,"required":true,"choices":[text]}],
+			"roles":[{"name":"role","about":text}],"commands":["lint"],
+			"steps":[{"number":1,"kind":"work","name":text,"role":"role","options":[text],"gives":value(text.into())}],
+			"states":[{"number":1,"name":text,"steps":[1],"next":[{"to":1,"when":text}]}]
+		})
+		.to_string(),
+		source: text.into(),
+	};
+	let contract = office.person.create_contract(id, &files(THEIRS), &random()).await?;
+	let next = bob.publish_contract_version(id, &contract.id, &files(OTHERS), &random()).await?;
 	// No text of a person: names that Guild or a service gave, the roles of a department, and words that have to be of
 	// a certain form.
 	let none = [
 		"artifacts/sha256",
 		"asks/answer/assignee/role",
 		"asks/spend_reporter",
+		"contracts/built_in",
 		"history/change/field",
 		"runs/spend_reporter",
 		"triggers/source/cron",
@@ -708,6 +730,8 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"asks",
 		"comments",
 		"connections",
+		"contract_versions",
+		"contracts",
 		"events",
 		"guidance",
 		"history",
@@ -740,6 +764,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	}
 	assert_eq!(others().await?, count, "text of someone else went or came");
 
+	assert_eq!(bob.get_contract(id, &contract.id).await?.name, "Erased");
+	assert!(bob.get_contract_version(id, &contract.id, 1).await?.source.is_none());
+	let other = bob.get_contract_version(id, &contract.id, next.number).await?;
+	assert_eq!(other.source.unwrap().rust, OTHERS);
 	let hers = bob.get_work_item(id, first.as_str()).await?;
 	assert_eq!((hers.title, hers.goal.as_str()), (said(OTHERS, "better title"), "Erased"));
 	let his = bob.get_work_item(id, second.as_str()).await?;

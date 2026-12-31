@@ -181,6 +181,7 @@ pub struct Checks {
 	fields: HashMap<&'static str, Value>,
 	bodies: HashMap<&'static str, Validator>,
 	queries: HashMap<&'static str, Validator>,
+	pub outline: Validator,
 }
 
 impl Checks {
@@ -196,6 +197,7 @@ impl Checks {
 			fields: HashMap::new(),
 			bodies: HashMap::new(),
 			queries: HashMap::new(),
+			outline: compile(document["components"]["schemas"]["Outline"].clone()),
 		};
 		for operation in OPERATIONS {
 			let method = format!("{:?}", operation.method).to_lowercase();

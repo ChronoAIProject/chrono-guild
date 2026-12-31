@@ -8,9 +8,11 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It keeps all 121 operations and 29 kinds of event of `1.0.0`.
 
-**You can go back** to `1.0.0-draft.5`, as from `1.0.0`. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
+**You can go back** to `1.0.0-draft.5`, as from `1.0.0`, subject to the contract event restriction below. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
 
-- **[Contracts](spec/contracts.md).** The client knows the 15 calls and the `contract.changed` event. In this build the calls return `not_found` with `GUILD_CONTRACTS` off or on. You can go back: yes, nothing is stored.
+- **[Contracts](spec/contracts.md).** After every replica supports contract storage, set `GUILD_CONTRACTS=true` to create contracts, publish versions and manage approval. The six run calls still return `not_found`.
+  - **You can go back** to the build with the contract API alone. Switch contracts off first. That build reads `contract.changed`, returns `not_found` for the calls and leaves the contract records alone. Use a build with contract storage for erasure.
+  - **You can go back** to `1.0.0` only with a database free of `contract.changed` events. That version cannot read them. Switching contracts off stops new requests but leaves stored events in place.
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
 - **Work for a role.** A `1.0.0` replica reads a department without `roles` and an assignment without `assignee.role`. The whole department can get the offer. This also applies to trigger templates. Before going back, disable those triggers and finish the work or name the worker
 - **Independent checks.** A `1.0.0` replica ignores `checks_id`. A previous worker can get the check. Finish these checks before going back, or cancel them and create them again after the upgrade

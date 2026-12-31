@@ -2,7 +2,7 @@
 
 A contract describes how work moves from one step to the next. Its outline names the inputs, roles, limits, steps and states. A builder turns the program into a module and records which promises it proves. The server never builds the program.
 
-**Availability.** All 15 calls return `404 not_found` until a deployment supports contracts and switches them on. This build returns that answer even with `GUILD_CONTRACTS=true`. It saves nothing and sends no event.
+**Availability.** With `GUILD_CONTRACTS` off, all 15 calls return `404 not_found`. They save nothing and send no event. With it on, callers can create, publish, read and approve contracts and revoke approval. The six [run calls](#run-the-work) still return `404 not_found`. The built-in catalog is empty in this build.
 
 ## Choose a version
 
@@ -16,9 +16,11 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. The hash of a version is the SHA-256 of the length of the outline, the outline, the length of the source and the source. Lengths count bytes and are written as [below](#check-the-history), and both files are taken as UTF-8 exactly as they were sent.
+Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. Their SHA-256 hash identifies the exact pair.
 
-A version starts as `submitted`. A build can leave it `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+A version from files starts as `submitted`. This server never builds it. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+
+The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
 ## Approve a version
 
@@ -27,7 +29,11 @@ A workspace admin signs in as a person to approve a version, revoke approval or 
 - `approveContract` approves the version with the given hash. Assign each role to a person, agent or department and each check to an agent. Errors point to `/roles/<name>` or `/checks/<name>`.
 - `revokeContractApproval` removes approval for that version. A successful reply has no body.
 
-The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
+Only a `built` version can have approval. Approving another version replaces the current approval. Publishing a version leaves it in place. Revoking a different version leaves it in place too.
+
+A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. Approval checks the workers known then. A department can choose its worker later.
+
+Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
 
 ## Run the work
 
