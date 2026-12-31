@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::contracts::Problem;
-use proc_macro2::Span;
+use proc_macro2::{LineColumn, Span};
 use quote::ToTokens;
 use verus_syn::{
 	self as syn, Attribute, Expr, FnMode, Item, Lit, Macro, Meta, Pat, Publish, SignatureSpecAttr, Stmt, Token, Type,
@@ -13,7 +13,10 @@ use verus_syn::{
 	visit::{self, Visit},
 };
 
-use crate::{Result, problem, source::PROGRAM};
+use crate::{
+	BuildResult, Result, limits, problem,
+	source::{MAX_RUST, PROGRAM},
+};
 
 pub(crate) fn at(span: Span, message: impl AsRef<str>) -> Problem {
 	let pos = span.start();
@@ -292,26 +295,44 @@ pub struct Functions {
 	pub proofs: BTreeSet<String>,
 	pub claims: BTreeMap<String, usize>,
 	pub specs: BTreeSet<String>,
-	pub phases: Vec<(String, Span)>,
+	phases: Vec<(String, LineColumn)>,
 }
 
 impl Functions {
 	pub fn check_phases(&self, o: &guild_contract::contracts::Outline) -> Result<()> {
-		for (name, span) in &self.phases {
+		for (name, pos) in &self.phases {
 			if !o.states.iter().any(|s| crate::outline::phase(s) == *name) {
-				return Err(at(*span, "expected a phase declared by the outline"));
+				return Err(problem(PROGRAM, pos.line, pos.column + 1, "expected a phase declared by the outline"));
 			}
 		}
 		Ok(())
 	}
 }
 
-pub fn parse(text: &str) -> Result<Functions> {
-	let tokens = text.parse::<proc_macro2::TokenStream>().map_err(|e| at(e.span(), "expected Rust tokens"))?;
-	crate::limits::rust(tokens.clone(), 0)?;
+// The token score is a diagnostic. Reserve enough stack even if it misses
+// a recursive form. In debug builds the deepest measured parse used 12.4 KiB
+// per level. Budget 16 KiB per byte at the file limit. Only touched pages
+// need memory. Keep tokens, trees, their visitors and destructors here.
+fn on_parser_stack(parse: impl FnOnce() -> Result<Functions> + Send) -> BuildResult<Functions> {
+	std::thread::scope(|scope| {
+		let worker = std::thread::Builder::new().stack_size(MAX_RUST * 16 * 1024).spawn_scoped(scope, parse)?;
+		let result = worker.join().map_err(|_| std::io::Error::other("contract parser failed"))?;
+		Ok(result?)
+	})
+}
+
+pub fn parse(text: &str) -> BuildResult<Functions> {
+	on_parser_stack(|| {
+		let tokens = text.parse::<proc_macro2::TokenStream>().map_err(|e| at(e.span(), "expected Rust tokens"))?;
+		limits::rust(tokens.clone(), 0)?;
+		parse_file(tokens)
+	})
+}
+
+fn parse_file(tokens: proc_macro2::TokenStream) -> Result<Functions> {
 	let file = syn::parse2::<syn::File>(tokens).map_err(parse_error)?;
 	let mut fns = Functions::default();
-	let mut check = Check { proof: false, error: None, calls: vec![], phases: vec![] };
+	let mut check = Check { depth: 0, proof: false, error: None, calls: vec![], phases: vec![] };
 	for attr in &file.attrs {
 		check.visit_attribute(attr);
 	}
@@ -386,13 +407,29 @@ pub fn parse(text: &str) -> Result<Functions> {
 }
 
 struct Check {
+	depth: usize,
 	proof: bool,
 	error: Option<Problem>,
 	calls: Vec<(String, Span)>,
-	phases: Vec<(String, Span)>,
+	phases: Vec<(String, LineColumn)>,
 }
 
 impl Check {
+	// Check actual nesting before passing the source to either compiler,
+	// including inside proof attributes, macros and type arguments.
+	fn descend<'a, T: Spanned>(&mut self, node: &'a T, visit: impl FnOnce(&mut Self, &'a T)) {
+		if self.error.is_some() {
+			return;
+		}
+		if self.depth == limits::CHAIN {
+			self.error = Some(at(node.span(), limits::SPLIT));
+			return;
+		}
+		self.depth += 1;
+		visit(self, node);
+		self.depth -= 1;
+	}
+
 	fn reject(&mut self, t: &impl Spanned) {
 		self.error.get_or_insert_with(|| at(t.span(), "expected a supported contract or proof form"));
 	}
@@ -586,9 +623,11 @@ impl<'ast> Visit<'ast> for Check {
 					&& p.path.segments.len() == 1
 					&& TYPES.contains(&p.path.segments[0].ident.to_string().as_str()) =>
 			{
-				visit::visit_type(self, ty)
+				self.descend(ty, visit::visit_type)
 			}
-			Type::Reference(_) | Type::Tuple(_) | Type::Paren(_) | Type::Infer(_) => visit::visit_type(self, ty),
+			Type::Reference(_) | Type::Tuple(_) | Type::Paren(_) | Type::Infer(_) => {
+				self.descend(ty, visit::visit_type)
+			}
 			_ => self.reject(ty),
 		}
 	}
@@ -606,7 +645,7 @@ impl<'ast> Visit<'ast> for Check {
 			| Pat::Tuple(_)
 			| Pat::TupleStruct(_)
 			| Pat::Type(_)
-			| Pat::Wild(_) => visit::visit_pat(self, pat),
+			| Pat::Wild(_) => self.descend(pat, visit::visit_pat),
 			_ => self.reject(pat),
 		}
 	}
@@ -614,7 +653,7 @@ impl<'ast> Visit<'ast> for Check {
 	fn visit_path(&mut self, path: &'ast syn::Path) {
 		if path.segments.len() == 2 && path.segments[0].ident == "Phase" {
 			let id = &path.segments[1].ident;
-			self.phases.push((id.to_string(), id.span()));
+			self.phases.push((id.to_string(), id.span().start()));
 		}
 		let simple = match path.segments.len() {
 			1 => true,
@@ -681,7 +720,7 @@ impl<'ast> Visit<'ast> for Check {
 				if self.proof => {}
 			_ => self.reject(e),
 		}
-		visit::visit_expr(self, e);
+		self.descend(e, visit::visit_expr);
 	}
 }
 
@@ -689,8 +728,22 @@ impl<'ast> Visit<'ast> for Check {
 mod tests {
 	use super::*;
 
+	#[test]
+	fn deep_tree_is_checked_and_dropped_on_the_parser_stack() {
+		// Exercise the fallback independently of the early token check.
+		let mut text = String::from("#[cfg_attr(verus_only, verus_spec(ensures true))]\nfn f() {\n    ");
+		let end = "true; }";
+		text.push_str(&"return ".repeat((MAX_RUST - text.len() - end.len()) / 7));
+		text.push_str(end);
+		text.push_str(&" ".repeat(MAX_RUST - text.len()));
+		let result = on_parser_stack(|| parse_file(text.parse().unwrap()));
+		let Err(crate::BuildError::Refused(p)) = result else { panic!("expected a nesting problem") };
+		assert_eq!((p.file.as_str(), p.line), (PROGRAM, 3), "{p:?}");
+		assert!(p.column > 5 && p.text.contains("split"), "{p:?}");
+	}
+
 	fn refused(text: &str, line: u32, column: u32) {
-		let p = parse(text).err().expect("form was accepted");
+		let Err(crate::BuildError::Refused(p)) = parse(text) else { panic!("expected a syntax problem") };
 		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, line, column), "{p:?}");
 	}
 

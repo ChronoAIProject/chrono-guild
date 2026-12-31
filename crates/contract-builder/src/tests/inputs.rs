@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn work_gives_required_and_optional_urls_and_commits() {
+	let mut o: serde_json::Value = serde_json::from_str(JSON).unwrap();
+	o["steps"][0]["gives"] = serde_json::json!([
+		{"name":"head","type":"commit","required":true},
+		{"name":"base","type":"commit","required":false},
+		{"name":"review","type":"url","required":true},
+		{"name":"preview","type":"url","required":false}
+	]);
+	let dir = source_dir(&o.to_string(), RUST);
+	let (v, _) = built(build(dir.path()).unwrap());
+	assert_eq!(v.examples[0].graph.nodes[1].outcome, Some(NodeOutcome::Done));
+}
+
+#[test]
 fn decision_labels_stay_in_the_sentence() {
 	let (json, _) = phases(false);
 	let mut outline: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -72,13 +87,43 @@ fn both_files_stop_at_the_65th_open_delimiter() {
 	let json = JSON.replace("Read a draft", &format!("{}\\\"{}", "[".repeat(100), "{".repeat(90)));
 	outline::parse(&json).unwrap();
 	let rust = RUST.replacen("rounds(0)", &format!("rounds({}0{})", "(".repeat(61), ")".repeat(61)), 1);
-	let p = syntax::parse(&rust).err().expect("accepted deep Rust");
+	let p = syntax_problem(&rust);
 	assert_eq!((p.file.as_str(), p.line), (PROGRAM, 30), "{p:?}");
 	assert!(p.text.contains("64"), "{p:?}");
 }
 
 fn with_statement(stmt: &str) -> String {
 	RUST.replacen("let mut orders", &format!("{stmt}\n    let mut orders"), 1)
+}
+
+#[test]
+fn full_size_chains_have_a_source_position() {
+	for (prefix, repeated, end) in [
+		("let x = ", "become ", "true;"),
+		// Leave the generics open. The parser descends before it can see a closing '>'.
+		("let x = <", "Vec<u8, ", "u8;"),
+		("let x: (", "Vec<u8, ", "u8,) = y;"),
+		("", "&&& a matches A ", ";"),
+	] {
+		let count = (source::MAX_RUST - with_statement("").len() - prefix.len() - end.len()) / repeated.len();
+		let mut rust = with_statement(&format!("{prefix}{}{end}", repeated.repeat(count)));
+		rust.push_str(&" ".repeat(source::MAX_RUST - rust.len()));
+		let p = limits::rust(rust.parse().unwrap(), 0).expect_err(repeated);
+		assert_eq!((p.file.as_str(), p.line), (PROGRAM, 28), "{p:?}");
+		assert!(p.column > 5 && p.text.contains("split"), "{p:?}");
+		let dir = source_dir(JSON, &rust);
+		let v = build(dir.path()).unwrap().version;
+		assert_eq!(v.state, VersionState::Refused);
+		assert_eq!(v.problems, [p]);
+	}
+}
+
+#[test]
+fn phase_problem_keeps_its_position_after_parsing() {
+	let rust = RUST.replacen("Phase::Building", "Phase::Missing", 1);
+	let p = syntax::parse(&rust).unwrap().check_phases(&outline::parse(JSON).unwrap()).unwrap_err();
+	let (prefix, _) = rust.split_once("Missing").unwrap();
+	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 30, prefix.lines().last().unwrap().len() as u32 + 1));
 }
 
 #[test]
@@ -94,7 +139,7 @@ fn chains_are_bounded_before_parsing() {
 		format!("Vec::<{}u32{}>::new()", "Vec<u32, ".repeat(180), ">".repeat(180)),
 		format!("{}true", "return ".repeat(180)),
 	] {
-		let p = syntax::parse(&with_statement(&format!("let x = {expr};"))).err().expect("accepted chain");
+		let p = syntax_problem(&with_statement(&format!("let x = {expr};")));
 		assert_eq!((p.file.as_str(), p.line), (PROGRAM, 28), "{p:?}");
 		assert!(p.text.contains("split"), "{p:?}");
 	}
@@ -112,7 +157,7 @@ fn coverage_layout_is_checked_before_tools() {
 		("fn one_order", "fn r#one_order", 18),
 	] {
 		let rust = RUST.replacen(before, after, 1);
-		let p = syntax::parse(&rust).err().unwrap_or_else(|| panic!("accepted {after}"));
+		let p = syntax_problem(&rust);
 		assert_eq!((p.file.as_str(), p.line), (PROGRAM, line), "{after} {p:?}");
 	}
 }
@@ -138,7 +183,7 @@ fn proof_checker_names_are_reserved_in_both_languages() {
 		"uninterp",
 	] {
 		for body in [format!("let {name} = 1;"), format!("#[cfg(verus_only)] proof! {{ let {name} = 1; }}")] {
-			let p = syntax::parse(&with_statement(&body)).err().unwrap_or_else(|| panic!("accepted {body}"));
+			let p = syntax_problem(&with_statement(&body));
 			assert_eq!((p.file.as_str(), p.line), (PROGRAM, 28), "{p:?}");
 		}
 	}
@@ -197,7 +242,7 @@ fn block_limit_fits_a_normal_test_thread() {
 					format!("let v = {}{}true{};", "{".repeat(braces), "return ".repeat(returns), "}".repeat(braces));
 				let result = syntax::parse(&with_statement(&body));
 				if braces == 63 {
-					assert!(result.err().unwrap().text.contains("split"));
+					assert!(matches!(result, Err(BuildError::Refused(p)) if p.text.contains("split")));
 				} else {
 					result.unwrap();
 				}

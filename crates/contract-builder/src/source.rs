@@ -12,7 +12,7 @@ use crate::{BuildResult, problem};
 pub const OUTLINE: &str = "outline.json";
 pub const PROGRAM: &str = "contract.rs";
 const MAX_OUTLINE: usize = 32 * 1024;
-const MAX_RUST: usize = 64 * 1024;
+pub(super) const MAX_RUST: usize = 64 * 1024;
 
 /// Hash the original UTF-8 bytes of the outline, then the Rust source.
 /// Each byte count is an unsigned 64-bit big-endian prefix.

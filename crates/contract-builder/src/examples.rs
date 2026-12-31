@@ -121,7 +121,7 @@ pub(super) fn evidence(outline: &Outline, orders: &[Order], event: &Event) -> An
 			let output_valid = matches!(&event.what, What::Worked { values } if values.len() == gives.len()
 			&& values.iter().zip(gives).all(|(value, field)| match value {
 				Val::Absent => !field.required,
-				Val::Hidden => field.kind == ValueType::Text,
+				Val::Hidden => matches!(field.kind, ValueType::Text | ValueType::Url | ValueType::Commit),
 				Val::Number(n) => field.kind == ValueType::Number && n.unsigned_abs() <= guild_contract_kit::wire::MAX_NUMBER as u64,
 				Val::Flag(_) => field.kind == ValueType::Boolean,
 				Val::Choice(c) => field.kind == ValueType::Choice && *c > 0 && *c as usize <= field.choices.len(),

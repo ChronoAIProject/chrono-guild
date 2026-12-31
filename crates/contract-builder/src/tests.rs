@@ -24,6 +24,11 @@ fn source_dir(outline: &str, rust: &str) -> TempDir {
 	dir
 }
 
+fn syntax_problem(text: &str) -> Problem {
+	let Err(BuildError::Refused(p)) = syntax::parse(text) else { panic!("expected a syntax problem") };
+	p
+}
+
 fn rejected(dir: &TempDir, expected: (&str, u32, u32)) {
 	let Err(BuildError::Refused(problem)) = build(dir.path()) else { panic!("expected refusal") };
 	assert_eq!((problem.file.as_str(), problem.line, problem.column), expected);
@@ -583,7 +588,7 @@ fn narrow_types_proof_options_and_blocks() {
 	] {
 		let rust = RUST.replacen(from, to, 1);
 		assert_ne!(rust, RUST);
-		let p = syntax::parse(&rust).err().unwrap_or_else(|| panic!("accepted {to}"));
+		let p = syntax_problem(&rust);
 		assert_eq!(p.file, PROGRAM);
 		assert_eq!((p.line, p.column), expected, "{to} {p:?}");
 	}

@@ -9,6 +9,7 @@ use crate::{Result, problem, source::OUTLINE, syntax::at};
 
 const DEPTH: usize = 64;
 pub(super) const CHAIN: usize = 160;
+pub(super) const SPLIT: &str = "split this expression into shorter statements or match arms";
 
 // Only the decision options are substituted into a library sentence.
 pub fn label(text: &str) -> bool {
@@ -81,6 +82,8 @@ struct Chain {
 	in_type: bool,
 	bars: bool,
 	after_operand: bool,
+	// After `matches`, the following conjunction is part of its operand.
+	matches: bool,
 }
 
 impl Chain {
@@ -99,7 +102,8 @@ impl Chain {
 				self.in_type = true;
 				return 1;
 			}
-			'<' if self.in_type || self.angles > 0 => self.angles += 1,
+			// A qualified path can start with an angle bracket in operand position.
+			'<' if self.in_type || self.angles > 0 || (!after_operand && !next('=')) => self.angles += 1,
 			'>' => {
 				self.angles = self.angles.saturating_sub(1);
 				self.in_type = false;
@@ -139,9 +143,9 @@ pub fn rust(tokens: TokenStream, depth: usize) -> Result<usize> {
 	measure(tokens, depth, false)
 }
 
-fn measure(tokens: TokenStream, depth: usize, parameters: bool) -> Result<usize> {
+fn measure(tokens: TokenStream, depth: usize, types: bool) -> Result<usize> {
 	let mut longest = 0;
-	let mut chain = Chain::default();
+	let mut chain = Chain { in_type: types, ..Chain::default() };
 	let tokens: Vec<_> = tokens.into_iter().collect();
 	let mut start = 0;
 	let mut i = 0;
@@ -158,8 +162,9 @@ fn measure(tokens: TokenStream, depth: usize, parameters: bool) -> Result<usize>
 				let block = group.delimiter() == Delimiter::Brace;
 				// Parsing a block also descends through the statement parser.
 				let extra = if block { 4 } else { 0 };
-				let params = signature && i == start + 2 && group.delimiter() == Delimiter::Parenthesis;
-				let child = extra + measure(group.stream(), depth + 1, params)?;
+				let type_list = group.delimiter() == Delimiter::Parenthesis
+					&& ((signature && i == start + 2) || chain.in_type || chain.angles > 0);
+				let child = extra + measure(group.stream(), depth + 1, type_list)?;
 				if block && depth == 0 {
 					// A function signature and its body are separate paths.
 					chain = Chain::default();
@@ -184,16 +189,17 @@ fn measure(tokens: TokenStream, depth: usize, parameters: bool) -> Result<usize>
 			TokenTree::Punct(p) => {
 				let c = p.as_char();
 				if c == ';' || (c == ',' && chain.angles == 0 && !chain.bars) {
-					chain = Chain::default();
+					chain = Chain { in_type: types, ..Chain::default() };
 					start = i + 1;
-				} else if (i == start || after_operand)
+				} else if !chain.matches
+					&& (i == start || after_operand)
 					&& clause(&tokens[i..]) == Some(c)
 					&& clause(&tokens[start..]) == Some(c)
 				{
 					chain = Chain { width: 1, ..Chain::default() };
 					i += 2;
 				} else {
-					let declaration = parameters || signature || matches!(first, TokenTree::Ident(id) if id == "let");
+					let declaration = types || signature || matches!(first, TokenTree::Ident(id) if id == "let");
 					i += chain.punctuation(c, &tokens[i + 1..], after_operand, declaration);
 				}
 			}
@@ -218,15 +224,23 @@ fn measure(tokens: TokenStream, depth: usize, parameters: bool) -> Result<usize>
 					chain.in_type = true;
 					chain.width += 1;
 				}
-				"if" | "else" | "match" | "let" | "return" | "break" | "yield" | "is" | "matches" | "implies"
-				| "assert" | "while" | "for" | "forall" | "exists" | "choose" | "move" => chain.width += 1,
-				_ => chain.after_operand = true,
+				"matches" => {
+					chain.matches = true;
+					chain.width += 1;
+				}
+				"if" | "else" | "match" | "let" | "return" | "break" | "yield" | "is" | "implies" | "assert"
+				| "while" | "for" | "forall" | "exists" | "choose" | "move" => chain.width += 1,
+				_ => {
+					// Adjacent words can be nested prefix expressions, e.g. become.
+					chain.width += usize::from(after_operand);
+					chain.after_operand = true;
+				}
 			},
 			TokenTree::Literal(_) => chain.after_operand = true,
 		}
 		longest = longest.max(chain.width + chain.child);
 		if longest > CHAIN {
-			return Err(at(token.span(), "split this expression into shorter statements or match arms"));
+			return Err(at(token.span(), SPLIT));
 		}
 		i += 1;
 	}
