@@ -234,7 +234,8 @@ async fn a_multiline_branch_is_quoted_in_the_goal() -> Outcome {
 	result.result.output.as_mut().unwrap()["values"]["branch"] = json!(branch);
 	p.submit_run(&held, &result, &random()).await?;
 	let decision = children(&o, &root.id).await?.remove(1);
-	assert!(decision.goal.contains("\n\nBranch:\n> one\n> two\n> three\n> four\n\nCommit "));
+	assert!(decision.goal.contains("\n\nBranch:\n> one\n> two\n> three\n> four"));
+	assert!(decision.goal.find("\nCommit ").unwrap() < decision.goal.find("\n\nBranch:").unwrap());
 	assert_eq!(decision.input.unwrap()["branch"], branch);
 	guild.clean().await
 }

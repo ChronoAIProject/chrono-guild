@@ -1318,15 +1318,21 @@ async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> O
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]
 async fn engineering() -> Outcome<(Guild, Office, ContractId, ContractVersion)> {
-	use guild_client::contract::common::Party;
 	let (guild, office) = setup(2).await?;
+	let (cid, version) = approve_engineering(&office).await?;
+	Ok((guild, office, cid, version))
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+async fn approve_engineering(office: &Office) -> Outcome<(ContractId, ContractVersion)> {
+	use guild_client::contract::common::Party;
 	let (id, person) = (&office.workspace.id, &office.person);
 	let source = CreateContract::BuiltIn { built_in: "chrono-harness-engineering".into() };
 	let cid = person.create_contract(id, &source, &random()).await?.id;
 	let version = person.get_contract_version(id, &cid, 1).await?;
 	let checker = office.agents[0].id.clone();
 	for n in 0..3 {
-		register(&office, n, json!({"capabilities":["command:test","command:safe","command:deployed"]})).await?;
+		register(office, n, json!({"capabilities":["command:test","command:safe","command:deployed"]})).await?;
 	}
 	let reviewers = [Party::Agent(office.agents[1].id.clone()), Party::Agent(office.agents[2].id.clone())];
 	let team = serde_json::from_value(
@@ -1346,7 +1352,7 @@ async fn engineering() -> Outcome<(Guild, Office, ContractId, ContractVersion)> 
 	let checks = version.outline.commands.iter().map(|c| (c.clone(), checker.clone())).collect();
 	let approval = ApproveContract { hash: version.hash.clone(), roles, checks };
 	person.approve_contract(id, &cid, 1, &approval).await?;
-	Ok((guild, office, cid, version))
+	Ok((cid, version))
 }
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]

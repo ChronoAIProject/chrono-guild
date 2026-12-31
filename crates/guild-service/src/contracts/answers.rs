@@ -479,13 +479,20 @@ impl Cx<'_> {
 	/// named one worker. Only the step itself has this restriction.
 	pub(crate) async fn approved_step_agents(&mut self, item: &StoredItem) -> Result<BTreeSet<AgentId>, Fault> {
 		let step = item.step.as_ref().ok_or_else(invalid)?;
+		let run: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &step.run_item_id)).await?.ok_or_else(invalid)?;
+		if run.erased {
+			return Ok(BTreeSet::new());
+		}
 		// A check has no role. Its command's fixed agent is set when the order is issued.
-		let assignment =
-			if step.kind == StepKind::Check { item.assignee.clone() } else { self.step_assignment(item).await? };
-		let assignment = assignment.ok_or_else(invalid)?;
-		let workers = match &assignment {
+		let assignment = match step.kind {
+			StepKind::Check => item.assignee.as_ref(),
+			_ => step.role.as_ref().and_then(|name| run.approval.roles.get(name)),
+		}
+		.ok_or_else(invalid)?;
+		let workers = match assignment {
 			Assignee::Department { id, role: Some(role) } => self.who_has_for_page(id, role).await?,
-			_ => members(self, &assignment).await?,
+			_ => members(self, assignment).await?,
 		};
 		Ok(workers
 			.into_iter()
@@ -524,6 +531,10 @@ impl Cx<'_> {
 		if let Some(name) = &link.role {
 			let doc: ContractRunDoc =
 				self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+			// Erasure closed the run and removed its approvals and history.
+			if doc.erased {
+				return Ok(exclusions);
+			}
 			let version = doc.version(self).await?;
 			let outline = &version.version.outline;
 			let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;

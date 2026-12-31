@@ -1,6 +1,9 @@
 //! Text for the worker. Only the display copy is shortened. The original
 //! values stay in the sealed work item and the briefing.
-use guild_contract::contracts::{Outline, StepOutline};
+use guild_contract::{
+	contracts::{NodeSubject, Outline, StepOutline},
+	lifecycle::Status,
+};
 use guild_contract_kit::kit::Order;
 use serde_json::Value;
 
@@ -62,6 +65,7 @@ pub(super) fn compose(
 	turn: &[Order],
 	index: usize,
 	needs: &Value,
+	priority: &str,
 	details: &str,
 ) -> String {
 	let mut goal = super::super::runs::instructions(&step.name, step.role.as_deref(), outline);
@@ -72,6 +76,7 @@ pub(super) fn compose(
 		goal.push_str(&format!("\n\nThis turn has {count} orders of this step. Yours is the {position}."));
 	}
 
+	goal.push_str(priority);
 	let mut values = vec![];
 	for need in &outline.needs {
 		if !needs[&need.name].is_null() {
@@ -177,47 +182,65 @@ pub(super) fn question(
 	outline: &Outline,
 	step: &StepOutline,
 	item: &crate::docs::StoredItem,
-	details: &str,
+	subject: &NodeSubject,
 	notes: super::evidence::Notes,
 	rounds: guild_contract_kit::kit::Rounds,
-	(root, needs): (&str, &Value),
+	(root, input): (&str, &Value),
 ) -> Result<String, super::Fault> {
 	let mut text = super::super::runs::instructions(&step.name, step.role.as_deref(), outline);
 	let key = &item.key;
 	let link = item.step.as_ref().ok_or_else(super::invalid)?;
 	let by = notes.author.as_ref().map_or_else(String::new, |by| format!(", by {by}"));
-	text.push_str(&format!("\n\nWhat it is about:\nOrder {}, {} ({key}){by}.", link.number, link.name));
+	text.push_str(&format!("\n\nWhat it is about:\nOrder {}, {} ({key}){by}", link.number, link.name));
+	let needs = &input["needs"];
 	let mut result = vec![];
-	if let Some(failure) = &item.failure {
-		result.push(Field::new(format!("\n{} failed:", link.name), quote(&failure.message), key));
-	} else if let Some(answer) = &item.result {
-		result.push(Field::new("\nSummary:".into(), quote(&answer.summary), key));
-		if let Some(values) = answer.output.as_ref().and_then(|o| o["values"].as_object()) {
-			let (commit, _) = super::revision(answer, &item.expected_values);
-			let mut branch = None;
-			for (name, v) in values {
-				if commit.is_some()
-					&& name == "branch"
-					&& let Some(value) = v.as_str()
-				{
-					let (separator, label) = branch_label(value);
-					branch = Some(Field::new(format!("\n\nBranch{separator}"), label, key));
-					continue;
-				}
-				if commit.is_some() && name == "commit" && v.as_str() == commit {
-					continue;
-				}
-				let label = if name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
-					format!("\n{name}:")
-				} else {
-					format!("\nValue {name:?}:")
-				};
-				result.push(Field::new(label, value(v), key));
-			}
-			result.extend(branch);
+	let mut more = String::new();
+	if let Some(answer) = super::completed(item) {
+		text.push_str(": completed.");
+		if let Some(commit) = &subject.commit {
+			text.push_str(&format!("\nCommit {commit}"));
 		}
+		result.push(Field::new("\nSummary:".into(), quote(&answer.summary), key));
+		let values = answer.output.as_ref().and_then(|o| o.get("values")).and_then(Value::as_object);
+		let mut extra = 0;
+		let mut branch =
+			input["branch"].as_str().map(|v| (v, if input["branch"] == needs["branch"] { root } else { key }));
+		for (name, v) in values.into_iter().flatten() {
+			let declared = item.expected_values.iter().find(|field| &field.name == name);
+			if (name == "commit" || declared.is_some_and(|f| f.kind == super::ValueType::Commit))
+				&& subject.commit.is_some()
+				&& v.as_str() == subject.commit.as_deref()
+			{
+				continue;
+			}
+			if name == "branch"
+				&& let Some(value) = v.as_str()
+			{
+				branch = Some((value, key));
+				continue;
+			}
+			if declared.is_some() || (name == "link" && v.is_string()) {
+				result.push(Field::new(format!("\n{name}:"), value(v), key));
+			} else {
+				extra += 1;
+			}
+		}
+		if let Some((branch, source)) = branch {
+			let (separator, label) = branch_label(branch);
+			result.push(Field::new(format!("\n\nBranch{separator}"), label, source));
+		}
+		more = match extra {
+			0 => String::new(),
+			1 => format!("\n1 more value is in {key}."),
+			_ => format!("\n{extra} more values are in {key}."),
+		};
+	} else if item.status == Status::Failed
+		&& let Some(failure) = &item.failure
+	{
+		text.push('.');
+		result.push(Field::new(format!("\n{} failed:", link.name), quote(&failure.message), key));
 	} else {
-		text.push_str(&format!("\n{} was {}.", link.name, crate::docs::word(item.status)));
+		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
 	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
@@ -226,8 +249,14 @@ pub(super) fn question(
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");
 	}
-	let mut findings: Vec<_> =
-		notes.findings.into_iter().map(|f| Field::new(format!("\n{}\nFindings:", f.line), f.text, f.key)).collect();
+	let mut findings: Vec<_> = notes
+		.findings
+		.into_iter()
+		.map(|f| {
+			let label = if f.text.is_empty() { format!("\n{}", f.line) } else { format!("\n{}\nFindings:", f.line) };
+			Field::new(label, f.text, f.key)
+		})
+		.collect();
 	let mut earlier = String::new();
 	for keys in &notes.earlier {
 		earlier.push_str(&format!("\nEarlier round: see {keys}."));
@@ -244,7 +273,8 @@ pub(super) fn question(
 		}
 	}
 	let purpose = if inputs.is_empty() { "" } else { "\n\nWhat this run is for:" };
-	let fixed = [&text, details, &found, &earlier, purpose].iter().map(|s| s.chars().count()).sum::<usize>();
+	// Keep the verdicts and the commit in a long question. Only the field texts can shrink.
+	let fixed = [&text, &more, &found, &earlier, purpose].iter().map(|s| s.chars().count()).sum::<usize>();
 	let size = inputs.iter().chain(&result).chain(&findings).map(Field::size).sum::<usize>();
 	let mut excess = (size + fixed).saturating_sub(MAX);
 	trim(&mut inputs, &mut excess, true);
@@ -254,16 +284,90 @@ pub(super) fn question(
 	result.reverse();
 
 	let join = |fields: Vec<Field>| fields.into_iter().map(|f| f.label + &f.text).collect::<String>();
-	let mut parts = [join(result) + details, found + &join(findings) + &earlier, purpose.to_owned() + &join(inputs)];
-	// Even just labels and verdicts can exceed the limit in a large outline.
-	// Leave room for each section, including the last one.
-	for (part, source) in parts.iter_mut().zip([key.as_str(), key, root]).rev() {
-		let size = part.chars().count();
-		let cut = excess.min(size.saturating_sub(512));
-		if cut > 0 {
-			*part = shorten(part, size - cut, source);
-			excess -= cut;
+	// Many short input names alone can fill a page. Point to the root for
+	// the remaining inputs without cutting the result or any verdict line.
+	let mut omitted = String::new();
+	if excess > 0 {
+		omitted = format!("\n… (see {root}, input.needs)");
+		excess += omitted.chars().count();
+		while excess > 0
+			&& let Some(field) = inputs.pop()
+		{
+			excess = excess.saturating_sub(field.size());
 		}
 	}
-	Ok(text + &parts.concat())
+	Ok(text + &join(result) + &more + &found + &join(findings) + &earlier + purpose + &join(inputs) + &omitted)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::evidence::{Finding, Notes};
+	use super::*;
+	use guild_contract_kit::kit::Rounds;
+	use serde_json::json;
+
+	#[test]
+	fn a_full_page_keeps_each_verdict_and_the_commit() {
+		let id = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
+		let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
+		let at = "2026-12-22T10:00:00Z";
+		let mut inputs = json!({"needs":{}});
+		let mut needs = vec![];
+		for i in 0..256 {
+			let name = format!("{i:064}");
+			needs.push(json!({"name":name,"type":"text","required":true}));
+			inputs["needs"][name] = json!("i".repeat(56));
+		}
+		let rest = 32 * 1024 - inputs.to_string().len();
+		inputs["needs"][format!("{:064}", 0)] = json!("i".repeat(56 + rest));
+		assert_eq!(inputs.to_string().len(), 32 * 1024);
+		let mut fields = vec![];
+		let mut values = json!({});
+		for i in 0..30 {
+			let name = format!("{i:064}");
+			fields.push(json!({"name":name,"type":"text"}));
+			values[name] = json!("v".repeat(2000));
+		}
+		let commit = "a".repeat(64);
+		values["commit"] = json!(commit);
+		let outline: Outline = serde_json::from_value(json!({
+			"name":"Edit","roles":[],"needs":needs,"commands":[],"states":[],
+			"limits":{"steps":40,"at_once":4,"days":7},
+			"steps":[{"name":"Write","kind":"work","number":1,"gives":fields},
+				{"name":"Take over?","kind":"decide","number":2,"options":["Yes","No"]}]
+		}))
+		.unwrap();
+		let item = serde_json::from_value(json!({
+			"id":id,"key":"TS-3","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Write",
+			"step":{"name":"Write","kind":"work","number":1,"run_item_id":id},
+			"goal":"Write","acceptance_criteria":[],"status":"completed","holds":[],"priority":"normal","labels":[],
+			"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
+			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
+			"returns":0,"handoffs":0,"usage":{"input_tokens":0,"output_tokens":0},"created_at":at,"updated_at":at,
+			"expected_values":fields,"result":{"summary":"Done","output":{"values":values}}
+		}))
+		.unwrap();
+		let subject = NodeSubject { of: "1".into(), digest: None, commit: Some(commit.clone()) };
+		let mut notes = Notes::default();
+		notes.earlier = vec!["TS-12, TS-13".into(), "TS-8, TS-9".into(), "TS-4, TS-5".into()];
+		let verdict = |n| format!("- Check (TS-{n}), by \"checker\": did not pass. Exit code 1.");
+		for n in 20..24 {
+			notes.findings.push(Finding {
+				line: verdict(n),
+				key: format!("TS-{n}"),
+				text: "f".repeat(20_000),
+				green: false,
+			});
+		}
+		let rounds = Rounds { used: 3, limit: 3 };
+		let page = question(&outline, &outline.steps[1], &item, &subject, notes, rounds, ("TS-1", &inputs)).unwrap();
+		assert!(page.chars().count() <= MAX);
+		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
+		assert_eq!(page.matches("… (see TS-3)").count(), 30);
+		for n in 20..24 {
+			assert!(page.contains(&verdict(n)) && page.contains(&format!("… (see TS-{n})")));
+		}
+		assert_eq!(page.matches("Earlier round:").count(), 3);
+		assert!(page.contains("What this run is for:") && page.contains("… (see TS-1, input.needs)"));
+	}
 }

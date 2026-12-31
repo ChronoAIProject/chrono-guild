@@ -158,7 +158,9 @@ impl Cx<'_> {
 	/// For an agent list, read the workspace's bounded set of active departments
 	/// once. The same walk and role checks then use only that directory.
 	pub(crate) async fn who_has_for_page(&mut self, id: &DepartmentId, role: &str) -> Result<Vec<Party>, Fault> {
-		let active = Query::default().is("active", self.workspace_id().as_str());
+		// A lower limit after a restart must never hide an existing department.
+		let batch_size = Some(self.app.limits.departments_per_workspace.max(1));
+		let active = Query { batch_size, ..Query::default() }.is("active", self.workspace_id().as_str());
 		let directory: Vec<DepartmentDoc> = self.tx.find(active).await?;
 		if !directory.iter().any(|d| d.department.id == *id && d.department.state == Lifecycle::Active) {
 			return Ok(vec![]);

@@ -22,15 +22,15 @@ pub(super) struct Finding {
 }
 
 impl Notes {
-	pub fn for_worker(self, details: &mut String) {
-		for decision in self.decisions {
+	pub fn for_worker(&self, details: &mut String) {
+		for decision in &self.decisions {
 			details.push_str("\n\n");
-			details.push_str(&decision);
+			details.push_str(decision);
 		}
 		if !self.findings.is_empty() {
 			details.push_str("\n\nWhat was found about it:");
 		}
-		for finding in self.findings {
+		for finding in &self.findings {
 			details.push('\n');
 			details.push_str(&finding.line);
 			if !finding.green && !finding.text.is_empty() {
@@ -45,29 +45,34 @@ fn finding(step: &StepOutline, what: &What, item: &StoredItem, by: Option<&str>)
 	let (verdict, green) = match what {
 		What::Checked { passed, .. } => (if *passed { "passed" } else { "did not pass" }, *passed),
 		What::Reviewed { approved, .. } => (if *approved { "approved" } else { "not approved" }, *approved),
+		What::Failed if item.status == Status::Canceled => ("canceled", false),
+		What::Failed if item.status == Status::Rejected => ("rejected", false),
 		What::Failed => ("could not run", false),
 		_ => return Err(invalid()),
 	};
 	let by = by.map_or_else(|| "no worker reported".into(), |name| format!("by {name}"));
 	let key = item.key.clone();
 	let mut line = format!("- {} ({key}), {by}: {verdict}.", step.name);
-	let text = if let Some(why) = &item.failure {
+	let text = if item.status == Status::Failed
+		&& let Some(why) = &item.failure
+	{
 		goal::quote(&why.message)
-	} else if let Some(result) = &item.result {
+	} else if let Some(result) = completed(item) {
 		let values = result.output.as_ref().and_then(|o| o.get("values"));
 		if step.kind == StepKind::Check
 			&& let Some(values) = values
 		{
 			if values["timed_out"] == true {
 				line.push_str(" Timed out.");
-			} else if let Some(exit) = values["exit_code"].as_u64() {
+			}
+			if let Some(exit) = values["exit_code"].as_u64() {
 				line.push_str(&format!(" Exit code {exit}."));
 			}
 		}
 		let findings = values.and_then(|v| v["findings"].as_str()).filter(|s| !s.is_empty());
 		goal::quote(findings.unwrap_or(&result.summary))
 	} else {
-		format!(" {}.", word(item.status))
+		String::new()
 	};
 	Ok(Finding { line, text, key, green })
 }
@@ -179,44 +184,38 @@ impl ContractRunDoc {
 			));
 		}
 		if question && next.release.is_none() {
-			notes.earlier = self.earlier_rounds(cx, outline, &orders, target).await?;
+			notes.earlier = self.earlier_rounds(cx, &orders, target).await?;
 		}
 		Ok(notes)
 	}
 
-	// Follow only the repair's dependencies. Older answers belong to
-	// other subjects, so give their item keys, never their verdicts here.
-	async fn earlier_rounds(
-		&self,
-		cx: &mut Cx<'_>,
-		outline: &Outline,
-		orders: &[Order],
-		mut i: usize,
-	) -> Result<Vec<String>, Fault> {
-		let mut rounds = vec![];
-		while phase(outline, self.steps[i].phase) == Some("Repairing") {
-			let Some(Order::Work { after, .. }) = orders.get(i) else { break };
-			let mut previous = None;
-			let mut items = vec![];
+	// Follow the dependencies across a merge as well as a repair. Each
+	// earlier work result and the orders used with it form one round.
+	async fn earlier_rounds(&self, cx: &mut Cx<'_>, orders: &[Order], target: usize) -> Result<Vec<String>, Fault> {
+		let mut rounds = std::collections::BTreeMap::<usize, BTreeSet<usize>>::new();
+		let mut pending = BTreeSet::from([target]);
+		while let Some(i) = pending.pop_last() {
+			let Some(Order::Work { after, .. }) = orders.get(i) else { continue };
 			for q in after {
 				let j = q.0.checked_sub(1).ok_or_else(invalid)? as usize;
-				let saved = self.steps[..i].get(j).ok_or_else(invalid)?;
-				items.push(&saved.item);
-				if matches!(orders[j], Order::Work { .. }) {
-					previous = Some(j);
-				}
+				let work = match orders[..i].get(j).ok_or_else(invalid)? {
+					Order::Work { .. } => j,
+					Order::Check { of, .. } | Order::Review { of, .. } | Order::Decide { of, .. } => {
+						of.0.checked_sub(1).filter(|&n| (n as usize) < j).ok_or_else(invalid)? as usize
+					}
+					Order::End { .. } => return Err(invalid()),
+				};
+				pending.insert(work);
+				rounds.entry(work).or_default().extend([work, j]);
 			}
-			let Some(j) = previous else { break };
-			rounds.push(items);
-			i = j;
 		}
-		let keys: Vec<_> = rounds.iter().flatten().map(|id| within(&self.workspace_id, *id)).collect();
-		cx.tx.load::<ItemDoc>(keys).await?;
+		let items = rounds.values().flatten().map(|&i| within(&self.workspace_id, &self.steps[i].item));
+		cx.tx.load::<ItemDoc>(items.collect::<Vec<_>>()).await?;
 		let mut earlier = vec![];
-		for items in rounds {
+		for round in rounds.into_values().rev() {
 			let mut keys = vec![];
-			for id in items {
-				keys.push(cx.item(id).await?.item.key.clone());
+			for i in round {
+				keys.push(cx.item(&self.steps[i].item).await?.item.key.clone());
 			}
 			earlier.push(keys.join(", "));
 		}

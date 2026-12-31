@@ -440,15 +440,28 @@ async fn may_start_matches_routing_claims_and_ordinary_assignments() -> Outcome 
 async fn may_start_reads_the_departments_once_for_the_whole_page() -> Outcome {
 	let line = Line::listening(mongodb_port()).await?;
 	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
-	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url), ("GUILD_CONTRACTS", "true".into())]).await?;
+	let settings = vec![
+		("GUILD_MONGODB_URL", url),
+		("GUILD_CONTRACTS", "true".into()),
+		("GUILD_MAX_DEPARTMENTS_PER_WORKSPACE", "150".into()),
+	];
+	let guild = Guild::with(1, settings).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let o = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
 	let (step, _) = department_step(&o, &guild, StepKind::Review, ArchiveBelow).await?;
 	let mut costs = vec![];
-	for size in [3, 15] {
-		for n in 3..size {
+	let mut registered = 3;
+	for (size, more) in [(3, 0), (15, 0), (15, 100)] {
+		for i in 0..more {
+			let input = serde_json::from_value(
+				json!({"name":format!("Team {i}"),"leader":leads(&agent(&o)), "routing":"open"}),
+			)?;
+			o.person.create_department(&o.workspace.id, &input, &random()).await?;
+		}
+		for n in registered..size {
 			register(&o, n, json!({})).await?;
 		}
+		registered = size;
 		line.heard();
 		let query = AgentQuery {
 			may_start_for: Some(StartFor::WorkItem(step.id.clone())),
@@ -462,11 +475,37 @@ async fn may_start_reads_the_departments_once_for_the_whole_page() -> Outcome {
 		let heard = line.heard();
 		let page = heard.iter().rfind(|q| q.what == "find agents" && q.limit == Some(88));
 		let tx = page.and_then(|q| q.transaction.as_ref()).ok_or("no transaction read the agents")?;
-		let reads = heard.iter().filter(|q| q.transaction.as_ref() == Some(tx) && q.what.starts_with("find "));
+		let departments =
+			heard.iter().find(|q| q.transaction.as_ref() == Some(tx) && q.what == "find departments").unwrap();
+		assert_eq!(departments.command().get_i32("batchSize")?, 150);
+		let reads = heard
+			.iter()
+			.filter(|q| q.transaction.as_ref() == Some(tx) && (q.what.starts_with("find ") || q.what == "getMore"));
 		let reads: Vec<_> = reads.map(|q| q.what.clone()).collect();
 		assert_eq!(reads.iter().filter(|s| *s == "find departments").count(), 1, "{reads:?}");
 		costs.push(reads);
 	}
-	assert_eq!(costs[0], costs[1]);
+	for reads in &costs[1..] {
+		assert_eq!(costs[0], *reads);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn may_start_after_erasure_keeps_the_list_but_has_no_approved_worker() -> Outcome {
+	let (guild, o) = setup(1).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let bob = another_writer(&guild, &o, &cid).await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	let draft_step = children(&o, &root.id).await?.remove(0);
+	bob.submit_run(&take(&bob, &draft_step).await?, &draft(), &random()).await?;
+	let items = children(&o, &root.id).await?;
+	erase_bob(&guild, &o).await?;
+	for step in &items {
+		for mark in marks(&o, p, step).await? {
+			assert!(!mark.allowed && mark.obstacles.contains(&StartObstacle::NotApprovedForStep));
+		}
+	}
 	guild.clean().await
 }

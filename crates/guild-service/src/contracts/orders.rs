@@ -67,9 +67,15 @@ fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&
 	if ids.any(|other| Some(other) != commit) { (None, true) } else { (commit, false) }
 }
 
+// A spend decision can leave a submission on a canceled or rejected item.
+fn completed(item: &StoredItem) -> Option<&Submission> {
+	item.result.as_ref().filter(|_| item.status == Status::Completed)
+}
+
 // A new result may name another branch or keep the branch it received.
 fn describe(
 	details: &mut String,
+	priority: &mut String,
 	input: &mut Value,
 	target: &ItemDoc,
 	subject: &NodeSubject,
@@ -78,7 +84,7 @@ fn describe(
 	input["subject"] = json!(subject);
 	let item = &target.item;
 	let name = &item.step.as_ref().ok_or_else(invalid)?.name;
-	let values = item.result.as_ref().and_then(|r| r.output.as_ref()).and_then(|v| v.get("values"));
+	let values = completed(item).and_then(|r| r.output.as_ref()).and_then(|v| v.get("values"));
 	if matches!(kind, StepKind::Check | StepKind::Review) {
 		details.push_str(&format!("\n\nAbout the result of order {}, {name}.", subject.of));
 		if let Some(failure) = &item.failure {
@@ -100,6 +106,9 @@ fn describe(
 		let returned = values.and_then(|v| v["branch"].as_str());
 		let branch = returned.or_else(|| source["branch"].as_str()).or_else(|| source["needs"]["branch"].as_str());
 		input["commit"] = json!(commit);
+		if !priority.is_empty() {
+			priority.insert_str(0, &format!("\n\nCommit {commit}"));
+		}
 		if let Some(branch) = branch {
 			input["branch"] = json!(branch);
 			let from_needs = input["branch"] == input["needs"]["branch"];
@@ -109,8 +118,7 @@ fn describe(
 			if !fits {
 				input.as_object_mut().ok_or_else(invalid)?.remove("branch");
 			}
-			// A decision budgets a returned branch just like any other result value.
-			if kind != StepKind::Decide || returned.is_none() {
+			if kind != StepKind::Decide {
 				let (separator, label) = goal::branch_label(branch);
 				if fits && label.chars().count() <= 8_000 {
 					details.push_str(&format!("\n\nBranch{separator}{label}"));
@@ -123,7 +131,9 @@ fn describe(
 				}
 			}
 		}
-		details.push_str(&format!("\n\nCommit {commit}"));
+		if kind != StepKind::Decide && priority.is_empty() {
+			details.push_str(&format!("\n\nCommit {commit}"));
+		}
 	}
 	if matches!(kind, StepKind::Check | StepKind::Review)
 		&& let Some(values) = values
@@ -279,6 +289,7 @@ impl ContractRunDoc {
 		let order = &turn.new[index];
 		let step = step_of(outline, order)?;
 		let mut details = String::new();
+		let mut priority = String::new();
 		let mut wanted = item(&step.name);
 		wanted.parent_id = Some(root.item.id.clone());
 		wanted.project_id = root.item.project_id.clone();
@@ -295,7 +306,7 @@ impl ContractRunDoc {
 			Order::Review { of, .. } | Order::Decide { of, .. } | Order::Check { of, .. } => {
 				let (target, subject) = self.result(cx, *of).await?;
 				if let Some(name) = &step.run
-					&& target.item.result.as_ref().is_some_and(|r| revision(r, &target.item.expected_values).1)
+					&& completed(&target.item).is_some_and(|r| revision(r, &target.item.expected_values).1)
 				{
 					return Err(Fault::field(
 						format!("/checks/{name}"),
@@ -331,24 +342,27 @@ impl ContractRunDoc {
 			// A work order can build on a text decision too. Only commit-bearing
 			// dependencies have a pinned subject in the stored work order.
 			let pinned = step.kind != StepKind::Work || subject.commit.is_some();
-			if pinned {
-				describe(&mut details, &mut input, &target, &subject, step.kind)?;
+			let notes = if step.kind == StepKind::Check {
+				evidence::Notes::default()
+			} else {
+				boxed(|| self.evidence_for(cx, outline, &subject, step, &input["needs"])).await?
+			};
+			if step.kind != StepKind::Decide {
+				notes.for_worker(&mut priority);
 			}
-			if step.kind != StepKind::Check {
-				let notes = boxed(|| self.evidence_for(cx, outline, &subject, step, &input["needs"])).await?;
-				if step.kind == StepKind::Decide {
-					wanted.goal = goal::question(
-						outline,
-						step,
-						&target.item,
-						&details,
-						notes,
-						turn.rounds,
-						(&root.item.key, &input["needs"]),
-					)?;
-				} else {
-					notes.for_worker(&mut details);
-				}
+			if pinned {
+				describe(&mut details, &mut priority, &mut input, &target, &subject, step.kind)?;
+			}
+			if step.kind == StepKind::Decide {
+				wanted.goal = goal::question(
+					outline,
+					step,
+					&target.item,
+					&subject,
+					notes,
+					turn.rounds,
+					(&root.item.key, &input),
+				)?;
 			}
 			pinned.then_some(subject)
 		} else {
@@ -382,7 +396,7 @@ impl ContractRunDoc {
 			wanted.expected_values.push(expected("commit", ValueType::Commit));
 		}
 		if step.kind != StepKind::Decide {
-			wanted.goal = goal::compose(outline, step, &turn.new, index, &input["needs"], &details);
+			wanted.goal = goal::compose(outline, step, &turn.new, index, &input["needs"], &priority, &details);
 		}
 		wanted.input = Some(input);
 		wanted.assignee = Some(assignee.clone());

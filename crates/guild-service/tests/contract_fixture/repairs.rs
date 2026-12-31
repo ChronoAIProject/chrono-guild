@@ -1,5 +1,8 @@
 #[path = "parts.rs"]
 mod parts;
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[path = "rounds.rs"]
+mod rounds;
 
 use super::*;
 use guild_client::contract::{
@@ -1101,11 +1104,11 @@ async fn the_goal_identifies_each_review_and_what_to_repair_and_approve() -> Out
 	p.submit_run(&take(p, &repair).await?, &build("b"), &random()).await?;
 	let vote = children(&o, &root.id).await?.remove(4);
 	assert!(vote.goal.starts_with(&format!(
-		"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 4, Repair ({}), by \"alice\".\nSummary: Ready",
-		repair.key
+		"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 4, Repair ({}), by \"alice\": completed.\nCommit {}\nSummary: Ready",
+		repair.key, "b".repeat(40)
 	)));
 	assert!(vote.goal.contains("\nlink: https://example.org/b"));
-	assert!(vote.goal.contains(&format!("\n\nBranch \"one\"\n\nCommit {}", "b".repeat(40))));
+	assert!(vote.goal.contains("\n\nBranch \"one\""));
 	assert!(vote.goal.ends_with(needs));
 	assert!(!vote.goal.contains("Review the change"));
 	choose(&o, &vote, "Publish").await?;
