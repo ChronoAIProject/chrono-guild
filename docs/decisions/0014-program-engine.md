@@ -25,21 +25,26 @@ The high 32 bits of a result give the byte count and the low 32 give the address
 Words are unsigned 64-bit integers in little-endian order. Both addresses and both lengths must be multiples of eight.
 The host checks the full range before each copy. It must still check the meaning of every state and order against the outline before acting.
 
-Cache up to eight validated modules per engine, keyed by SHA-256 and frame limit.
+Cache up to eight validated modules per engine and at most 4 MiB of module bytes in total.
+Key each entry by SHA-256 and frame limit. Evict the oldest entries until both limits hold.
+Hosts that retain their own module handles should also cap them at 4 MiB in total.
+One byte of module can take up to about 47 bytes in memory after translation.
 Wasmi sets the frame limit when it translates a module. Each call gets its own store, instance and fuel.
 An async host shares one bounded pool across loads and calls. It takes a worker permit before dispatch to Tokio
 and holds it until the blocking work ends, even if the caller stops waiting. A full queue refuses new work.
 
 ## What a call can spend
 
-The [contract limits](../../crates/program-engine/src/limits.rs) cap a module at 2 MiB and input and output at 64 KiB each.
+The [contract limits](../../crates/program-engine/src/limits.rs) cap a module at 1 MiB and input and output at 64 KiB each.
 Translation has a bounded cost. A module can declare up to 1,000 types, 1,024 locals per function,
 100,000 locals in all and 4,096 entries across all element segments.
+Disable the multi-value proposal. Functions and blocks can return at most one value and loops take no parameters.
+More block results increase both translated code size and execution work in ways that module size and fuel miss.
 
 One instance has at most 16 MiB of memory and one table of at most 4,096 elements.
 Growth beyond a policy or declared maximum traps. A request beyond the 32-bit address range
 returns `-1` under WebAssembly rules before the limiter runs. Running out of fuel during growth
-gives `Steps`. A host allocation failure gives `HostMemory`. Keep it out of program history.
+gives `Steps`. A host allocation failure during translation or execution gives `HostMemory` and stays out of program history.
 The stack holds up to 1,024 frames and 2 MiB of values. A caller can lower the limits.
 The input function and the chosen entry point share 250 million units of fuel without a refill.
 Wasmi charges its default operator costs, including local initialization and bulk memory operations.

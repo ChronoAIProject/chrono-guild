@@ -179,7 +179,7 @@ fn callers_can_only_reduce_the_policy() {
 		Limits {
 			fuel: 250_000_000,
 			memory: 16 << 20,
-			program: 2 << 20,
+			program: 1 << 20,
 			input: 65536,
 			answer: 65536,
 			output: 65536,
@@ -340,6 +340,17 @@ fn exhausted_at_the_contract_ceiling() {
 
 fn load_extra(extra: &str) -> Result<(), Error> {
 	Engine::new()?.load(&wasm(&contract(extra, "i32.const 0", "i64.const 0"))).map(drop)
+}
+
+#[test]
+fn reject_multiple_results_and_loop_parameters() {
+	for extra in [
+		"(func (result i32 i32) i32.const 0 i32.const 0)",
+		"(func (block (result i32 i32) i32.const 0 i32.const 0) drop drop)",
+		"(func i32.const 0 (loop (param i32) drop))",
+	] {
+		assert_eq!(load_extra(extra), Err(Error::InvalidModule), "{extra}");
+	}
 }
 
 #[test]
