@@ -1,8 +1,3 @@
-#![cfg_attr(
-	feature = "code",
-	allow(clippy::result_large_err, reason = "Exercise the public error type with both mismatch entries")
-)]
-
 use std::{sync::Barrier, thread};
 
 use program_engine::{Engine, Error, Export, Limits, Run};
@@ -173,6 +168,10 @@ fn callers_can_only_reduce_the_policy() {
 		answer: u64::MAX,
 		output: u64::MAX,
 		depth: u32::MAX,
+		#[cfg(feature = "code")]
+		log_lines: u32::MAX,
+		#[cfg(feature = "code")]
+		log_bytes: u64::MAX,
 	};
 	assert_eq!(large.contract(), POLICY);
 	assert_eq!(
@@ -185,6 +184,10 @@ fn callers_can_only_reduce_the_policy() {
 			answer: 65536,
 			output: 65536,
 			depth: 1024,
+			#[cfg(feature = "code")]
+			log_lines: 0,
+			#[cfg(feature = "code")]
+			log_bytes: 0,
 		}
 	);
 }

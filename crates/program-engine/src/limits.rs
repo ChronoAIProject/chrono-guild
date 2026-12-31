@@ -8,7 +8,7 @@ const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
 pub(crate) const TABLE_ELEMENTS: usize = 4096;
 
-/// Byte counts, except for fuel and the number of WebAssembly call frames.
+/// Byte counts, except for fuel, WebAssembly call frames and log lines.
 /// A caller may lower any limit. Larger values never raise a policy maximum.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Limits {
@@ -20,6 +20,18 @@ pub struct Limits {
 	pub answer: u64,
 	pub output: u64,
 	pub depth: u32,
+	/// Code only. Zero disables logging. Contracts omit both fields.
+	#[cfg(feature = "code")]
+	#[serde(default, skip_serializing_if = "is_zero")]
+	pub log_lines: u32,
+	#[cfg(feature = "code")]
+	#[serde(default, skip_serializing_if = "is_zero")]
+	pub log_bytes: u64,
+}
+
+#[cfg(feature = "code")]
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+	*value == T::default()
 }
 
 impl Limits {
@@ -31,11 +43,22 @@ impl Limits {
 		answer: 64 * KIB,
 		output: 64 * KIB,
 		depth: 1024,
+		#[cfg(feature = "code")]
+		log_lines: 0,
+		#[cfg(feature = "code")]
+		log_bytes: 0,
 	};
 
 	#[cfg(feature = "code")]
-	pub const CODE: Self =
-		Self { memory: 64 * MIB, program: 32 * KIB, answer: MIB, output: 256 * KIB, ..Self::CONTRACT };
+	pub const CODE: Self = Self {
+		memory: 64 * MIB,
+		program: 32 * KIB,
+		answer: MIB,
+		output: 256 * KIB,
+		log_lines: 16,
+		log_bytes: KIB,
+		..Self::CONTRACT
+	};
 
 	#[cfg(feature = "code")]
 	pub fn code(self) -> Self {
@@ -56,6 +79,10 @@ impl Limits {
 			answer: self.answer.min(max.answer),
 			output: self.output.min(max.output),
 			depth: self.depth.min(max.depth),
+			#[cfg(feature = "code")]
+			log_lines: self.log_lines.min(max.log_lines),
+			#[cfg(feature = "code")]
+			log_bytes: self.log_bytes.min(max.log_bytes),
 		}
 	}
 

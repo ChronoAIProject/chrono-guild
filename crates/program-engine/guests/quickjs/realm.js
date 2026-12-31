@@ -30,4 +30,6 @@
     }
   }
   freeze(input);
+  freeze(bindings);
+  Object.freeze(console);
 })();

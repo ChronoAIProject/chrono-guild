@@ -11,11 +11,6 @@
 //! history. Replay checks up to 1,024 entries with separate 4 MiB budgets for
 //! answers (including rejections) and for request names and arguments.
 
-#![cfg_attr(
-	feature = "code",
-	allow(clippy::result_large_err, reason = "Mismatch carries both history entries in the public replay API")
-)]
-
 const _: () = assert!(usize::BITS == 64);
 
 #[cfg(feature = "code")]
@@ -28,7 +23,7 @@ mod replay;
 pub use {
 	code::CodeId,
 	json::{Json, parse_json},
-	replay::{Entry, Language, Outcome, Program, Request},
+	replay::{Entry, Fault, Language, Outcome, Program, Replay, Request},
 };
 
 mod limits;
@@ -121,26 +116,14 @@ pub enum Error {
 	#[error("answer too large")]
 	AnswerSize,
 	#[cfg(feature = "code")]
-	#[error("request limit exceeded")]
-	RequestLimit,
-	#[cfg(feature = "code")]
 	#[error("invalid JSON data")]
 	InvalidJson,
-	#[cfg(feature = "code")]
-	#[error("unsupported TypeScript syntax")]
-	UnsupportedSyntax,
-	#[cfg(feature = "code")]
-	#[error("program error at {line}:{column}")]
-	Program { message: String, line: u32, column: u32 },
 	#[cfg(feature = "code")]
 	#[error("prelude error at {line}:{column}")]
 	Prelude { message: String, line: u32, column: u32 },
 	#[cfg(feature = "code")]
 	#[error("replay diverged at entry {entry}")]
-	Mismatch { entry: usize, recorded: Option<Entry>, actual: Option<Entry> },
-	#[cfg(feature = "code")]
-	#[error("program stalled")]
-	Stalled,
+	Mismatch { entry: usize, recorded: Option<Box<Entry>>, actual: Option<Box<Entry>> },
 	#[error("guest trapped")]
 	Trap,
 }

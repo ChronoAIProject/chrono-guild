@@ -148,4 +148,6 @@ The release run also exercises the full fuel budget.
 The [guest guide](../crates/program-engine/guests/README.md) gives the build and test commands for the optional
 `code` feature. The [replay suite](../crates/program-engine/tests/code_replay.rs) checks history prefixes,
 out-of-order answers, the first difference, isolation, limits, original source positions and fuel.
+It verifies the log and open request numbers even after a fault, and counts the full size of a cut result.
+In release it also replays all 51 prefixes of a run with 50 serial answers.
 The same CI job checks guest hashes and runs the contract tests with the feature off and on.

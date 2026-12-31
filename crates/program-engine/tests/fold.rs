@@ -1,8 +1,3 @@
-#![cfg_attr(
-	feature = "code",
-	allow(clippy::result_large_err, reason = "Exercise the public error type with both mismatch entries")
-)]
-
 use program_engine::{Engine, Error, Export, Limits, Run};
 
 const FOLD: &[u8] = include_bytes!("fixtures/fold.wasm");
