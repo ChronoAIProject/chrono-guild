@@ -96,10 +96,10 @@ There can be at most 38 answers and 39 orders including the final one. Nothing f
 The seven-day limit cannot guarantee that anyone will answer.
 
 The host must authenticate participants, make sure that the approver is a person, enforce role exclusions, bind
-commands to runners and keep results fixed through review, voting, merge and testing. It gives one answer to each
-order and decides whether a failure is a negative answer or work that could not run. The proofs cannot establish
-whether the reviews were thorough, the commands tested the right conditions, the merge actually happened or the merged
-commit contains the approved version.
+commands to runners and keep results fixed through review, voting, merge and testing. It gives at most one answer to
+each open order and none to the final one. It decides whether a failure is a negative answer or work that could not
+run. The proofs cannot establish whether the reviews were thorough, the commands tested the right conditions, the
+merge actually happened or the merged commit contains the approved version.
 The contract ends at the test system. It does not release to production.
 
 ## Check this version

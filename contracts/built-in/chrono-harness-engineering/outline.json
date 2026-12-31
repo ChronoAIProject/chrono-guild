@@ -23,8 +23,8 @@
     {"number": 4, "name": "Check whether a person must approve", "kind": "check", "run": "safe"},
     {"number": 5, "name": "Review the change", "kind": "review", "role": "reviewer"},
     {"number": 6, "name": "Repair", "kind": "work", "role": "builder", "gives": [
-      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the repaired change for review."},
-      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the new commit to check and review."}
+      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the change for review."},
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the commit to check and review. It is a new one if you changed anything."}
     ]},
     {"number": 7, "name": "Merge this change? No ends the run.", "kind": "decide", "role": "approver", "options": ["No", "Yes"], "release": "Yes"},
     {"number": 8, "name": "Merge", "kind": "work", "role": "merger", "gives": [
