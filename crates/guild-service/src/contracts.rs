@@ -202,11 +202,10 @@ fn submission(
 			}
 			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
 			Clean::default().name("/outline/name", &parsed.name)?;
+			parsed.steps.iter().try_for_each(|step| Clean::default().name("/outline", &step.name))?;
 			let mut phases = BTreeSet::new();
 			for (i, state) in parsed.states.iter().enumerate() {
-				if state.name.trim().is_empty() {
-					return Err(Fault::field("/outline", "each state needs a nonblank name"));
-				}
+				Clean::default().name("/outline", &state.name)?;
 				let phase = state.library_phase();
 				// A submitted null and an omitted phase both deserialize as None.
 				if value["states"][i].get("phase").is_some() && (state.phase.is_none() || phase.is_none()) {

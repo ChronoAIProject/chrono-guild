@@ -160,6 +160,9 @@ pub fn parse(json: &str) -> Result<Outline> {
 	}
 	for (i, s) in o.steps.iter().enumerate() {
 		let keys = &locations.steps[i];
+		if let Some(problem) = name_problem(&s.name) {
+			return Err(at(json, keys["name"], &format!("the step name {problem}")));
+		}
 		if let Some(&offset) = keys.get("gives")
 			&& (s.kind != StepKind::Work || s.gives.len() > 30)
 		{
@@ -216,8 +219,8 @@ pub fn parse(json: &str) -> Result<Outline> {
 	let mut phases = BTreeMap::new();
 	for (i, s) in o.states.iter().enumerate() {
 		let keys = &locations.states[i];
-		if s.name.trim().is_empty() {
-			return Err(at(json, keys["name"], "a state name cannot be blank"));
+		if let Some(problem) = name_problem(&s.name) {
+			return Err(at(json, keys["name"], &format!("the state name {problem}")));
 		}
 		if let Some(&offset) = keys.get("phase") {
 			if s.phase.as_deref().is_none_or(|p| p.trim().is_empty()) {
