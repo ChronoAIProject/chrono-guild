@@ -134,7 +134,7 @@ fn both_sides_check_word_alignment_overflow_and_memory_bounds() {
 		assert_eq!(call(address, length, output, size), Err(Error::BadAbi));
 	}
 	assert_eq!(call(65528, 8, 65528, 8).unwrap().value, [0; 8]);
-	assert_eq!(call(65536, 0, 65536, 0).unwrap().value, []);
+	assert!(call(65536, 0, 65536, 0).unwrap().value.is_empty());
 	assert_eq!(call(0, u32::MAX, 0, 8), Err(Error::OutputSize));
 }
 
@@ -168,6 +168,10 @@ fn callers_can_only_reduce_the_policy() {
 		answer: u64::MAX,
 		output: u64::MAX,
 		depth: u32::MAX,
+		#[cfg(feature = "code")]
+		log_lines: u32::MAX,
+		#[cfg(feature = "code")]
+		log_bytes: u64::MAX,
 	};
 	assert_eq!(large.contract(), POLICY);
 	assert_eq!(
@@ -180,6 +184,10 @@ fn callers_can_only_reduce_the_policy() {
 			answer: 65536,
 			output: 65536,
 			depth: 1024,
+			#[cfg(feature = "code")]
+			log_lines: 0,
+			#[cfg(feature = "code")]
+			log_bytes: 0,
 		}
 	);
 }

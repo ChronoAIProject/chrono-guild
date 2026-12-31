@@ -242,6 +242,27 @@ async fn a_signed_message_creates_work_once() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_hook_keeps_the_numbers_in_a_check() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let id = &office.workspace.id;
+	let made = office.person.create_trigger(id, &hook(&office), &random()).await?;
+	let secret = made.signing_secret.ok_or("no secret")?.secret;
+	let body = r#"{"check":{"run":"test","with":{"n":1e5,"big":18446744073709551617}}}"#;
+	let call = Message { signed: body, sent: body, ..message(&made.trigger.id, &secret, "numbers") };
+	let item = send(&guild, call).await?.map_err(|e| format!("{e:?}"))?.work_item_id.ok_or("no work")?;
+	let key = random();
+	for _ in 0..2 {
+		let (_, input) = office
+			.worker(0)
+			.claim_work_item_with_input::<Box<serde_json::value::RawValue>>(id, &item, &claim(None), &key)
+			.await?;
+		assert_eq!(input.unwrap().get(), body);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_id_of_a_message_counts_for_seven_days() -> Outcome {
 	let guild = Guild::start(1).await?;
 	let office = open(&guild, 1).await?;

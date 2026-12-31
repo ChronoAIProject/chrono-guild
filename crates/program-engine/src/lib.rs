@@ -5,8 +5,26 @@
 //! An async host should share a [BlockingPool] across loads and calls. Save
 //! [Engine::contract_id] in the first history entry and [Run::steps] on each
 //! call. Compare results on every replay and fuel only for the same meter.
+//!
+//! The optional `code` feature adds stateless JavaScript and TypeScript replay.
+//! The host must set a transport byte limit before reading or deserializing a
+//! history. Replay checks up to 1,024 entries with separate 4 MiB budgets for
+//! answers (including rejections) and for request names and arguments.
 
 const _: () = assert!(usize::BITS == 64);
+
+#[cfg(feature = "code")]
+mod code;
+#[cfg(feature = "code")]
+mod json;
+#[cfg(feature = "code")]
+mod replay;
+#[cfg(feature = "code")]
+pub use {
+	code::CodeId,
+	json::Data,
+	replay::{Entry, Fault, Language, Outcome, Program, Replay, Request},
+};
 
 mod limits;
 mod module;
@@ -94,6 +112,21 @@ pub enum Error {
 	OutputSize,
 	#[error("stack limit exceeded")]
 	Depth,
+	#[cfg(feature = "code")]
+	#[error("answer too large")]
+	AnswerSize,
+	#[cfg(feature = "code")]
+	#[error("total answer size exceeded")]
+	TotalAnswerSize,
+	#[cfg(feature = "code")]
+	#[error("invalid JSON data")]
+	InvalidJson,
+	#[cfg(feature = "code")]
+	#[error("prelude error at {line}:{column}")]
+	Prelude { message: String, line: u32, column: u32 },
+	#[cfg(feature = "code")]
+	#[error("replay diverged at entry {entry}")]
+	Mismatch { entry: usize, recorded: Option<Box<Entry>>, actual: Option<Box<Entry>> },
 	#[error("guest trapped")]
 	Trap,
 }

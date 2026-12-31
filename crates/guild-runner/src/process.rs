@@ -19,6 +19,9 @@ pub struct Mark {
 	first: Option<First>,
 	/// Where the program works. Commands that outlive it are found by this.
 	folder: PathBuf,
+	/// An owner's folder may also contain unrelated processes.
+	#[serde(default)]
+	shared: bool,
 	/// A word in the environment of the program and of all that it starts, for commands that left the folder.
 	pub tag: String,
 }
@@ -32,6 +35,7 @@ struct First {
 
 /// The variable with that word.
 pub const TAG: &str = "GUILD_RUNNER_PROGRAM";
+pub const COMMAND_TAG: &str = "RUNNER_COMMAND";
 
 struct Seen {
 	parent: i32,
@@ -102,24 +106,58 @@ async fn inside(folder: &Path) -> io::Result<Vec<i32>> {
 
 /// Processes with this word. macOS hides the environment of its own programs.
 async fn tagged(tag: &str) -> io::Result<Vec<i32>> {
-	let word = format!("{TAG}={tag}");
+	let words = [TAG, COMMAND_TAG].map(|name| format!("{name}={tag}"));
 	if cfg!(target_os = "linux") {
 		let has = |entry: io::Result<std::fs::DirEntry>| {
 			let entry = entry.ok()?;
 			let environment = std::fs::read(entry.path().join("environ")).ok()?;
-			environment.split(|byte| *byte == 0).any(|one| one == word.as_bytes()).then_some(())?;
+			environment
+				.split(|byte| *byte == 0)
+				.any(|one| words.iter().any(|word| one == word.as_bytes()))
+				.then_some(())?;
 			entry.file_name().to_str()?.parse().ok()
 		};
 		return Ok(std::fs::read_dir("/proc")?.filter_map(has).collect());
 	}
 	let all = read("ps", &["-axEwwo", "pid=,command="]).await?;
-	let mine = all.lines().filter(|line| line.split_whitespace().any(|part| part == word));
+	let mine = all.lines().filter(|line| line.split_whitespace().any(|part| words.iter().any(|word| part == word)));
 	Ok(mine.filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect())
 }
 
 impl Mark {
 	pub fn new(folder: &Path, tag: String) -> io::Result<Self> {
-		Ok(Self { first: None, folder: folder.canonicalize()?, tag })
+		Ok(Self { first: None, folder: folder.canonicalize()?, shared: false, tag })
+	}
+
+	pub async fn start(
+		mut command: Command,
+		known: &crate::state::Folder,
+		folder: &Path,
+		tag: String,
+		shared: bool,
+	) -> Result<(Child, Self), crate::settings::Failure> {
+		command.current_dir(folder).kill_on_drop(true).process_group(0);
+		// On the disk before it starts. If this program dies now, the next one must know what to end.
+		let mut mark = Mark::new(folder, tag)?;
+		mark.shared = shared;
+		known.put_process(&mark)?;
+		let mut child = match command.spawn() {
+			Ok(child) => child,
+			Err(error) => {
+				known.done_process(&mark)?;
+				return Err(format!("{:?}: {error}", command.as_std().get_program()).into());
+			}
+		};
+		// A short-lived program can already be gone. Its pipes still hold what it said.
+		if let Err(error) = mark.is(&child).await
+			&& !matches!(child.try_wait(), Ok(Some(_)))
+		{
+			mark.kill().await?;
+			known.done_process(&mark)?;
+			return Err(error.into());
+		}
+		known.put_process(&mark)?;
+		Ok((child, mark))
 	}
 
 	/// The program has started.
@@ -134,7 +172,8 @@ impl Mark {
 	/// Sends a signal to the program and to everything that it started. A program gives its commands
 	/// process groups and sessions of their own, so the group of the first process is not enough.
 	async fn signal(&self, signal: Signal) -> io::Result<usize> {
-		let (inside, tagged) = tokio::try_join!(inside(&self.folder), tagged(&self.tag))?;
+		let orphans = async { if self.shared { Ok(vec![]) } else { inside(&self.folder).await } };
+		let (inside, tagged) = tokio::try_join!(orphans, tagged(&self.tag))?;
 		let all = list().await?;
 		let mut family = vec![];
 		if let Some(First { pid, started }) = &self.first

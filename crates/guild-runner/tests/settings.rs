@@ -3,12 +3,16 @@
 use std::{fs, process::Command};
 
 fn check(name: &str, settings: &str) -> (bool, String) {
+	start(name, settings, &["--check"])
+}
+
+fn start(name: &str, settings: &str, args: &[&str]) -> (bool, String) {
 	let folder = std::env::temp_dir().join(format!("guild-runner-settings-{}-{name}", std::process::id()));
 	fs::create_dir_all(&folder).unwrap();
 	let path = folder.join("guild-runner.toml");
 	fs::write(&path, settings).unwrap();
 	let mut runner = Command::new(env!("CARGO_BIN_EXE_guild-runner"));
-	let output = runner.args(["--check", "--settings"]).arg(path).env("CODEX_HOME", &folder).output().unwrap();
+	let output = runner.args(args).arg("--settings").arg(path).env("CODEX_HOME", &folder).output().unwrap();
 	fs::remove_dir_all(folder).unwrap();
 	(output.status.success(), String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap())
 }
@@ -91,4 +95,73 @@ fn the_check_says_what_personal_settings_bring_in() {
 	// Nobody signed in there.
 	let said = says("codex", GOOD);
 	assert!(said.contains("Codex finds no sign-in in ") && said.contains("codex/auth.json"), "{said}");
+}
+
+#[test]
+fn commands_belong_to_one_agent_and_take_no_model_settings() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let table = r#"
+[agents.commands.full-tests]
+run = ["echo", "all"]
+[agents.commands.other]
+run = ["./no-such-file"]
+timeout_seconds = 86400
+"#;
+	let (works, said) = check("commands", &format!("{settings}access = \"read\"\n{table}"));
+	assert!(works && said.contains("full-tests") && said.contains("other"), "{said}");
+	assert_eq!(said.matches("not an executable file").count(), 1, "{said}");
+	let list = |n| (0..n).map(|i| format!("[agents.commands.{i:056}]\nrun = [\"echo\"]\n")).collect::<String>();
+	let (works, said) = check("most", &format!("{settings}{}", list(50)));
+	assert!(works && said.matches("Command ").count() == 50, "{said}");
+	let (works, said) = check("too-many", &format!("{settings}{}", list(51)));
+	assert!(!works && said.contains("at most 50 commands"), "{said}");
+	for field in [
+		"model = \"m\"",
+		"arguments = []",
+		"sign_in_arguments = []",
+		"skills = \".\"",
+		"personal_settings = false",
+		"instructions = \"\"",
+	] {
+		let (works, said) = check("refused", &format!("{settings}{field}\n{table}"));
+		assert!(!works && said.contains(field.split_once(' ').unwrap().0), "{field}: {said}");
+	}
+	for (from, to) in [
+		("86400", "0"),
+		("86400", "86401"),
+		("full-tests", "\"a b\""),
+		("full-tests", &"a".repeat(57)),
+		("[\"echo\", \"all\"]", "[]"),
+		("\"echo\"", "\"\""),
+	] {
+		let (works, said) = check("wrong", &format!("{settings}{}", table.replace(from, to)));
+		assert!(!works, "{from} to {to}: {said}");
+	}
+}
+
+#[test]
+fn a_commands_agent_needs_a_command() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	for args in [&["--check"][..], &[]] {
+		let (works, said) = start("empty", &settings, args);
+		assert!(!works && said.contains("at least one command"), "{said}");
+	}
+}
+
+#[test]
+fn a_check_looks_for_a_relative_program_in_the_command_folder() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let table = "[agents.commands.test]\nrun = [\"../../scripts/check.sh\"]\ntimeout_seconds = 28800\n";
+	let (works, said) = check("empty-folder", &format!("{settings}{table}"));
+	assert!(works && said.contains("not an executable file"), "{said}");
+	let table = format!(
+		"[agents.commands.test]\nrun = [\"./check.sh\"]\nfolder = \"{}/../../scripts\"\ntimeout_seconds = 28800",
+		env!("CARGO_MANIFEST_DIR")
+	);
+	for checkout in ["runner", "command"] {
+		let (works, said) = check("kept-folder", &format!("{settings}{table}\ncheckout = \"{checkout}\""));
+		assert!(works && said.contains("runs `./check.sh`"), "{said}");
+	}
+	let (works, _) = check("unknown-checkout", &format!("{settings}{table}\ncheckout = \"other\""));
+	assert!(!works);
 }

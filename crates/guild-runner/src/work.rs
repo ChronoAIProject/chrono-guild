@@ -1,5 +1,7 @@
 //! One run, from the claim to the result.
 
+mod commands;
+
 use std::{
 	collections::{HashSet, VecDeque},
 	sync::Arc,
@@ -141,12 +143,20 @@ pub async fn work(
 ) -> Result<(), Failure> {
 	let machine = &runner.machine;
 	let (id, item_id) = (run.held.workspace_id.clone(), run.work_item.clone());
+	let commands = agent.program == crate::settings::Program::Commands;
+	if commands && again {
+		let release =
+			Release { reason: "The command was interrupted".into(), counts: false, continuation: None, usage: None };
+		machine.results.keep(&run, Call::Release(release)).await?;
+		return Ok(machine.folder.done_run(&run.held.run_id)?);
+	}
 	let task = Task::Work(run.held.clone());
 	let expected = run.briefing.as_ref().map_or_else(Vec::new, |briefing| briefing.work_item.expected_values.clone());
 	let desk = Desk::new(&machine.folder, run.agent.clone(), id.clone(), Some(item_id.clone()), task, expected);
 	let lease = Lease::keep(machine, &run, desk.clone(), agent.shown_model(), claimed, ended.clone());
 	lease.say(|said| said.usage = run.used);
-	let path = machine.folder.work(&item_id, agent.repository.as_deref());
+	let path =
+		if commands { machine.folder.check() } else { machine.folder.work(&item_id, agent.repository.as_deref()) };
 	let worktree = Worktree::new(path, agent.repository.as_deref(), item_id.as_str());
 	let begin = async {
 		let item = match &run.briefing {
@@ -159,6 +169,9 @@ pub async fn work(
 		};
 		// Another agent of this machine may still be on its way out.
 		let alone = machine.folders.lock(&worktree.path).await;
+		if commands {
+			return Ok::<_, Failure>((item, alone, false));
+		}
 		let (opened, base) = (worktree.clone(), agent.base.clone());
 		// Git goes on to its end, also if this run does not.
 		tokio::spawn(async move { opened.open(&base).await }).await??;
@@ -211,16 +224,36 @@ pub async fn work(
 		took: 0,
 		settled: false,
 	};
-	working.all(again, &ended, &mut news).await
+	let end = if commands {
+		let end = working.command(&ended).await;
+		if working.worktree.path.exists()
+			&& let Err(error) = working.worktree.forget().await
+		{
+			tracing::warn!(%error, "the command folder stays");
+		}
+		if matches!(end, Ok(End::Halted)) {
+			// The last heartbeat revokes the run. Only release it if the workspace resumed before that.
+			tokio::select! {
+				() = over(&ended) => Ok(End::Over),
+				() = machine.halted.until(&id, false) => end,
+				() = stop(&mut stopping) => Ok(End::Stopping),
+			}
+		} else {
+			end
+		}
+	} else {
+		working.model(again, &ended, &mut news).await
+	};
+	working.end(end.unwrap_or_else(|error| End::Broken(error.to_string()))).await
 }
 
 impl Working<'_> {
-	async fn all(
+	async fn model(
 		&mut self,
 		again: bool,
 		ended: &watch::Sender<bool>,
 		news: &mut mpsc::UnboundedReceiver<News>,
-	) -> Result<(), Failure> {
+	) -> Result<End, Failure> {
 		let same_program = format!("{:?}", self.agent.program).to_lowercase();
 		let earlier = self.run.briefing.as_ref().and_then(|briefing| briefing.continuation.as_deref());
 		let earlier = earlier.and_then(|text| serde_json::from_str::<Continuation>(text).ok());
@@ -247,7 +280,10 @@ impl Working<'_> {
 			let first = self.first(again);
 			end = self.session(first, ended, news).await;
 		}
-		let end = end.unwrap_or_else(|error| End::Broken(error.to_string()));
+		end
+	}
+
+	async fn end(&mut self, end: End) -> Result<(), Failure> {
 		let run = self.run.held.run_id.clone();
 		tracing::info!(%run, end = ?end, "the run ended");
 		match end {
@@ -687,6 +723,9 @@ impl Working<'_> {
 
 	/// The files of a run that ends without a result stay on the branch too.
 	async fn save_files(&self) {
+		if self.agent.program == crate::settings::Program::Commands {
+			return;
+		}
 		if let Err(error) = self.commit(format!("Unfinished work on {}", self.item.key)).await {
 			tracing::warn!(%error, "the files could not be committed");
 		}

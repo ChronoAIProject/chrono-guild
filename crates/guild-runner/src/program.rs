@@ -115,31 +115,14 @@ impl Program {
 		let mut command = match start.agent.program {
 			settings::Program::Claude => claude::command(&start, &own)?,
 			settings::Program::Codex => codex::command(&start)?,
+			settings::Program::Commands => return Err("a commands agent has no model session".into()),
 		};
 		// An agent can change every file in the folder that this names, so it is never a shared one.
 		command.env("TMPDIR", own.temporary()).env(TAG, &tag);
-		command.args(&start.agent.sign_in_arguments).args(&start.agent.arguments);
-		command.current_dir(start.folder).kill_on_drop(true);
-		command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-		// On the disk before it starts. If this program dies now, the next one must know what to end.
-		let mut mark = Mark::new(start.folder, tag)?;
-		start.known.put_process(&mark)?;
-		let mut child = match command.spawn() {
-			Ok(child) => child,
-			Err(error) => {
-				start.known.done_process(&mark)?;
-				return Err(format!("{:?}: {error}", command.as_std().get_program()).into());
-			}
-		};
-		// A short-lived program can already be gone. Its pipes still hold what it said.
-		if let Err(error) = mark.is(&child).await
-			&& !matches!(child.try_wait(), Ok(Some(_)))
-		{
-			mark.kill().await?;
-			start.known.done_process(&mark)?;
-			return Err(error.into());
-		}
-		start.known.put_process(&mark)?;
+		command.args(start.agent.sign_in_arguments.as_deref().unwrap_or_default());
+		command.args(start.agent.arguments.as_deref().unwrap_or_default());
+		command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+		let (mut child, mark) = Mark::start(command, start.known, start.folder, tag, false).await?;
 		let (tell, texts) = mpsc::unbounded_channel();
 		let (say, said) = mpsc::channel(256);
 		let input = child.stdin.take().expect("it was asked for");
@@ -157,6 +140,7 @@ impl Program {
 				drop(tokio::spawn(claude::drive(input, output, texts, say, start.tools.checking)))
 			}
 			settings::Program::Codex => drop(tokio::spawn(codex::drive(input, output, texts, say, begin))),
+			settings::Program::Commands => unreachable!(),
 		}
 		Ok(Self { child, own, known: start.known.clone(), mark, tell, said })
 	}
@@ -228,7 +212,50 @@ async fn check_start(start: Start<'_>, until: impl Future<Output = ()>) -> bool 
 
 /// What a person should know about an agent before it starts.
 pub fn notes(agent: &settings::Agent) -> Result<Vec<String>, Failure> {
-	let sign_in = match (agent.program, agent.personal_settings) {
+	let sign_in = match (agent.program, agent.personal_settings.unwrap_or_default()) {
+		(settings::Program::Commands, _) => {
+			let executable = |command: &settings::Command| {
+				let word = &command.run[0];
+				let folder = match (&command.folder, command.checkout) {
+					// An empty folder gets its files from the repository at the first checkout.
+					(Some(path), settings::Checkout::Runner)
+						if path.read_dir().is_ok_and(|mut d| d.next().is_none()) =>
+					{
+						agent.repository.as_ref()
+					}
+					(Some(path), _) => Some(path),
+					(None, settings::Checkout::Runner) => agent.repository.as_ref(),
+					(None, settings::Checkout::Command) => None,
+				};
+				let file = |path: &Path| {
+					let path = if path.is_absolute() {
+						path.to_owned()
+					} else if let Some(folder) = folder {
+						folder.join(path)
+					} else {
+						// A fresh empty folder, whatever the runner's current folder contains.
+						return false;
+					};
+					path.is_file() && rustix::fs::access(&path, rustix::fs::Access::EXEC_OK).is_ok()
+				};
+				if word.contains('/') {
+					return file(Path::new(word));
+				}
+				std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| file(&dir.join(word)))
+			};
+			return Ok(agent
+				.commands
+				.iter()
+				.map(|(name, command)| {
+					let word = &command.run[0];
+					if executable(command) {
+						format!("Command `{name}` runs `{word}`")
+					} else {
+						format!("Command `{name}`: `{word}` is not an executable file")
+					}
+				})
+				.collect());
+		}
 		(settings::Program::Claude, true) => Some(claude::brings_in()),
 		(settings::Program::Codex, true) => Some(codex::brings_in()),
 		(settings::Program::Codex, false) => codex::no_sign_in(),
@@ -285,9 +312,13 @@ fn program(path: &Path) -> Command {
 	] {
 		command.env_remove(name);
 	}
+	without_guild(&mut command);
+	command
+}
+
+pub fn without_guild(command: &mut Command) {
 	// The person can hand these to `token_command` alone.
 	for (name, _) in std::env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GUILD_")) {
 		command.env_remove(name);
 	}
-	command
 }

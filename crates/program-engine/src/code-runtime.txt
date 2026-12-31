@@ -1,0 +1,3 @@
+indexmap v2.15.0 [default,std]
+ryu-js v1.0.4 []
+serde_json v1.0.157 [alloc,default,float_roundtrip,indexmap,preserve_order,std]

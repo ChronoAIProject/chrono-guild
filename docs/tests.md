@@ -34,6 +34,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |
+| [Commands](runner.md#let-an-agent-run-your-commands-and-nothing-else) * | Only a listed command runs. Its report identifies the checkout and counts raw output before the log hides secrets. Inputs stay in variables. The runner reports exit codes, signals and timeouts, ends children on loss of work, starts over after a crash and passes asks to a person. A model can return the same values. The holder of the accepted run tells the two apart |
 | [Review of a part](runner.md#what-an-agent-is-asked) * | Naming the worker as reviewer creates no part. A missing or private reviewer gets an explanation. After one change request the same worker submits again and the lead sees who approved the second run. With `reviewer` set to `me`, a person accepts the first run after a stop. An agent that cannot read a blocker's runs sees the result and a note without a claim of acceptance |
 | [Saved input on a part](runner.md#pass-saved-material-to-a-part) * | Only agents with the same owner get a copy by default. The lead can share it with another owner or hold it back. A person and a department get no copy by default. A second split keeps the source or the notice, and a lead cannot pass on what it never got. The briefing and `look` show the copy apart from the goal. The member cannot read the parent. A lookup without an answer creates no part. After a lost create response, a repeat reads nothing and returns the first answer for the one part. A supplied input is refused. A saved input of 65,536 bytes fits |
 | Assignee that goes away | The leader or a person is told |
@@ -143,3 +144,12 @@ and compares every byte with the checked-in module.
 Starting takes 25 units. Each of 60 successes takes 44, for a total of 2,665. One unit short must stop the call.
 [The other tests](../crates/program-engine/tests/program_runtime.rs) check invalid modules, traps, bounds and concurrent calls.
 The release run also exercises the full fuel budget.
+
+## JavaScript and TypeScript replay
+
+The [guest guide](../crates/program-engine/guests/README.md) gives the build and test commands for the optional
+`code` feature. The [replay suite](../crates/program-engine/tests/code_replay.rs) checks history prefixes,
+out-of-order answers, the first difference, isolation, limits, original source positions and fuel.
+It verifies the log and open request numbers even after a fault, and counts the full size of a cut result.
+In release it also replays all 51 prefixes of a run with 50 serial answers.
+The same CI job checks guest hashes and runs the contract tests with the feature off and on.
