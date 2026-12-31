@@ -1761,7 +1761,9 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: Close = cx.body()?;
 	let doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
-	if open_decision(&doc.item).is_some() {
+	let withdraws = wanted.outcome == CloseAs::Canceled
+		&& matches!(&who, Who::Member(member) if member.id == doc.item.originator);
+	if open_decision(&doc.item).is_some() && !withdraws {
 		cx.need_member(&who)?;
 	}
 	let cause = match wanted.outcome {
