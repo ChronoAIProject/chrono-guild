@@ -86,6 +86,7 @@ ids! {
 	ProjectId "prj" "Identifies a project.";
 	RuntimeId "rtm" "Identifies a runtime: a product or machine that runs agents.";
 	AgentId "agt" "Identifies an agent registered in one workspace.";
+	ContractId "ctr" "Identifies a contract in a workspace.";
 	WorkItemId "wrk" "Identifies a work item.";
 	RunId "run" "Identifies one claim of a work item and the attempt that follows.";
 	AskId "ask" "Identifies something put to one agent or person that needs one answer.";
