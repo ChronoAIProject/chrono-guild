@@ -33,6 +33,7 @@ use crate::{
 const _: () = assert!(guild_contract_kit::wire::FORMAT_VERSION == 1);
 
 mod answers;
+pub(crate) use answers::Exclusions;
 mod facts;
 pub mod graph;
 mod history;
@@ -315,6 +316,36 @@ fn independence_error(field: String, message: impl Into<String>) -> Fault {
 	fault
 }
 
+// Neither a fixed reviewer nor a check agent can do any of the work,
+// including parts assigned after approval. A department names no worker yet.
+fn fixed_reviewers<'a>(
+	outline: &Outline,
+	roles: &'a BTreeMap<String, Assignee>,
+	checks: &'a BTreeMap<String, AgentId>,
+) -> Result<Vec<(&'a str, String)>, Fault> {
+	let mut fixed = Vec::new();
+	for step in &outline.steps {
+		let (field, worker) = match step.kind {
+			StepKind::Review => {
+				let name = step.role.as_ref().ok_or_else(runs::invalid)?;
+				let worker = roles.get(name).ok_or_else(runs::invalid)?;
+				if matches!(worker, Assignee::Department { .. }) {
+					continue;
+				}
+				(format!("/roles/{name}"), crate::docs::assignee_id(worker))
+			}
+			StepKind::Check => {
+				let name = step.run.as_ref().ok_or_else(runs::invalid)?;
+				let worker = checks.get(name).ok_or_else(runs::invalid)?;
+				(format!("/checks/{name}"), worker.as_str())
+			}
+			_ => continue,
+		};
+		fixed.push((worker, field));
+	}
+	Ok(fixed)
+}
+
 async fn assignments(
 	cx: &mut Cx<'_>,
 	who: &Who,
@@ -392,20 +423,7 @@ async fn assignments(
 			work.insert(crate::docs::assignee_id(worker), name);
 		}
 	}
-	for step in &outline.steps {
-		let (field, worker) = match step.kind {
-			StepKind::Review => {
-				let name = step.role.as_ref().ok_or_else(runs::invalid)?;
-				let worker = roles.get(name).ok_or_else(runs::invalid)?;
-				(format!("/roles/{name}"), crate::docs::assignee_id(worker))
-			}
-			StepKind::Check => {
-				let name = step.run.as_ref().ok_or_else(runs::invalid)?;
-				let worker = checks.get(name).ok_or_else(runs::invalid)?;
-				(format!("/checks/{name}"), worker.as_str())
-			}
-			_ => continue,
-		};
+	for (worker, field) in fixed_reviewers(outline, roles, checks)? {
 		if let Some(name) = work.get(worker) {
 			return Err(independence_error(field, format!("choose someone who does not do the work of {name}")));
 		}

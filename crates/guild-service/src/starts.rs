@@ -11,6 +11,8 @@ use guild_contract::{
 };
 
 use crate::{
+	boxed::boxed,
+	contracts::Exclusions,
 	cx::{Cx, Who},
 	docs::{ConnectionDoc, KeyUseDoc, within},
 	fault::Fault,
@@ -25,9 +27,7 @@ pub struct WorkToGive {
 	/// Whether the caller may give work at all.
 	may_give: bool,
 	originator: MemberId,
-	reviewers: BTreeSet<String>,
-	/// Whoever did what the work checks.
-	did_it: BTreeSet<String>,
+	excluded: Exclusions,
 	requires_values: bool,
 }
 
@@ -83,11 +83,13 @@ impl Cx<'_> {
 			StartFor::WorkItem(id) => Some(self.seen(who, id, "may_start_for").await?),
 		};
 		let originator = self.originator(who, item.as_ref(), subject, "originator_subject").await?;
-		let reviewers = match &item {
-			Some(doc) => self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?,
-			None => BTreeSet::new(),
-		};
-		let did_it = self.who_did(item.as_ref().and_then(|doc| doc.item.checks_id.as_ref())).await?;
+		let mut excluded = Exclusions::default();
+		if let Some(doc) = &item {
+			let (reviewers, step) = self.reviewers_and_step(&doc.item.review, doc.item.parent_id.as_ref()).await?;
+			excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
+			excluded.reviewers.extend(reviewers);
+			excluded.checked.extend(self.who_did(doc.item.checks_id.as_ref()).await?);
+		}
 		let requires_values = item.as_ref().is_some_and(|doc| requires_values(&doc.item.expected_values));
 		let may_give = match who {
 			Who::Member(member) => member.role >= Role::Member,
@@ -95,7 +97,7 @@ impl Cx<'_> {
 				item.is_some() || connection.scopes.contains(&Scope::WorkCreate)
 			}
 		};
-		Ok(Some(WorkToGive { may_give, originator, reviewers, did_it, requires_values }))
+		Ok(Some(WorkToGive { may_give, originator, excluded, requires_values }))
 	}
 
 	/// All read at once.
@@ -154,18 +156,25 @@ impl Cx<'_> {
 		let idle = self.idle(&all).await?;
 		let workspace = &self.workspace().workspace;
 		let closed = workspace.state == Lifecycle::Archived || workspace.stopped.is_some();
+		// The page already has each agent's owner. Resolve the workspace owner at most once.
+		let workspace_owner = if work.excluded.compares_owners() {
+			self.effective_owner(AgentOwner::Workspace).await?
+		} else {
+			AgentOwner::Workspace
+		};
 		let mut marks = Vec::with_capacity(agents.len());
 		for (agent, out) in agents.iter().zip(left_out) {
 			let archived = agent.state == AgentState::Archived;
 			let away = away.contains(&agent.id);
 			let may_work = reached.connection(agent).is_some_and(ConnectionDoc::may_work);
+			let owner = if agent.owner == AgentOwner::Workspace { &workspace_owner } else { &agent.owner };
 			let found = [
 				(closed, StartObstacle::Workspace),
 				(archived, StartObstacle::Archived),
 				(out.giver || !work.may_give, StartObstacle::Giver),
 				(out.originator, StartObstacle::Originator),
-				(work.reviewers.contains(agent.id.as_str()), StartObstacle::Reviewer),
-				(work.did_it.contains(agent.id.as_str()), StartObstacle::WorkedOnIt),
+				(work.excluded.excludes_role(agent.id.as_str(), owner), StartObstacle::Reviewer),
+				(work.excluded.checked.contains(agent.id.as_str()), StartObstacle::WorkedOnIt),
 				(idle.contains(&agent.id), StartObstacle::Owner),
 				(work.requires_values && !agent.returns_values(), StartObstacle::Values),
 				(!agent.takes_work, StartObstacle::TakesNoWork),

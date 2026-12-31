@@ -37,9 +37,8 @@ pub(crate) struct StepWorkers {
 }
 
 impl StepWorkers {
-	pub fn on_parts<'a>(&'a self, step: &'a WorkItemId) -> impl Iterator<Item = &'a Party> {
-		let assigned = self.assigned.iter().filter_map(move |(id, who)| (id != step).then_some(who));
-		self.parts.values().chain(assigned)
+	pub fn assigned_and_parts(&self) -> impl Iterator<Item = &Party> {
+		self.assigned.values().chain(self.parts.values())
 	}
 
 	fn busy(&self) -> BTreeSet<String> {
@@ -116,7 +115,7 @@ impl Cx<'_> {
 					group.ran(who, step != &id);
 				}
 			}
-			let agents = workers.iter().flat_map(|(step, g)| g.on_parts(step).chain(&g.holder));
+			let agents = workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder));
 			let keys = agents
 				.filter_map(|p| match p {
 					Party::Agent(id) => Some(within(&self.workspace_id(), id)),
@@ -194,7 +193,10 @@ impl Cx<'_> {
 
 	/// A named worker changed or somebody took a department's offer. Checks of any ancestor may change too.
 	pub async fn workers_changed(&mut self, doc: &ItemDoc, run: Option<&Run>) -> Result<(), Fault> {
-		let mut step = doc.item.step.as_ref().map(|_| doc.item.id.clone());
+		// During issue the step link is attached just after create. If preparing
+		// the batch already read the tree, record its new named orders too.
+		let issuing = doc.item.depth == 1 && self.contract_workers.contains_key(&doc.item.root_id);
+		let mut step = (doc.item.step.is_some() || issuing).then(|| doc.item.id.clone());
 		let (mut id, mut parent) = (doc.item.id.clone(), doc.item.parent_id.clone());
 		loop {
 			self.checked_trees.remove(&id);
@@ -262,15 +264,6 @@ impl Cx<'_> {
 			boxed(|| self.check_part(&step, &party, field)).await?;
 		}
 		Ok(())
-	}
-
-	/// Whoever is named to review the work or something above it.
-	pub async fn reviewers(
-		&mut self,
-		review: &ReviewPolicy,
-		parent: Option<&WorkItemId>,
-	) -> Result<BTreeSet<String>, Fault> {
-		Ok(self.reviewers_and_step(review, parent).await?.0)
 	}
 
 	/// Find the order on the same walk that checks the reviewers of ordinary work.
