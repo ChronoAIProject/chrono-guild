@@ -243,8 +243,8 @@ mod tests {
 		let names = crate::syntax::parse(&fs::read_to_string(root.join("contract.rs")).unwrap()).unwrap();
 		let mut report = serde_json::json!({
 			"verus":{"version":VERUS},
-			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":3},
-			"func-details":{"contract_logic::contract::start":{},"contract_logic::contract::next":{}}
+			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":4},
+			"func-details":{"contract_logic::contract::start":{},"contract_logic::contract::next":{},"contract_logic::contract::outline":{}}
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
@@ -285,8 +285,8 @@ mod tests {
 		let files = [("lib.rs", "pub mod contract;"), (PROGRAM, rust)];
 		let report = serde_json::json!({
 			"verus":{"version":VERUS},
-			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":3},
-			"func-details":{"contract_logic::contract::start":{},"contract_logic::contract::next":{},"contract_logic::contract::one_order":{}}
+			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":4},
+			"func-details":{"contract_logic::contract::start":{},"contract_logic::contract::next":{},"contract_logic::contract::outline":{},"contract_logic::contract::one_order":{}}
 		});
 		let verifier = |report: &str| {
 			script(

@@ -81,6 +81,9 @@ const CALLS: &[&str] = &[
 	"text_rank",
 	"prior",
 	"allowed",
+	"release_choice",
+	"stopped_turn",
+	"decision_refused",
 	"red",
 	"release",
 	"uses",
@@ -103,6 +106,7 @@ const CALLS: &[&str] = &[
 	"every_edge",
 	"once",
 	"sent_prefix",
+	"received_prefix",
 	"valid",
 	"output",
 	"command",
@@ -173,6 +177,21 @@ fn author_name(id: &syn::Ident) -> Result<()> {
 				| "optional"
 				| "mark"
 				| "state_words"
+				| "AnswerFacts"
+				| "Identity"
+				| "projects"
+				| "projects_identity"
+				| "latest_work"
+				| "permitted"
+				| "frozen"
+				| "still_fresh"
+				| "received"
+				| "valid_batch"
+				| "encode_state_frame"
+				| "decode_state_frame"
+				| "encode_orders"
+				| "decode_orders"
+				| "orders_bytes"
 				| "StepRule"
 				| "Limits"
 				| "valid_order"

@@ -20,6 +20,11 @@ verus! {
 
 pub open spec fn model() -> Model {
 	Model {
+		phase_number: |p: Phase| phase_number(p),
+		in_state: |p: u32, s: Step| in_state(p, s),
+		declared: |s: Step, k: u32, r: Role| declared(s, k, r),
+		limits: limits(),
+		release_choice: |s: Step| release_choice(s),
 		valid: |n: Needs| valid(n),
 		output: |s: Step, v: Seq<Val>| output(s, v),
 		command: |s: Step| command(s),

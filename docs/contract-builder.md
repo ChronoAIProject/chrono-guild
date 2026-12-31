@@ -41,8 +41,9 @@ Local records use version 1 and the system actor.
 Use exactly two regular UTF-8 files. The [outline](../contracts/builder/tests/small/outline.json)
 takes at most 32 KiB and the pair at most 96 KiB. Use the field names of
 [Outline](../crates/guild-contract/src/contracts.rs) at every depth. The builder refuses unknown fields.
-Only work steps can have `gives`, up to 30 outputs. A decision must name the exact option
-that allows work to continue, for example `"options":["No","Yes"],"release":"Yes"`.
+Only work steps can have `gives`, up to 30 outputs. If an answer can continue work, name
+that exact option, for example `"options":["No","Yes"],"release":"Yes"`. Omit `release`
+when all answers stop the run. A role cannot list itself in `never`.
 
 Number states and steps consecutively from 1. Roles, commands and choices also start at 1
 in array order. List the steps each state can issue and its successors. Count the final
@@ -58,7 +59,7 @@ and a distinct step for each purpose. The builder binds `ids()` by phase and ste
 | Repairing | Work, `fix` |
 | Deciding(OrderNo) | Decide, `vote`. Its release option gives `yes` |
 | Merging(OrderNo) | Work, `merge`, code only |
-| Asking | Decide, `ask` |
+| Asking | Decide, `ask`, without a release option |
 | Done, Stopped | No steps |
 
 Code uses all nine phases, issues the review step twice per gate and needs room for 20 orders,
@@ -68,7 +69,16 @@ Other state names give variants such as `State3`. Mark the people who answer dec
 with `person`. List makers and repairers in the review role's `never` and use
 `apart: owners` when different owners are required. A decision carries its subject
 in `Order::Decide { step, role, of }`. Use the release option's number in the program
-and `ids().yes` in the vote proof.
+and `ids().yes` in the vote proof. Zero means the decision has no release option.
+Only a vote with a release option can support `// promise person_said_yes`.
+No reviewer whose approval counts made or repaired an earlier version.
+The gate in `// promise on_red` must agree with the answers recorded for its batch.
+Refusal and escalation lead to Stopped with just
+`Order::End { outcome: Outcome::Stopped, of: None }`.
+
+An outline can include other work steps. If it does, only the library promises
+`outline`, `// promise start_order`, `frontier` and `progress` remain available. The other seven
+depend on identifying every work step as planning, making, repairing or merging.
 
 Follow the imports and attributes in [contract.rs](../contracts/builder/tests/small/contract.rs).
 Write total functions `start(n: Needs) -> Turn<State>` and
@@ -96,6 +106,15 @@ The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before
   The parser checks proof bodies and attributes too. Verus and Rust must still accept the file.
 
 ## Make a promise
+
+The builder always checks `claim_outline(model(), ids(), r, i)` first, even without
+`// promise outline`. Supply a public proof named `outline` as in the
+[small example](../contracts/builder/tests/small/contract.rs) if the generated check
+needs help. Prove the actual state, orders, roles, references and limits for every turn.
+A pending decision can share a turn with checks or reviews, never with work.
+Both a decision and Done name the latest successful work in answer order.
+The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
+an end in any state with no orders pending.
 
 For a reviewed property use only its id at column one. This example shows the proof signature.
 See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
@@ -147,7 +166,10 @@ assigns export names. Two fresh builds must agree byte for byte.
 The [example host](../crates/contract-builder/src/examples.rs) loads the module in the
 [engine](decisions/0014-program-engine.md) and uses the [shared format](decisions/0015-contract-kit.md).
 Answers follow issue order. Work supplies sample values, checks pass, reviews approve
-and decisions choose the release option. The second run asks for changes on the first review.
+and decisions choose the release option or the first option when all answers stop.
+The second run asks for changes on the first review. The host checks each answer
+against the history model before calling `next`. It also tries the all-good run with all
+yes-or-no inputs false. A failure refuses the build. This extra graph is never stored.
 A contract without a review gets one graph. Examples exercise particular histories.
 Verus does not verify the adapter, compiler, engine, host facts or external effects.
 

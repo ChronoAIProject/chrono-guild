@@ -388,3 +388,150 @@ fn only_the_kit_interprets_state_payload_words() {
 	assert!(decode_state(&[1, 3, 2, 0]).is_none());
 	assert!(decode_state(&[1, 3, 2, 1, 2, 3, 4, 2, u64::MAX, 1]).is_none());
 }
+
+#[test]
+fn decisions_freeze_work_in_both_issue_orders() {
+	use guild_contract_kit::validate::*;
+	let work = || Order::Work { step: Step(1), role: Role(1), after: vec![] };
+	let vote = || Order::Decide { step: Step(2), role: Role(2), of: OrderNo(1) };
+	let result = |issued| Event { order: OrderNo(1), issued, what: What::Worked { values: vec![] } };
+	let steps = [StepRule::Work(Role(1)), StepRule::Decide(Role(2)), StepRule::Check, StepRule::Review(Role(3))];
+	let check = |past: &[Order], events: &[Event], new: &[Order]| {
+		check_turn(&steps, &[1, 2, 3, 4], Limits { steps: 12, at_once: 4 }, past, events, new)
+	};
+	assert!(check(&[], &[], &[work(), work()]));
+	assert!(!check(&[work(), work()], &[result(2)], &[vote()]));
+	assert!(!check(&[work()], &[result(1)], &[vote(), work()]));
+	assert!(!check(&[work()], &[result(1)], &[work(), vote()]));
+	let review = || Order::Review { step: Step(4), role: Role(3), of: OrderNo(1) };
+	let test = || Order::Check { step: Step(3), of: OrderNo(1) };
+	assert!(check(&[work()], &[result(1)], &[vote(), review(), test()]));
+	let past = [work(), vote(), review(), test()];
+	let events = [result(1), Event { order: OrderNo(3), issued: 4, what: What::Failed }];
+	assert!(!check(&past, &events, &[work()]));
+	assert!(check(&past, &events, &[review()]));
+}
+
+#[test]
+fn done_names_the_last_success_in_answer_order() {
+	use guild_contract_kit::validate::*;
+	let work = || Order::Work { step: Step(1), role: Role(1), after: vec![] };
+	let past = [work(), work(), work()];
+	let worked = |n| Event { order: OrderNo(n), issued: 3, what: What::Worked { values: vec![] } };
+	let events = [worked(2), worked(1), Event { order: OrderNo(3), issued: 3, what: What::Failed }];
+	let done = |n| {
+		check_turn(
+			&[StepRule::Work(Role(1))],
+			&[],
+			Limits { steps: 4, at_once: 3 },
+			&past,
+			&events,
+			&[Order::End { outcome: Outcome::Done, of: Some(OrderNo(n)) }],
+		)
+	};
+	assert!(done(1));
+	assert!(!done(2));
+	assert!(!done(3));
+}
+
+#[test]
+fn stored_lists_reproduce_the_complete_turn() {
+	let state = vec![1, 2, 3];
+	let orders = vec![
+		Order::Work { step: Step(1), role: Role(2), after: vec![OrderNo(3)] },
+		Order::Check { step: Step(4), of: OrderNo(3) },
+	];
+	let s = encode_state_frame(&state).unwrap();
+	let o = encode_orders(&orders).unwrap();
+	assert_eq!(s, bytes(&[1, 3, 1, 2, 3]));
+	assert_eq!(o, bytes(&[1, 2, 0, 1, 2, 1, 3, 1, 4, 3]));
+	assert_eq!(decode_state_frame(&s).unwrap(), state);
+	assert_eq!(decode_orders(&o).unwrap(), orders);
+	let frame = [s.as_slice(), &o[8..]].concat();
+	assert_eq!(frame, encode_turn(&Turn { state, orders }).unwrap());
+	assert_eq!(encode_orders(&[]).unwrap(), bytes(&[1, 0]));
+	assert_eq!(encode_state_frame(&[]).unwrap(), bytes(&[1, 0]));
+	for n in 0..s.len() {
+		assert!(decode_state_frame(&s[..n]).is_none());
+	}
+	for n in 0..o.len() {
+		assert!(decode_orders(&o[..n]).is_none());
+	}
+	for extra in [vec![0], bytes(&[0])] {
+		assert!(decode_state_frame(&[s.as_slice(), &extra].concat()).is_none());
+		assert!(decode_orders(&[o.as_slice(), &extra].concat()).is_none());
+	}
+	for bad in [bytes(&[2, 0]), bytes(&[1, u64::MAX]), vec![0; MAX_BYTES + 1]] {
+		assert!(decode_state_frame(&bad).is_none() && decode_orders(&bad).is_none());
+	}
+	let words = vec![0; MAX_BYTES / 8 - 2];
+	assert_eq!(encode_state_frame(&words).unwrap().len(), MAX_BYTES);
+	assert!(encode_turn(&Turn { state: words, orders: vec![] }).is_none());
+}
+
+#[test]
+fn delivery_checks_the_evidence_before_next() {
+	use guild_contract_kit::validate::*;
+	let of = OrderNo(1);
+	let step = Step(1);
+	let role = Role(1);
+	let past = [
+		Order::Work { step, role, after: vec![] },
+		Order::Check { step, of },
+		Order::Review { step, role, of },
+		Order::Decide { step, role, of },
+	];
+	let identity = || Identity { by: Who(7), member: true, human: true, person: true };
+	let done = Event { order: of, issued: 1, what: What::Worked { values: vec![] } };
+	for member in [true, false] {
+		for output_valid in [true, false] {
+			let f = AnswerFacts::Work { member, output_valid };
+			assert_eq!(check_answer(&past[..1], &[], &done, &f), member && output_valid);
+		}
+	}
+	let events = [done];
+	let accept = |e: Event, f| check_answer(&past, &events, &e, &f);
+	let pass = || Event { order: OrderNo(2), issued: 4, what: What::Checked { of, passed: true } };
+	for (ran, runner, exit, same_result, ok) in [
+		(1, 2, 0, true, true),
+		(2, 2, 0, true, false),
+		(1, 1, 0, true, false),
+		(1, 2, 1, true, false),
+		(1, 2, 0, false, false),
+	] {
+		let f = AnswerFacts::Check { command: 1, ran, bound: 2, runner, exit, same_result };
+		assert_eq!(accept(pass(), f), ok);
+	}
+	let read = |excluded| AnswerFacts::Review { identity: identity(), same_result: true, excluded };
+	assert!(accept(review(3, 1, 7), read(vec![Who(1)])));
+	assert!(!accept(review(3, 1, 7), read(vec![Who(7)])));
+	assert!(!accept(review(3, 2, 7), read(vec![])));
+	assert!(!accept(review(3, 1, 8), read(vec![])));
+	assert!(!accept(
+		review(3, 1, 7),
+		AnswerFacts::Review { identity: Identity { member: false, ..identity() }, same_result: true, excluded: vec![] }
+	));
+	assert!(accept(
+		Event { what: What::Reviewed { of, by: Who(7), approved: false }, ..review(3, 1, 7) },
+		read(vec![Who(7)])
+	));
+	let vote = |choice| Event { order: OrderNo(4), issued: 4, what: What::Decided { choice, by: Who(7) } };
+	let decision = || AnswerFacts::Decide { identity: identity(), same_result: true, options: 2 };
+	assert!(accept(vote(2), decision()));
+	assert!(!accept(vote(0), decision()));
+	assert!(!accept(vote(3), decision()));
+	assert!(!accept(
+		vote(1),
+		AnswerFacts::Decide { identity: Identity { person: false, ..identity() }, same_result: true, options: 2 }
+	));
+	assert!(!accept(Event { issued: 3, ..vote(2) }, decision()));
+	assert!(!accept(Event { order: of, ..vote(2) }, decision()));
+	assert!(!accept(Event { order: OrderNo(5), ..vote(2) }, decision()));
+	assert!(!accept(Event { order: OrderNo(3), ..vote(2) }, decision()));
+	let stale = [
+		Event { order: of, issued: 2, what: What::Worked { values: vec![] } },
+		Event { order: OrderNo(2), issued: 4, what: What::Worked { values: vec![] } },
+	];
+	assert!(!check_answer(&past, &stale, &vote(2), &decision()));
+	assert!(!check_answer(&past, &stale, &Event { what: What::Failed, ..vote(2) }, &decision()));
+}

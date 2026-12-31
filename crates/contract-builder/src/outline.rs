@@ -124,6 +124,9 @@ pub fn parse(json: &str) -> Result<Outline> {
 		}) {
 		return Err(invalid("roles", "expected distinct role identifiers and known exclusions"));
 	}
+	if o.roles.iter().any(|r| r.never.contains(&r.name)) {
+		return Err(invalid("roles", "a role cannot exclude itself in never. A reviewer needs a role of its own"));
+	}
 	let commands: BTreeSet<_> = o.commands.iter().collect();
 	if commands.len() != o.commands.len() || o.commands.iter().any(|s| !key(s, 56)) {
 		return Err(invalid("commands", "expected distinct command names"));
@@ -136,7 +139,7 @@ pub fn parse(json: &str) -> Result<Outline> {
 			return Err(at(json, offset, "only work can have gives, with at most 30 outputs"));
 		}
 		if s.kind == StepKind::Decide {
-			if !s.release.as_ref().is_some_and(|label| s.options.contains(label)) {
+			if keys.contains_key("release") && !s.release.as_ref().is_some_and(|label| s.options.contains(label)) {
 				return Err(at(
 					json,
 					*keys.get("release").unwrap_or(&keys["kind"]),
@@ -236,7 +239,7 @@ pub fn phase(s: &StateOutline) -> String {
 // The history model names steps by their purpose. Bind them by phase and
 // kind, independently of display labels, author code and declaration order.
 pub fn release(step: &StepOutline) -> u32 {
-	(step.options.iter().position(|v| Some(v) == step.release.as_ref()).unwrap() + 1) as u32
+	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
 }
 
 pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
@@ -245,6 +248,11 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
 		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
 	}
+	let versions = promises.iter().any(|p| {
+		crate::sentence(&p.id).is_some()
+			&& !matches!(p.id.as_str(), "outline" | "start_order" | "frontier" | "progress")
+	});
+	let start = promises.iter().any(|p| p.id == "start_order");
 	let mut used = BTreeSet::new();
 	let mut fields = String::new();
 	for (field, name, kind, code_only) in [
@@ -265,27 +273,43 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 				.flat_map(|s| &s.steps)
 				.map(|n| &o.steps[*n as usize - 1])
 				.filter(|s| s.kind == kind);
-			let Some(s) = candidates.next().filter(|s| candidates.next().is_none() && used.insert(s.number)) else {
+			let candidate = candidates.next().filter(|s| candidates.next().is_none() && used.insert(s.number));
+			if candidate.is_none() && (versions || (start && matches!(field, "plan" | "make"))) {
 				return Err(problem(
 					OUTLINE,
 					1,
 					1,
 					format!("library promises need one distinct {kind:?} step in {name}"),
 				));
-			};
+			}
 			if field == "vote" {
-				fields.push_str(&format!("yes: {},\n", release(s)));
+				fields.push_str(&format!("yes: {},\n", candidate.map_or(0, release)));
 				if let Some(p) = promises.iter_mut().find(|p| p.id == "person_said_yes") {
-					p.text = p.text.replace("{release}", s.release.as_deref().unwrap());
+					let label = candidate.and_then(|s| s.release.as_deref()).ok_or_else(|| {
+						problem(OUTLINE, 1, 1, "person_said_yes needs a Deciding step with a release option")
+					})?;
+					p.text = p.text.replace("{release}", label);
 				}
 			}
-			(s.number, s.role.as_ref().map_or(0, |r| role(o, r)))
+			candidate.map_or((0, 0), |s| (s.number, s.role.as_ref().map_or(0, |r| role(o, r))))
 		};
 		if kind == StepKind::Check {
 			fields.push_str(&format!("test: Step({step}),\n"));
 		} else {
 			fields.push_str(&format!("{field}: (Step({step}), Role({role})),\n"));
 		}
+	}
+	if versions && let Some(s) = o.steps.iter().find(|s| s.kind == StepKind::Work && !used.contains(&s.number)) {
+		return Err(problem(
+			OUTLINE,
+			1,
+			1,
+			format!(
+				"work step {} ({}) must be bound to planning, making, repairing or merging for these promises",
+				s.number,
+				s.name.escape_debug().take(80).collect::<String>()
+			),
+		));
 	}
 	Ok(format!(
 		"
@@ -369,6 +393,7 @@ pub fn generate(o: &Outline) -> (String, String) {
 	let mut declared = Vec::new();
 	let mut outputs = vec![];
 	let mut choices = vec![];
+	let mut releases = String::new();
 	let mut commands = String::new();
 	for step in &o.steps {
 		let index = step.number;
@@ -379,7 +404,7 @@ pub fn generate(o: &Outline) -> (String, String) {
 			StepKind::Decide => 4,
 			StepKind::Unknown => unreachable!(),
 		};
-		let r = step.role.as_ref().map_or(0, |name| role(o, name));
+		let r = step.role.as_ref().filter(|_| kind != 2).map_or(0, |name| role(o, name));
 		declared.push(format!("s.0 == {index} && kind == {kind} && r.0 == {r}"));
 		match step.kind {
 			StepKind::Work => {
@@ -401,7 +426,10 @@ pub fn generate(o: &Outline) -> (String, String) {
 				let command = o.commands.iter().position(|v| Some(v) == step.run.as_ref()).unwrap() + 1;
 				commands.push_str(&format!("{index} => {command}u32,\n"));
 			}
-			StepKind::Decide => choices.push(format!("s.0 == {index} && 1 <= c <= {}", step.options.len())),
+			StepKind::Decide => {
+				choices.push(format!("s.0 == {index} && 1 <= c <= {}", step.options.len()));
+				releases.push_str(&format!("{index} => {}u32,\n", release(step)));
+			}
 			StepKind::Review => (),
 			StepKind::Unknown => unreachable!(),
 		}
@@ -421,6 +449,7 @@ pub open spec fn command(s: Step) -> u32 {{ match s.0 {{ {commands} _ => 0u32 }}
 pub open spec fn owners(r: Role) -> bool {{ {} }}
 pub open spec fn human(r: Role) -> bool {{ {} }}
 pub open spec fn excludes(r: Role, t: Role) -> bool {{ {} }}
+pub open spec fn release_choice(s: Step) -> u32 {{ match s.0 {{ {releases} _ => 0u32 }} }}
 pub open spec fn choice(s: Step, c: u32) -> bool {{ {} }}
 ",
 		any(states),

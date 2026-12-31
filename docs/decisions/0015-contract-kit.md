@@ -29,10 +29,16 @@ The proof tests include the seven-phase outline for text. Each contract must est
 advertised claims for its own start and transition rules. The library provides eleven
 predicates and their sentences. A text contract omits the check before merge.
 
-A counted reviewer must differ from every actor who made or repaired a version earlier in the run.
+The builder always proves the outline first. Its claim uses the same batch rule as the
+host, with permissions from the current state and the declared kind and role of each step.
+For a prefix of model answers, Verus checks both directions of this rule.
+
+No reviewer whose approval counts made or repaired an earlier version.
 The review role excludes both roles. A decision names the subject order and its target must
 equal the latest successful work result. The vote's `release` option supplies the choice number
-and its label appears in the promise. The escalation role must be a person. The result claim
+and its label appears in the promise. A decision without a release option always stops.
+The escalation role must be a person. The gate claim checks its marks against the answers
+in the history. Refusal and escalation require a sole Stopped end without a result. The result claim
 identifies an order and what it referred to. The contents of a merge require separate evidence.
 The rank bounds answers and orders. It puts no limit on waiting time.
 
@@ -53,6 +59,14 @@ Each complete frame, including its version and counts, occupies at most 65,536 b
 | `wire::encode_next` | Same list of needs, list of previous state words, event |
 | `wire::encode_event` | One event, for storage or replay |
 | `wire::encode_turn` | List of state words, list of orders |
+| `wire::encode_state_frame` | List of state words for storage |
+| `wire::encode_orders` | List of orders for storage |
+
+Store the two lists in a [turn entry](../../spec/contracts.md#check-the-history) as separate
+frames. Each starts with its own version and count, including for an empty list. Read each
+with `wire::decode_state_frame` or `wire::decode_orders` and reject any trailing bytes.
+Keep the entire state frame and append the orders frame after its first eight bytes.
+The result must match the module output byte for byte and fit the frame limit.
 
 An event inside a frame has no second header. It gives the answered order number, the
 issued count and the answer. Number orders across turns starting at 1. Step, role, phase,
@@ -96,20 +110,34 @@ test acceptance and pin the tag values.
   Reject unknown versions. Validate values against the declared fields before encoding.
   Refuse a fractional number such as 1.5 or an out-of-range number with a field error,
   for example at `/needs/count`. Never round it.
-- Check the state and its transition against the outline. Before acting on any turn, call
-  [check_turn](../../crates/guild-contract-kit/src/validate.rs) with the step rules in outline
-  order, allowed steps in this state, limits, accepted orders, answers and new orders.
-  It checks references, kinds, roles, total and concurrent orders. Done needs a successful
-  result and Stopped has none. An end must stand alone with nothing pending.
-  Enforce time limits and any tighter size limits at the host.
-- Bind checks and reviews to immutable results. Record the bound command, runner and exit
-  status. Enforce role exclusions, assign stable principal numbers and give the two review
-  orders of one gate to **different reviewers**. Use owners for separation when required.
-- Freeze the exact subject when asking a person. Authenticate the answer and bind its
-  choice to the options of that decision. Recheck the subject before a merge.
-- Serialize answers. Check eligibility, the issued count and `is_pending(orders, events, q)` at delivery.
-  **Never deliver a second answer to an order.** Store each turn atomically and replay
-  retries without applying them twice.
+- **Server.** Accept any declared first state. Check the state number and payload on
+  every turn. Staying in place is allowed. A change must follow a listed successor,
+  including a change on the final turn. An end is allowed in every state, even one
+  with steps and successors. Enforce time and size limits. Freeze subjects and bind
+  commands, work and reviews to immutable results. Recheck the subject before merging.
+- **Turn.** Before acting, call [`validate::check_turn`](../../crates/guild-contract-kit/src/validate.rs)
+  with step rules in outline order, the new state's steps, limits, prior orders,
+  accepted answers and new orders. It checks step, kind, role, answered dependencies,
+  successful subjects, total and concurrent counts and a nonempty frontier. A decision
+  and work cannot be pending together. Checks and reviews can stay open. Decisions and
+  Done name the latest successful work in answer order. Stopped has no result. An end
+  stands alone, with nothing pending and no later turns.
+- **Delivery.** Before every `next`, call `validate::check_answer` on prior orders and
+  events, the candidate event and `validate::AnswerFacts`. It checks the issued count,
+  a pending order, answer kind and subject, output validity and membership for work,
+  command, runner, exit and target for a pass, identity for reviews and decisions,
+  exclusions and target for approval, and the choice and target for a vote.
+  Even a failed decision needs the latest subject. Verus proves equivalence to the
+  model's answer rule for the same host facts.
+- **Evidence.** Authenticate answers. Project facts from the pinned order and outline,
+  including output validation, option count and whether the role requires a person.
+  Supply actual membership, person status, the bound and actual runner and command,
+  exit code and whether the target equals the original result. Use stable principal
+  numbers in both directions. Compare owners when the role requires it. Include every
+  holder of an excluded role in the exclusion list under that same comparison.
+  Give the two reviews of one gate to different reviewers. Keep these facts consistent
+  for the whole run. Serialize delivery, store each turn atomically and replay retries.
+  Never deliver a second answer to an order.
 
 The proofs assume the host facts. They do not verify identity, persistence, compiled module
 behavior or external effects.

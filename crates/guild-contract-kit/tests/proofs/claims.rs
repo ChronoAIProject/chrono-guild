@@ -19,6 +19,11 @@ spec fn ids(code: bool) -> Ids {
 
 spec fn model() -> Model {
 	Model {
+		phase_number: |p: Phase| match p { Phase::Planning => 1u32, Phase::Building => 2u32, _ => 3u32 },
+		in_state: |p: u32, s: Step| p == s.0 && p <= 2,
+		declared: |s: Step, k: u32, r: Role| k == 1 && r == Role(1),
+		limits: (20u32, 3u32, 1u32),
+		release_choice: |s: Step| if s == Step(7) { 2u32 } else { 0u32 },
 		valid: |n: Needs| n.values.len() == 0,
 		output: |s: Step, v: Seq<Val>| v.len() == 0,
 		command: |s: Step| 1u32,
@@ -77,6 +82,7 @@ proof fn first_turn(code: bool, values: Vec<Val>, jobs: Vec<Order>, empty: Vec<O
 	assert(sent(r.t, 1).drop_last().len() == 0);
 	assert(history(m, r));
 	assert(claim_outline(m, d, r, 0));
+	assert(!claim_outline(m, d, bad, 0));
 	assert(claim_start_order(m, d, r, 0));
 	assert(!claim_start_order(m, d, missing, 0));
 	assert(claim_repairs(m, d, r, 0));
@@ -264,6 +270,79 @@ proof fn repaired_subject(x: Sample, fix: Vec<Order>, reviews: Vec<Order>, vote:
 	assert(!approved(without_exclusions(), d, own, 5, r2.order, pass.order));
 }
 
+proof fn invalid_turns(x: Sample, flags: Vec<Val>, fix: Vec<Order>, stop: Vec<Order>, ask: Vec<Order>)
+	requires shape(false, x), flags@ == seq![Val::Flag(false)], fix@.len() == 1,
+		fix@[0] matches Order::Work { step, role, after } && step == Step(3) && role == Role(1) && after@.len() == 0,
+		stop@ == seq![Order::End { outcome: Outcome::Stopped, of: None }],
+		ask@ == seq![question(ids(false).ask, subject())],
+{
+	let d = ids(false);
+	let m = model();
+	let yes_vote = run(false, x, 2, false, 1);
+	let flag = Model { valid: |n: Needs| n.values@ == flags@, ..m };
+	let bad = Trace { n: Needs { values: flags }, t: seq![turn(Phase::Building, 2, fix)], e: seq![], h: facts() };
+	reveal_with_fuel(sent, 5);
+	assert(history(flag, bad));
+	assert(allowed(d, bad, 0, fix@[0]));
+	assert(!claim_outline(flag, d, bad, 0));
+	let wrong = Model { declared: |s: Step, k: u32, r: Role| r == Role(2), ..m };
+	assert(!claim_outline(wrong, d, yes_vote, 0));
+
+	let no_release = Model { release_choice: |s: Step| 0u32, ..m };
+	let halt = turn(Phase::Stopped, 2, stop);
+	let acknowledged = Trace { t: yes_vote.t.update(3, halt), ..yes_vote };
+	assert(claim_on_red(no_release, Ids { yes: 0, ..d }, acknowledged, 3));
+	assert(!claim_on_red(no_release, Ids { yes: 0, ..d }, yes_vote, 3));
+	assert(!claim_person_said_yes(no_release, d, yes_vote, 3));
+	let escalation = Trace { t: acknowledged.t.update(2, turn(Phase::Asking, 2, ask)), ..acknowledged };
+	assert(claim_on_red(m, d, escalation, 3));
+	let false_stop = turn(Phase::Stopped, 2, x.out);
+	assert(!claim_on_red(m, d, Trace { t: escalation.t.update(3, false_stop), ..escalation }, 3));
+	let no = run(false, x, 1, false, 1);
+	assert(claim_on_red(m, d, Trace { t: no.t.update(3, halt), ..no }, 3));
+	assert(!claim_on_red(m, d, Trace { t: no.t.update(3, turn(Phase::Stopped, 2, x.empty)), ..no }, 3));
+
+	// The mark says Yes before the reviewer has answered.
+	let forged = Gate { a: Mark::Yes(Who(2)), ..blank(slots(false)) };
+	let fake = Trace { t: yes_vote.t.update(1, turn(Phase::Checking(forged), 2, x.gate)), ..yes_vote };
+	assert(!claim_on_red(m, d, fake, 2));
+}
+
+proof fn overlapping_orders(x: Sample)
+	requires shape(false, x),
+{
+	let m = model();
+	let d = ids(false);
+	let one = subject();
+	let work = x.draft@[0];
+	let vote = question(d.vote, one);
+	let worked = |q: u32, n: u32| Event { order: OrderNo(q), issued: n, what: What::Worked { values: x.values } };
+	let decision = Event { order: OrderNo(3), issued: 3, what: What::Decided { choice: 2, by: Who(3) } };
+	let h = Facts { filled: facts().filled.insert((2int, Role(1))), ..facts() };
+	let first = seq![worked(1, 2)];
+	let o = seq![work, work, vote];
+	assert(pending(o, first, 2));
+	assert(pending(o, first, 3));
+	assert(!crate::validate::frozen(o, first));
+	let late = first.push(worked(2, 3));
+	assert(fits(m, h, vote, decision));
+	assert(late[1].what is Worked);
+	assert(!crate::validate::latest_work(late, one));
+	assert(!answers(m, h, o, late, decision));
+	assert(!answers(m, h, o, late, Event { what: What::Failed, ..decision }));
+
+	// A green gate followed by a vote and a repair in the same batch.
+	let r = run(false, x, 2, false, 1);
+	let p = r.e.take(2);
+	let both = x.draft@ + x.gate@ + seq![vote, work];
+	assert(pending(both, p, 3));
+	assert(pending(both, p, 4));
+	assert(!crate::validate::frozen(both, p));
+	assert(p.push(worked(4, 4))[2].what is Worked);
+	assert(!crate::validate::latest_work(p.push(worked(4, 4)), one));
+	assert(!answers(m, h, both, p.push(worked(4, 4)), Event { issued: 4, ..decision }));
+}
+
 proof fn gates(code: bool, x: Sample)
 	requires shape(code, x),
 {
@@ -351,6 +430,10 @@ proof fn refused_release(code: bool, x: Sample)
 	assert(made(d, own, 0));
 	assert(release(d, own.t[i].orders@[0]));
 	assert(release(d, no.t[i].orders@[0]));
+	if !code {
+		let false_stop = Trace { t: no.t.update(i, turn(Phase::Stopped, 2, x.out)), ..no };
+		assert(!claim_on_red(m, d, false_stop, i));
+	}
 	assert(release(d, stale.t[i].orders@[0]));
 	assert forall|b: Batch| #[trigger] live(d, own, i, b) implies b == slots(code) by {
 		let u = choose|u: int| 0 < u < i && #[trigger] batch(d, own, u, b);
@@ -406,6 +489,14 @@ pub fn examples() -> usize {
 	final_vote.push(Order::Decide { step: Step(7), role: Role(3), of: OrderNo(3) });
 	let mut final_done = Vec::new();
 	final_done.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(3)) });
+	let mut flags = Vec::new();
+	flags.push(Val::Flag(false));
+	let mut repair = Vec::new();
+	repair.push(Order::Work { step: Step(3), role: Role(1), after: Vec::new() });
+	let mut stop = Vec::new();
+	stop.push(Order::End { outcome: Outcome::Stopped, of: None });
+	let mut ask = Vec::new();
+	ask.push(Order::Decide { step: Step(8), role: Role(3), of: OrderNo(1) });
 	let mut finish = Vec::new();
 	finish.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(6)) });
 	#[cfg(verus_only)]
@@ -423,6 +514,11 @@ pub fn examples() -> usize {
 		assert(reviews@ =~= seq![reviews@[0]]);
 		assert(final_vote@ =~= seq![final_vote@[0]]);
 		assert(final_done@ =~= seq![final_done@[0]]);
+		assert(flags@ =~= seq![Val::Flag(false)]);
+		assert(stop@ =~= seq![stop@[0]]);
+		assert(ask@ =~= seq![ask@[0]]);
+		invalid_turns(text, flags, repair, stop, ask);
+		overlapping_orders(text);
 		repaired_subject(text, fix, reviews, final_vote, final_done);
 		valid_sample(true, code, 2, false);
 		valid_sample(false, text, 2, false);

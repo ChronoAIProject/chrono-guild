@@ -168,8 +168,8 @@ fn built(artifact: Artifact) -> (ContractVersion, Vec<u8>) {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
-	assert_eq!(v.hash, "ba9a3a06296883e90d53dd6aa003164899a76057c0f1f7f92b23c59e29f4bd79");
-	assert_eq!(digest(&wasm), "c4ad662ec6d4162b0e1ccf2694d11537d578cd980bbb11fa230852a83324f579");
+	assert_eq!(v.hash, "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb");
+	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
 	inspect(&wasm);
 	let (again, bytes) = built(example().unwrap());
 	assert_eq!(wasm, bytes);
@@ -178,7 +178,16 @@ fn same_source_same_module_and_two_real_runs() {
 	assert!(library.len() < 100);
 
 	assert_eq!(v.examples, again.examples);
-	assert!(!v.proven && !v.promises[0].proven);
+	replay_guide(&v, &wasm);
+	// Even an outline supplied directly, bypassing the source checks, must
+	// not let the example host deliver an impossible approval.
+	let mut invalid = v.outline.clone();
+	invalid.roles[1].never.push("reader".into());
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
+	let err = examples::examples(&invalid, &v.hash, &engine, &module).unwrap_err();
+	assert!(err.text.contains("example answer"), "{err:?}");
+	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
 	assert_eq!(v.examples.len(), 2);
 	for e in &v.examples {
 		let good = e.example == ExampleKind::AllGood;
@@ -237,9 +246,9 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn only_a_matching_checked_proof_counts() {
 	let (v, _) = built(changed(&format!("// promise absent A second claim\n{RUST}")));
-	assert!(!v.proven && !v.promises[0].proven && !v.promises[1].proven);
+	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven && !v.promises[2].proven);
 	let (v, _) = built(changed(&RUST.replace("// promise ", "// ")));
-	assert!(!v.proven && v.promises.is_empty());
+	assert!(v.proven && v.promises.len() == 1 && v.promises[0].id == "outline");
 }
 
 #[test]
@@ -325,7 +334,7 @@ fn examples_refuse_orders_outside_the_outline() {
 	for bad in ["Step(99), role: Role(2)", "Step(2), role: Role(1)"] {
 		let artifact = changed(&RUST.replace("Step(2), role: Role(2)", bad));
 		assert!(artifact.module.is_none());
-		assert!(artifact.version.problems[0].text.contains("invalid turn"), "{:?}", artifact.version.problems);
+		assert!(artifact.version.problems[0].text.contains("postcondition"), "{:?}", artifact.version.problems);
 	}
 }
 
@@ -341,15 +350,17 @@ fn phase_names_are_data() {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn examples_check_state_and_step_limits() {
+	let (v, wasm) = built(example().unwrap());
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
 	for (from, to, expected) in [
-		("\"to\":2", "\"to\":3", "changed state"),
-		("\"steps\":[2]", "\"steps\":[1]", "invalid turn"),
-		("\"steps\":3", "\"steps\":2", "step limit"),
+		(r#""to":2"#, r#""to":3"#, "changed state"),
+		(r#""steps":[2]"#, r#""steps":[1]"#, "invalid turn"),
+		(r#""steps":3"#, r#""steps":2"#, "step limit"),
 	] {
-		let dir = source_dir(&JSON.replace(from, to), RUST);
-		let artifact = build(dir.path()).unwrap();
-		assert!(artifact.module.is_none());
-		assert!(artifact.version.problems[0].text.contains(expected), "{:?}", artifact.version.problems);
+		let o = outline::parse(&JSON.replace(from, to)).unwrap();
+		let err = examples::examples(&o, &v.hash, &engine, &module).unwrap_err();
+		assert!(err.text.contains(expected), "{err:?}");
 	}
 }
 
@@ -362,7 +373,7 @@ fn invalid_step_points_at_the_steps_table() {
 #[test]
 fn library_claims_have_the_library_sentence() {
 	let p = promises("// promise start_order").unwrap();
-	assert!(p[0].text.contains("first"));
+	assert!(p[1].text.contains("first"));
 	assert!(promises("// promise start_order Something else.").is_err());
 }
 
@@ -377,16 +388,16 @@ fn reserved_names_cannot_be_defined() {
 #[test]
 fn proof_without_a_postcondition_cannot_help() {
 	let rust = RUST.replace("ensures r.t[0].orders@.len() == 1,", "");
-	assert!(syntax::parse(&rust).unwrap().claims.is_empty());
+	assert!(!syntax::parse(&rust).unwrap().claims.contains_key("one_order"));
 }
 
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn weaker_custom_statement_does_not_certify_the_sentence() {
-	let rust = RUST.replace("== 1", "<= 1");
+	let rust = RUST.replace("ensures r.t[0].orders@.len() == 1", "ensures r.t[0].orders@.len() <= 1");
 	let (v, _) = built(changed(&rust));
-	assert!(!v.proven && !v.promises[0].proven);
-	assert_eq!(v.promises[0].text, "The first turn issues one order.");
+	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
+	assert_eq!(v.promises[1].text, "The first turn issues one order.");
 }
 
 #[test]
@@ -469,7 +480,9 @@ fn phases(code: bool) -> (String, String) {
 			}
 			if kind == "decide" {
 				step["options"] = json!(["No", "Yes"]);
-				step["release"] = json!("Yes");
+				if name == "Deciding" {
+					step["release"] = json!("Yes");
+				}
 			}
 			steps.push(step);
 			here.push(n);
@@ -507,7 +520,8 @@ fn both_phase_sets_prove_the_library_start_order() {
 		let (v, _) = built(build(dir.path()).unwrap());
 		assert_eq!(v.outline.states.len(), if code { 9 } else { 7 });
 		assert!(v.proven && v.promises[0].proven);
-		assert_eq!(v.promises[0].text, sentence("start_order").unwrap());
+		assert_eq!(v.promises[0].id, "outline");
+		assert_eq!(v.promises[1].text, sentence("start_order").unwrap());
 		assert_eq!(v.examples[0].graph.nodes.len(), if code { 4 } else { 3 });
 	}
 }
@@ -519,7 +533,7 @@ fn empty_lemma_leaves_the_library_promise_unproven() {
 	let rust = rust.replace("ensures claim_start_order(model(), ids(), r, i),", "");
 	let dir = source_dir(&outline, &rust);
 	let (v, _) = built(build(dir.path()).unwrap());
-	assert!(!v.proven && !v.promises[0].proven);
+	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
 }
 
 #[test]
@@ -527,7 +541,9 @@ fn empty_lemma_leaves_the_library_promise_unproven() {
 fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
 	let (outline, rust) = phases(false);
 	let rust = rust
-		.replace("a.len() == 1", "a.len() <= 1")
+		.replacen("&&& a.len() == 1", "&&& a.len() <= 1", 1)
+		.replacen("let a = t.orders@;", "if stopped_turn(t) { true } else { let a = t.orders@;", 1)
+		.replacen("after@.len() == 0", "a.len() == 1 && after@.len() == 0 }", 1)
 		.replace("ensures claim_start_order(model(), ids(), r, i),", "ensures r.t[0].orders@.len() <= 1,");
 	let dir = source_dir(&outline, &rust);
 	let v = build(dir.path()).unwrap().version;
@@ -578,7 +594,10 @@ fn release_is_a_label_from_this_decision() {
 		assert!(outline::parse(&o.to_string()).is_err());
 	}
 	o["steps"][vote].as_object_mut().unwrap().remove("release");
-	assert!(outline::parse(&o.to_string()).is_err());
+	let stopped = outline::parse(&o.to_string()).unwrap();
+	let mut yes = promises("// promise person_said_yes").unwrap();
+	assert!(outline::ids(&stopped, &mut yes).unwrap_err().text.contains("release"));
+	assert!(outline::ids(&stopped, &mut []).unwrap().contains("yes: 0"));
 	o["steps"][vote]["release"] = json!("Yes");
 	o["steps"][0]["release"] = json!("Yes");
 	assert!(outline::parse(&o.to_string()).is_err());
@@ -588,7 +607,7 @@ fn release_is_a_label_from_this_decision() {
 	promises.pop();
 	let ids = outline::ids(&text, &mut promises).unwrap();
 	assert!(ids.contains("yes: 2"));
-	assert!(promises[0].text.contains("“Yes”"));
+	assert!(promises[1].text.contains("“Yes”"));
 }
 
 #[test]
@@ -624,4 +643,213 @@ fn the_kit_checks_concrete_histories() {
 		fs::write(root.join(file), text).unwrap();
 	}
 	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default()).unwrap();
+}
+
+#[test]
+fn a_reviewer_needs_a_separate_role() {
+	let json = JSON.replace(r#""never":["writer"]"#, r#""never":["writer","reader"]"#);
+	let err = outline::parse(&json).unwrap_err();
+	assert!(err.text.contains("role of its own") && err.line == 4);
+}
+
+#[test]
+fn escalation_without_release_and_unbound_work() {
+	let (text, _) = phases(true);
+	let mut o: serde_json::Value = serde_json::from_str(&text).unwrap();
+	assert!(o["steps"][7].get("release").is_none());
+	let parsed = outline::parse(&o.to_string()).unwrap();
+	assert!(outline::ids(&parsed, &mut promises("// promise on_red").unwrap()).is_ok());
+	o["steps"]
+		.as_array_mut()
+		.unwrap()
+		.push(serde_json::json!({"number":9,"name":"Merge","kind":"work","role":"writer"}));
+	o["states"].as_array_mut().unwrap().push(serde_json::json!({"number":10,"name":"Shipping","steps":[9],"next":[]}));
+	let parsed = outline::parse(&o.to_string()).unwrap();
+	for id in [
+		"fresh_gate",
+		"repairs",
+		"on_red",
+		"test_before_merge",
+		"independent_reviews",
+		"person_said_yes",
+		"right_result",
+	] {
+		let err = outline::ids(&parsed, &mut promises(&format!("// promise {id}")).unwrap()).unwrap_err();
+		assert!(err.text.contains("step 9 (Merge)"), "{err:?}");
+	}
+	for id in ["outline", "start_order", "frontier", "progress"] {
+		outline::ids(&parsed, &mut promises(&format!("// promise {id}")).unwrap()).unwrap();
+	}
+}
+
+#[test]
+fn outline_is_first_even_when_omitted() {
+	for text in ["", "// promise progress", "// promise progress\n// promise outline"] {
+		let p = promises(text).unwrap();
+		assert_eq!(p[0].id, "outline");
+		assert_eq!(p.iter().filter(|v| v.id == "outline").count(), 1);
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn false_flag_cannot_issue_a_repair_in_building() {
+	let json = JSON.replace(r#""type":"text""#, r#""type":"yes_no""#).replace(
+		r#""role":"reader"}"#,
+		r#""role":"reader"},{"number":3,"name":"Repair","kind":"work","role":"writer"}"#,
+	);
+	let rust = RUST.replace("step: Step(1), role: Role(1)", "step: if n.values.len() == 1 { if let Val::Flag(false) = n.values[0] { Step(3) } else { Step(1) } } else { Step(1) }, role: Role(1)");
+	let rust = rust.replace("step == Step(1)", "(step == Step(1) || step == Step(3))");
+	let dir = source_dir(&json, &rust);
+	let v = build(dir.path()).unwrap().version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
+}
+
+#[test]
+fn only_counted_reviewers_have_to_be_independent() {
+	assert!(
+		sentence("independent_reviews")
+			.unwrap()
+			.contains("No reviewer whose approval counts made or repaired an earlier version.")
+	);
+}
+
+fn replay_guide(version: &ContractVersion, wasm: &[u8]) {
+	use base64::{Engine as _, engine::general_purpose::STANDARD};
+	use guild_contract_kit::{kit::*, wire::*};
+	use program_engine::{Export, Limits};
+	let guide = include_str!("../../../spec/contracts.md");
+	let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+	let entries: Vec<serde_json::Value> = serde_json::from_str(example).unwrap();
+	let engine = Engine::new().unwrap();
+	let module = engine.load(wasm).unwrap();
+	let start = &entries[0]["body"];
+	assert_eq!(entries[0]["contract"], version.hash);
+	assert_eq!(start["format"], FORMAT_VERSION);
+	assert_eq!(start["module_sha256"], digest(wasm));
+	assert_eq!(start["engine"], serde_json::to_value(engine.identity()).unwrap());
+	assert_eq!(start["limits"], serde_json::to_value(Limits::CONTRACT).unwrap());
+	let bytes = |i: usize, name: &str| STANDARD.decode(entries[i]["body"][name].as_str().unwrap()).unwrap();
+	let mut input = bytes(0, "needs");
+	let needs = decode_start(&input).unwrap();
+	assert_eq!(needs.values, [Val::Hidden]);
+	let mut export = Export::Start;
+	for i in [1, 3, 5] {
+		let run = engine.call(&module, export, &input, Limits::CONTRACT).unwrap();
+		let state = bytes(i, "state");
+		let orders = bytes(i, "orders");
+		assert_eq!(run.value, [state.as_slice(), &orders[8..]].concat());
+		assert_eq!(entries[i]["body"]["fuel"], run.steps);
+		let turn = decode_turn(&run.value).unwrap();
+		assert_eq!(decode_state_frame(&state).unwrap(), turn.state);
+		assert_eq!(decode_orders(&orders).unwrap(), turn.orders);
+		if i == 5 {
+			assert_eq!(turn.orders, [Order::End { outcome: Outcome::Done, of: Some(OrderNo(1)) }]);
+			assert_eq!(entries[i + 1]["body"]["result_of"], 1);
+		} else {
+			let event = decode_event(&bytes(i + 1, "event")).unwrap();
+			assert_eq!(event.order.0, entries[i + 1]["body"]["order"]);
+			input = encode_next(&needs, &turn.state, &event).unwrap();
+			export = Export::Next;
+		}
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
+	let json = JSON.replace(r#""type":"text""#, r#""type":"yes_no""#);
+	let rust = RUST.replace("&& response(s, e, t)", "&& (stopped_turn(t) || response(s, e, t))").replace(
+		"    let phase = match",
+		r#"    if n.values.len() > 0 {
+        if let Val::Flag(false) = n.values[0] {
+            orders.push(Order::End { outcome: Outcome::Stopped, of: None });
+            return Turn { state: State { phase: Phase::Stopped, rounds: s.rounds }, orders };
+        }
+    }
+    let phase = match"#,
+	);
+	let v = build(source_dir(&json, &rust).path()).unwrap().version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert!(
+		v.problems[0].text.contains("draft false") && v.problems[0].text.contains("changed state"),
+		"{:?}",
+		v.problems
+	);
+	let permitted = json.replace(r#""next":[{"to":2}]"#, r#""next":[{"to":2},{"to":4}]"#);
+	let (v, _) = built(build(source_dir(&permitted, &rust).path()).unwrap());
+	assert_eq!(v.examples.len(), 2);
+	assert!(v.examples.iter().all(|e| e.needs["draft"] == true));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_missing_outline_lemma_still_generates_a_proof_obligation() {
+	let rust = RUST.split("pub proof fn outline(").next().unwrap().to_owned() + "}\n";
+	let rust = rust.replace("&& draft(t)", "");
+	let v = changed(&rust).version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert_eq!(v.promises[0].id, "outline");
+	assert!(!v.promises[0].proven);
+	assert_eq!(v.problems[0].file, "outline.rs");
+	assert!(v.problems[0].text.contains("postcondition"));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn escalation_answers_stop_and_cannot_release() {
+	use serde_json::json;
+	let (text, source) = phases(false);
+	let mut o: serde_json::Value = serde_json::from_str(&text).unwrap();
+	o["roles"][0]["person"] = json!(true);
+	o["states"][0]["next"] = json!([{"to":5},{"to":7}]);
+	o["states"][4]["next"] = json!([{"to":7}]);
+	let rust = source
+		.replace("// promise start_order", "// promise on_red")
+		.replace(
+			"    } else {\n        stopped_turn(t)",
+			r#"    } else if s.phase is Building && e.what is Worked {
+        t.state.phase is Asking && a[0] == question(ids().ask, e.order)
+    } else {
+        stopped_turn(t)"#,
+		)
+		.replace(
+			"    orders.push(Order::End",
+			r#"    if let Phase::Building = s.phase {
+        if let What::Worked { .. } = e.what {
+            orders.push(Order::Decide { step: Step(5), role: Role(1), of: e.order });
+            return Turn { state: State { phase: Phase::Asking, rounds: s.rounds }, orders };
+        }
+    }
+    orders.push(Order::End"#,
+		)
+		.replace(
+			"    ensures claim_outline(model(), ids(), r, i),",
+			"    ensures claim_outline(model(), ids(), r, i), claim_on_red(model(), ids(), r, i),",
+		)
+		.replace(
+			"pub proof fn start_order",
+			r#"pub proof fn on_red(r: Trace, i: int)
+    requires history(model(), r), 0 <= i < r.t.len(),
+    ensures claim_on_red(model(), ids(), r, i),
+{ outline(r, i); }
+
+pub proof fn start_order"#,
+		);
+	let (v, _) = built(build(source_dir(&o.to_string(), &rust).path()).unwrap());
+	assert!(v.proven && v.promises[1].id == "on_red");
+	let nodes = &v.examples[0].graph.nodes;
+	assert_eq!(nodes[2].kind, NodeKind::Decide);
+	assert_eq!(nodes[3].name, "Stopped");
+	let bad = rust
+		.replace("        stopped_turn(t)", "        t.state.phase is Stopped && a[0] is End")
+		.replace("Outcome::Stopped, of: None", "Outcome::Done, of: Some(OrderNo(1))");
+	let v = build(source_dir(&o.to_string(), &bad).path()).unwrap().version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert!(
+		!v.proven && v.problems[0].text.contains("on_red") && v.problems[0].text.contains("without release"),
+		"{:?}",
+		v.problems
+	);
 }

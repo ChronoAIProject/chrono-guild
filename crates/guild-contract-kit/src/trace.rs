@@ -5,6 +5,7 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 verus! {
 use crate::outline::{Phase, State};
+use crate::validate::{StepRule, valid_batch};
 
 pub enum Principal { Actor(int), Owner(int) }
 
@@ -23,6 +24,11 @@ pub struct Facts {
 }
 
 pub struct Model {
+	pub phase_number: spec_fn(Phase) -> u32,
+	pub in_state: spec_fn(u32, Step) -> bool,
+	pub declared: spec_fn(Step, u32, Role) -> bool,
+	pub limits: (u32, u32, u32),
+	pub release_choice: spec_fn(Step) -> u32,
 	pub valid: spec_fn(Needs) -> bool,
 	pub output: spec_fn(Step, Seq<Val>) -> bool,
 	pub command: spec_fn(Step) -> u32,
@@ -108,8 +114,7 @@ pub open spec fn fits(m: Model, h: Facts, o: Order, e: Event) -> bool {
 
 pub open spec fn decision_target(h: Facts, p: Seq<Event>, of: OrderNo, q: OrderNo) -> bool {
 	&&& (h.target)(q) == (h.result)(of)
-	&&& exists|j: int| 0 <= j < p.len() && (#[trigger] p[j]).order == of && p[j].what is Worked
-		&& forall|k: int| j < k < p.len() ==> !((#[trigger] p[k]).what is Worked)
+	&&& crate::validate::latest_work(p, of)
 }
 
 pub open spec fn answers(m: Model, h: Facts, o: Seq<Order>, p: Seq<Event>, e: Event) -> bool {
@@ -164,6 +169,26 @@ pub proof fn sent_prefix(t: Seq<Turn<State>>, i: int, j: int)
 			implies #[trigger] sent(t, i)[k] == sent(t, j)[k] by {
 			assert(sent(t, i)[k] == sent(t, j - 1)[k]);
 		}
+	}
+}
+
+// The validator's accepted prefix consists exactly of the answers up to
+// this turn, interpreted against the orders outstanding at each delivery.
+pub proof fn received_prefix(m: Model, r: Trace, i: int)
+	requires history(m, r), 0 <= i < r.t.len(),
+	ensures crate::validate::received(m, r.h, sent(r.t, i), r.e.take(i)),
+{
+	let o = sent(r.t, i);
+	let p = r.e.take(i);
+	assert forall|j: int| 0 <= j < p.len() implies {
+		let e = #[trigger] p[j];
+		&&& e.issued <= o.len()
+		&&& answers(m, r.h, o.take(e.issued as int), p.take(j), e)
+	} by {
+		assert(edge(m, r, j));
+		sent_prefix(r.t, j + 1, i);
+		assert(o.take(p[j].issued as int) =~= sent(r.t, j + 1));
+		assert(p.take(j) =~= r.e.take(j));
 	}
 }
 
@@ -239,7 +264,7 @@ pub open spec fn yes(d: Ids, r: Trace, i: int, s: OrderNo) -> bool {
 	&&& 0 < u && r.t[u].orders@ == seq![question(d.vote, s)]
 	&&& r.t[u].state.phase == Phase::Deciding(s)
 	&&& green(d, r, u, s) && e.order.0 == sent(r.t, u).len() + 1
-	&&& e.what matches What::Decided { choice, .. } && choice == d.yes
+	&&& e.what matches What::Decided { choice, .. } && d.yes != 0 && choice == d.yes
 	&&& decision_target(r.h, r.e.take(u), s, e.order)
 	&&& r.h.people.contains((r.h.actor)(e.order))
 }
@@ -341,10 +366,34 @@ pub open spec fn rank(d: Ids, s: State) -> int {
 	if d.code { code_rank(s) } else { text_rank(s) }
 }
 
+pub open spec fn stopped_turn(t: Turn<State>) -> bool {
+	t.state.phase is Stopped && t.orders@ == seq![Order::End { outcome: Outcome::Stopped, of: None }]
+}
+
+pub open spec fn decision_refused(m: Model, r: Trace, i: int) -> bool {
+	let e = r.e[i - 1];
+	let o = sent(r.t, i)[e.order.0 - 1];
+	i > 0 && (o matches Order::Decide { step, .. } &&
+		((m.release_choice)(step) == 0 || !(e.what matches What::Decided { choice, .. }
+			&& choice == (m.release_choice)(step))))
+}
+
 // promise outline Each order has an allowed step and role and refers only to earlier answers.
 pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
-	let a = r.t[i].orders@;
-	&&& forall|j: int| 0 <= j < a.len() ==> allowed(d, r, i, #[trigger] a[j])
+	let t = r.t[i];
+	let phase = (m.phase_number)(t.state.phase);
+	let allow = |step: Step, rule: StepRule| {
+		&&& (m.in_state)(phase, step)
+		&&& match rule {
+			StepRule::Work(role) => (m.declared)(step, 1, role),
+			StepRule::Check => (m.declared)(step, 2, Role(0)),
+			StepRule::Review(role) => (m.declared)(step, 3, role),
+			StepRule::Decide(role) => (m.declared)(step, 4, role),
+		}
+	};
+	&&& phase > 0
+	&&& valid_batch(allow, m.limits.0, m.limits.1, sent(r.t, i), r.e.take(i), t.orders@)
+	&&& decision_refused(m, r, i) ==> t.orders@ == seq![Order::End { outcome: Outcome::Stopped, of: None }]
 }
 
 // promise start_order The first turn orders a plan for code or a draft for text. Code builds once on a successful plan.
@@ -402,12 +451,15 @@ pub open spec fn claim_on_red(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let p = r.e.take(i);
 	let cap = if d.code { 3int } else { 2int };
 	let done = s.phase is Done;
-	let stop = s.phase is Stopped;
+	let stop = stopped_turn(r.t[i]);
 	&&& (m.human)(d.ask.1)
+	&&& decision_refused(m, r, i) ==> stop
 	&&& i > 0 ==> {
 		let old = r.t[i - 1].state;
 		&&& old.phase matches Phase::Checking(g) ==> {
-			let x = put(g, p.last());
+			let x = fold_gate(g.b, p);
+			&&& live(d, r, i, g.b)
+			&&& g == fold_gate(g.b, p.drop_last()) && !complete(g)
 			&&& !complete(x) ==> a.len() == 0 && s.phase == Phase::Checking(x)
 			&&& ready(x) ==> a == seq![question(d.vote, x.b.of)]
 				&& s.phase == Phase::Deciding(x.b.of)
@@ -416,9 +468,13 @@ pub open spec fn claim_on_red(m: Model, d: Ids, r: Trace, i: int) -> bool {
 			} else { a == seq![question(d.ask, x.b.of)] && s.phase is Asking }
 		}
 		&&& old.phase is Asking ==> stop
+		&&& (sent(r.t, i)[p.last().order.0 - 1] matches Order::Decide { step, role, .. }
+			&& (step, role) == d.ask) ==> stop
 		&&& old.phase matches Phase::Deciding(q) ==> {
-			if p.last().what matches What::Decided { choice, .. } && choice == d.yes {
-				a.len() == 1 && uses(d, a[0], q)
+			if p.last().what matches What::Decided { choice, .. } && d.yes != 0 && choice == d.yes {
+				&&& sent(r.t, i)[p.last().order.0 - 1] == question(d.vote, q)
+				&&& d.yes == (m.release_choice)(d.vote.0)
+				&&& a.len() == 1 && uses(d, a[0], q)
 				&& if d.code { s.phase == Phase::Merging(q) } else { done }
 			} else { stop }
 		}
@@ -435,7 +491,7 @@ pub open spec fn claim_test_before_merge(m: Model, d: Ids, r: Trace, i: int) -> 
 			&& uses(d, a[j], b.of) && checked(m, d, r, i, b)
 }
 
-// promise independent_reviews Release needs two distinct eligible reviewers for code or one for text. No reviewer made or repaired an earlier version.
+// promise independent_reviews Release needs two distinct eligible reviewers for code or one for text. No reviewer whose approval counts made or repaired an earlier version.
 pub open spec fn claim_independent_reviews(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	let p = r.e.take(i);
@@ -453,7 +509,7 @@ pub open spec fn claim_independent_reviews(m: Model, d: Ids, r: Trace, i: int) -
 // promise person_said_yes A person chose “{release}” on the latest successful result immediately before release.
 pub open spec fn claim_person_said_yes(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
-	&&& (m.choice)(d.vote.0, d.yes)
+	&&& d.yes != 0 && d.yes == (m.release_choice)(d.vote.0) && (m.choice)(d.vote.0, d.yes)
 	&&& forall|j: int| 0 <= j < a.len() && release(d, #[trigger] a[j]) ==>
 		exists|q: OrderNo| #[trigger] uses(d, a[j], q) && yes(d, r, i, q)
 }

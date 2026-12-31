@@ -474,9 +474,12 @@ pub open spec fn order_bytes(o: Order) -> Seq<u8> {
 	}
 }
 
+pub open spec fn orders_bytes(o: Seq<Order>) -> Seq<u8> {
+	le(o.len() as u64) + fields(o, |x| order_bytes(x))
+}
+
 pub open spec fn turn_bytes(t: Turn<Vec<u64>>) -> Seq<u8> {
-	le(FORMAT_VERSION) + state_bytes(t.state@)
-		+ le(t.orders.len() as u64) + fields(t.orders@, |x| order_bytes(x))
+	le(FORMAT_VERSION) + state_bytes(t.state@) + orders_bytes(t.orders@)
 }
 }
 
@@ -593,6 +596,112 @@ fn read_order(b: &[u8], at: &mut usize) -> Option<Order> {
 	})
 }
 
+#[cfg_attr(verus_only, verus_spec(r =>
+	ensures r is Some ==> final(b).len() <= MAX_BYTES && final(b)@ == old(b)@ + orders_bytes(orders@)
+))]
+fn write_orders(b: &mut Vec<u8>, orders: &[Order]) -> Option<()> {
+	write_word(b, orders.len() as u64)?;
+	let mut j = 0;
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			j <= orders.len(), b.len() <= MAX_BYTES,
+			b@ == old(b)@
+				+ le(orders.len() as u64) + fields(orders@.take(j as int), |x| order_bytes(x)),
+		decreases orders.len() - j,
+	))]
+	while j < orders.len() {
+		write_order(b, &orders[j])?;
+		#[cfg(verus_only)]
+		proof! {
+			assert(orders@.take(j + 1).drop_last() =~= orders@.take(j as int));
+			assert(orders@.take(j + 1).last() == orders@[j as int]);
+		}
+		j += 1;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(orders@.take(j as int) =~= orders@); }
+	Some(())
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+	ensures r matches Some(o) ==> *final(at) <= b.len()
+		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + orders_bytes(o@)
+))]
+fn read_orders(b: &[u8], at: &mut usize) -> Option<Vec<Order>> {
+	let n = read_count(b, at)?;
+	let mut orders = Vec::new();
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			orders.len() <= n, *at <= b.len(),
+			b@.take(*at as int) == b@.take(*old(at) as int)
+				+ le(n as u64) + fields(orders@, |x| order_bytes(x)),
+		decreases n - orders.len(),
+	))]
+	while orders.len() < n {
+		let o = read_order(b, at)?;
+		#[cfg(verus_only)]
+		proof! { assert(orders@.push(o).drop_last() =~= orders@); }
+		orders.push(o);
+	}
+	Some(orders)
+}
+
+/// A stored state is a complete frame. Its payload is the first list in a turn.
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + state_bytes(state@)
+))]
+pub fn encode_state_frame(state: &[u64]) -> Option<Vec<u8>> {
+	let mut b = Vec::new();
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_state(&mut b, state)?;
+	Some(b)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(state) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + state_bytes(state@)
+))]
+pub fn decode_state_frame(b: &[u8]) -> Option<Vec<u64>> {
+	let mut at = 0;
+	if b.len() > MAX_BYTES || read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
+	}
+	let state = read_state(b, &mut at)?;
+	if at != b.len() {
+		return None;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(b@.take(at as int) =~= b@); }
+	Some(state)
+}
+
+/// Drop just the version word when joining this frame to the state frame.
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + orders_bytes(orders@)
+))]
+pub fn encode_orders(orders: &[Order]) -> Option<Vec<u8>> {
+	let mut b = Vec::new();
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_orders(&mut b, orders)?;
+	Some(b)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(orders) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + orders_bytes(orders@)
+))]
+pub fn decode_orders(b: &[u8]) -> Option<Vec<Order>> {
+	let mut at = 0;
+	if b.len() > MAX_BYTES || read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
+	}
+	let orders = read_orders(b, &mut at)?;
+	if at != b.len() {
+		return None;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(b@.take(at as int) =~= b@); }
+	Some(orders)
+}
+
 /// The generated outline owns the meaning of the state words.
 #[cfg_attr(verus_only, verus_spec(o =>
 	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == turn_bytes(*t)
@@ -601,26 +710,7 @@ pub fn encode_turn(t: &Turn<Vec<u64>>) -> Option<Vec<u8>> {
 	let mut b = Vec::new();
 	write_word(&mut b, FORMAT_VERSION)?;
 	write_state(&mut b, &t.state)?;
-	write_word(&mut b, t.orders.len() as u64)?;
-	let mut j = 0;
-	#[cfg_attr(verus_only, verus_spec(
-		invariant
-			j <= t.orders.len(), b.len() <= MAX_BYTES,
-			b@ == le(FORMAT_VERSION) + state_bytes(t.state@)
-				+ le(t.orders.len() as u64) + fields(t.orders@.take(j as int), |x| order_bytes(x)),
-		decreases t.orders.len() - j,
-	))]
-	while j < t.orders.len() {
-		write_order(&mut b, &t.orders[j])?;
-		#[cfg(verus_only)]
-		proof! {
-			assert(t.orders@.take(j + 1).drop_last() =~= t.orders@.take(j as int));
-			assert(t.orders@.take(j + 1).last() == t.orders@[j as int]);
-		}
-		j += 1;
-	}
-	#[cfg(verus_only)]
-	proof! { assert(t.orders@.take(j as int) =~= t.orders@); }
+	write_orders(&mut b, &t.orders)?;
 	Some(b)
 }
 
@@ -636,21 +726,7 @@ pub fn decode_turn(b: &[u8]) -> Option<Turn<Vec<u64>>> {
 		return None;
 	}
 	let state = read_state(b, &mut at)?;
-	let n = read_count(b, &mut at)?;
-	let mut orders = Vec::new();
-	#[cfg_attr(verus_only, verus_spec(
-		invariant
-			orders.len() <= n, at <= b.len(),
-			b@.take(at as int) == le(FORMAT_VERSION) + state_bytes(state@)
-				+ le(n as u64) + fields(orders@, |x| order_bytes(x)),
-		decreases n - orders.len(),
-	))]
-	while orders.len() < n {
-		let o = read_order(b, &mut at)?;
-		#[cfg(verus_only)]
-		proof! { assert(orders@.push(o).drop_last() =~= orders@); }
-		orders.push(o);
-	}
+	let orders = read_orders(b, &mut at)?;
 	if at != b.len() {
 		return None;
 	}

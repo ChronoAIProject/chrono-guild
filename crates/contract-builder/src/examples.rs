@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use guild_contract::{contracts::*, values::ValueType};
 use guild_contract_kit::state::decode_state;
-use guild_contract_kit::validate::{Limits as TurnLimits, StepRule, check_turn};
+use guild_contract_kit::validate::{AnswerFacts, Identity, Limits as TurnLimits, StepRule, check_answer, check_turn};
 use guild_contract_kit::{
 	kit::*,
 	wire::{decode_turn, encode_next, encode_start},
@@ -18,7 +18,7 @@ fn bad() -> Problem {
 	problem(PROGRAM, 1, 1, "example received an invalid turn, reference or order for this outline")
 }
 
-fn inputs(o: &Outline) -> (BTreeMap<String, Value>, Needs) {
+fn inputs(o: &Outline, flag: bool) -> (BTreeMap<String, Value>, Needs) {
 	let mut values = BTreeMap::new();
 	let mut encoded = vec![];
 	for n in &o.needs {
@@ -27,7 +27,7 @@ fn inputs(o: &Outline) -> (BTreeMap<String, Value>, Needs) {
 			NeedType::Url => (json!("https://example.org"), Val::Hidden),
 			NeedType::Commit => (json!("a".repeat(40)), Val::Hidden),
 			NeedType::Number => (json!(1), Val::Number(1)),
-			NeedType::YesNo => (json!(true), Val::Flag(true)),
+			NeedType::YesNo => (json!(flag), Val::Flag(flag)),
 			NeedType::Choice => (json!(n.choices[0]), Val::Choice(1)),
 			NeedType::Unknown => unreachable!(),
 		};
@@ -100,11 +100,57 @@ fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bo
 			let approved = !std::mem::take(change);
 			(What::Reviewed { of, approved, by }, if approved { NodeOutcome::Approved } else { NodeOutcome::Changes })
 		}
-		StepKind::Decide => (What::Decided { choice: outline::release(step), by }, NodeOutcome::Chosen),
+		StepKind::Decide => (What::Decided { choice: outline::release(step).max(1), by }, NodeOutcome::Chosen),
 		StepKind::Unknown => unreachable!(),
 	};
 	node.outcome = Some(outcome);
 	what
+}
+
+// Give each order a distinct actor and owner. One runner per command and
+// the order number as the immutable result suffice for both example runs.
+fn evidence(outline: &Outline, orders: &[Order], event: &Event) -> AnswerFacts {
+	let number = event.order.0;
+	let step = |id: Step| &outline.steps[id.0 as usize - 1];
+	let role = |id: Role| &outline.roles[id.0 as usize - 1];
+	let identity = |r| Identity { by: Who(number), member: true, human: role(r).person, person: true };
+	match orders[number as usize - 1] {
+		Order::Work { step: id, .. } => {
+			let gives = &step(id).gives;
+			let output_valid = matches!(&event.what, What::Worked { values } if values.len() == gives.len()
+			&& values.iter().zip(gives).all(|(value, field)| match value {
+				Val::Absent => !field.required,
+				Val::Hidden => field.kind == ValueType::Text,
+				Val::Number(n) => field.kind == ValueType::Number && n.unsigned_abs() <= guild_contract_kit::wire::MAX_NUMBER as u64,
+				Val::Flag(_) => field.kind == ValueType::Boolean,
+				Val::Choice(c) => field.kind == ValueType::Choice && *c > 0 && *c as usize <= field.choices.len(),
+			}));
+			AnswerFacts::Work { member: true, output_valid }
+		}
+		Order::Check { step: id, .. } => {
+			let command = outline.commands.iter().position(|c| Some(c) == step(id).run.as_ref()).unwrap() as u32 + 1;
+			let runner = u64::from(u32::MAX) + u64::from(command);
+			AnswerFacts::Check { command, ran: command, bound: runner, runner, exit: 0, same_result: true }
+		}
+		Order::Review { role: r, .. } => {
+			let excluded = orders
+				.iter()
+				.enumerate()
+				.filter_map(|(i, o)| {
+					let other = match *o {
+						Order::Work { role, .. } | Order::Review { role, .. } | Order::Decide { role, .. } => role,
+						_ => return None,
+					};
+					role(r).never.contains(&role(other).name).then_some(Who(i as u32 + 1))
+				})
+				.collect();
+			AnswerFacts::Review { identity: identity(r), same_result: true, excluded }
+		}
+		Order::Decide { role: r, step: id, .. } => {
+			AnswerFacts::Decide { identity: identity(r), same_result: true, options: step(id).options.len() as u32 }
+		}
+		Order::End { .. } => unreachable!(),
+	}
 }
 
 struct Script<'a> {
@@ -161,8 +207,8 @@ impl Script<'_> {
 		Ok(false)
 	}
 
-	fn run(mut self, engine: &Engine, module: &Module) -> Result<Option<Example>> {
-		let (needs, initial) = inputs(self.outline);
+	fn run(mut self, engine: &Engine, module: &Module, flag: bool) -> Result<Option<Example>> {
+		let (needs, initial) = inputs(self.outline, flag);
 		let mut input = encode_start(&initial).ok_or_else(bad)?;
 		let mut cause = 0;
 		let steps = rules(self.outline);
@@ -208,6 +254,10 @@ impl Script<'_> {
 			let (order, what) = self.pending.pop_front().ok_or_else(bad)?;
 			cause = order;
 			let event = Event { order: OrderNo(order), issued: (self.graph.nodes.len() - 1) as u32, what };
+			let facts = evidence(self.outline, &issued, &event);
+			if !check_answer(&issued, &answers, &event, &facts) {
+				return Err(problem(PROGRAM, 1, 1, "the example answer does not fit the history or the assigned role"));
+			}
 			input = encode_next(&initial, &state, &event).ok_or_else(bad)?;
 			answers.push(event);
 		}
@@ -216,7 +266,13 @@ impl Script<'_> {
 
 pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Result<Vec<Example>> {
 	let mut results = vec![];
-	for example in [ExampleKind::AllGood, ExampleKind::ChangesOnce] {
+	let flags: Vec<_> = o.needs.iter().filter(|n| n.kind == NeedType::YesNo).map(|n| n.name.as_str()).collect();
+	for (example, flag) in
+		[(ExampleKind::AllGood, true), (ExampleKind::ChangesOnce, true), (ExampleKind::AllGood, false)]
+	{
+		if !flag && flags.is_empty() {
+			continue;
+		}
 		let graph = ContractGraph {
 			contract: GraphContract { id: None, version: 1, hash: hash.into(), name: o.name.clone() },
 			run: None,
@@ -232,7 +288,13 @@ pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Re
 			change: example == ExampleKind::ChangesOnce,
 			wave: 0,
 		};
-		if let Some(result) = script.run(engine, module)? {
+		let result = script.run(engine, module, flag).map_err(|mut p| {
+			if !flag {
+				p.text = format!("with {} false, {}", flags.join(", "), p.text).chars().take(2000).collect();
+			}
+			p
+		})?;
+		if flag && let Some(result) = result {
 			results.push(result);
 		}
 	}

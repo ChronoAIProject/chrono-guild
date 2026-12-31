@@ -135,6 +135,11 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 			promises.push(Promise { id: id.into(), text: description.into(), proven: false });
 		}
 	}
+	if let Some(i) = promises.iter().position(|p| p.id == "outline") {
+		promises[..=i].rotate_right(1);
+	} else {
+		promises.insert(0, Promise { id: "outline".into(), text: sentence("outline").unwrap().into(), proven: false });
+	}
 	Ok(promises)
 }
 
@@ -145,12 +150,11 @@ fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 	let (mut generated, adapter) = outline::generate(&v.outline);
 	// Requiring a call for an arbitrary valid prefix prevents a proof
 	// with stronger (possibly impossible) premises from certifying a claim.
-	if v.promises.iter().any(|p| sentence(&p.id).is_some()) {
-		generated.push_str(&outline::ids(&v.outline, &mut v.promises)?);
-	}
+	generated.push_str(&outline::ids(&v.outline, &mut v.promises)?);
 	for p in &v.promises {
 		let id = &p.id;
-		if let Some(arity) = names.claims.get(id) {
+		if id == "outline" || names.claims.contains_key(id) {
+			let arity = names.claims.get(id).copied().unwrap_or(0);
 			let args = match arity {
 				0 => "",
 				1 => "r",
@@ -162,6 +166,11 @@ fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 			} else {
 				String::new()
 			};
+			let proof = if names.claims.contains_key(id) {
+				format!("contract::{id}({args});")
+			} else {
+				"if i > 0 { every_edge(model(), r, i - 1); }".to_owned()
+			};
 			generated.push_str(&format!(
 				"
 #[cfg(verus_only)]
@@ -170,7 +179,7 @@ pub proof fn check_{id}(r: Trace, i: int)
     requires history(model(), r), 0 <= i < r.t.len(),
     {post}
 {{
-    contract::{id}({args});
+    {proof}
 }}
 }}
 "
@@ -187,7 +196,27 @@ pub proof fn check_{id}(r: Trace, i: int)
 		("outline.rs", &generated),
 		(PROGRAM, &pair.rust),
 	];
-	let module = tools::Tools::installed()?.module(&files, &adapter, &names)?;
+	let module = tools::Tools::installed()?.module(&files, &adapter, &names).map_err(|mut error| {
+		if let BuildError::Refused(p) = &mut error
+			&& p.text.contains("postcondition")
+			&& v.promises.iter().any(|p| p.id == "on_red")
+		{
+			let steps: Vec<_> = v
+				.outline
+				.steps
+				.iter()
+				.filter(|s| s.kind == guild_contract::contracts::StepKind::Decide && s.release.is_none())
+				.map(|s| s.number.to_string())
+				.collect();
+			if !steps.is_empty() {
+				p.text.push_str(&format!(
+					". Check on_red for decisions without release ({}). Every answer must end the run as Stopped.",
+					steps.join(", ")
+				));
+			}
+		}
+		error
+	})?;
 	let error = |e: program_engine::Error| problem(PROGRAM, 1, 1, format!("module rejected by the engine: {e}"));
 	let engine = Engine::new().map_err(io::Error::other)?;
 	let loaded = engine.load(&module).map_err(error)?;
@@ -202,7 +231,8 @@ pub proof fn check_{id}(r: Trace, i: int)
 		built_at: Timestamp(jiff::Timestamp::now()),
 	});
 	for promise in &mut v.promises {
-		promise.proven = sentence(&promise.id).is_some() && names.claims.contains_key(&promise.id);
+		promise.proven =
+			promise.id == "outline" || sentence(&promise.id).is_some() && names.claims.contains_key(&promise.id);
 	}
 	v.proven = !v.promises.is_empty() && v.promises.iter().all(|p| p.proven);
 	v.state = VersionState::Built;
