@@ -233,7 +233,7 @@ A replica opens at most 24 connections for its work, and two more that watch the
 
 An event stream is one long response. Many load balancers end every response after some time, often a few minutes. The runtime then opens its stream again and misses nothing. Let responses take an hour if you can, so that this is rare.
 
-A start can take 30 seconds when Valkey does not answer, so give the start that long before a liveness check counts. Use `/healthz` if the platform has only one path.
+A start can take 30 seconds when Valkey does not answer, so give the start that long before a liveness check counts. Use `/healthz` if the platform has only one path. It still answers `204` during a stop, so such a platform can send requests to a stopping replica until that one ends.
 
 ## Resources
 

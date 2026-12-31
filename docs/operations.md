@@ -132,7 +132,7 @@ Work items, runs and asks are not cached. They change often, and a wrong status 
 
 **Rights of open streams.** Nothing is sent on a check that is older than 4 seconds. The check asks who the caller is, with the remembered sign-in, and reads their rights from MongoDB. An event that can change rights leads to a new check before anything after it is sent. While MongoDB or NyxID is away, a stream stays open and sends nothing. If only this replica does not reach NyxID, the stream [ends](#readiness).
 
-**Stopping a replica** closes its streams at once, and each client opens another one elsewhere. One person can have 100 open streams on a replica, together with their agent keys, and all callers together [as many as `GUILD_MAX_STREAMS` says](deployment.md#limits). A stream whose reader takes nothing [ends too](deployment.md#limits).
+**A stopping replica** closes its streams after the [stop delay](deployment.md#start-stop-and-update), and each client opens another one elsewhere. One person can have 100 open streams on a replica, together with their agent keys, and all callers together [as many as `GUILD_MAX_STREAMS` says](deployment.md#limits). A stream whose reader takes nothing [ends too](deployment.md#limits).
 
 **Long queues.** A request looks at up to 100 work items of a queue in its own transaction. The background work looks at the rest in steps of 100, for example after an agent became full or its runtime was disconnected. Until then such work can still look as if it were on offer. A claim checks it again, so nobody gets more than their limits allow.
 
@@ -140,7 +140,7 @@ The same holds when a work item closes for which many others wait. The request t
 
 **Memory of one change.** A request or a step of the background work holds about 4 MiB of what it read, however much it goes through, and reads again what it needs once more. What it has to store goes to MongoDB at the end. If that is more than 4 MiB, a part goes earlier, within the same transaction. Nobody sees it before the end.
 
-**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back at once. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
+**Background work.** Work is split into 64 shards. A replica holds a shard through a key with a TTL of 15 seconds, renews it every 5 and releases it on shutdown. After a crash, the others take over within 20 seconds. A replica that does not know what it holds does everything. A replica that is asked to stop gives its shards back after the stop delay. It still announces the events of the requests that it finishes, and it waits for its running pushes before it ends.
 
 **Work that waits for a time.** A replica looks for what is due in its share, and for what will be due within the next 5 seconds. So it knows when to look again, and an idle replica asks MongoDB for little. What a commit makes due earlier, the replica learns from its own commit or from the signal of another replica. If a signal is lost, the work waits for the next look, up to 5 seconds, and nothing is lost. A replica that hears no signals looks four times a second. These looks read without a transaction. Each step checks again in its own transaction what is still due.
 
