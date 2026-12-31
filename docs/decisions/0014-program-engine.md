@@ -28,7 +28,8 @@ The host checks the full range before each copy. It must still check the meaning
 Cache up to eight validated modules per engine and at most 4 MiB of module bytes in total.
 Key each entry by SHA-256 and frame limit. Evict the oldest entries until both limits hold.
 Hosts that retain their own module handles should also cap them at 4 MiB in total.
-One byte of module can take up to about 47 bytes in memory after translation.
+One byte of module can take up to about 130 bytes in memory after translation, so a full cache can take about 520 MiB.
+The process can grow beyond that, because loading one more module of the largest size needs up to about 160 MiB for a moment.
 Wasmi sets the frame limit when it translates a module. Each call gets its own store, instance and fuel.
 An async host shares one bounded pool across loads and calls. It takes a worker permit before dispatch to Tokio
 and holds it until the blocking work ends, even if the caller stops waiting. A full queue refuses new work.
