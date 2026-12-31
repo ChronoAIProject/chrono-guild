@@ -65,7 +65,8 @@ pub struct Shared {
 	#[arg(long, env = "GUILD_WORK_STATS", num_args = 0..=1, default_missing_value = "true")]
 	work_stats: Option<bool>,
 	/// Seconds from the stop signal until streams close and background work moves, 0 to 8.
-	/// The default is 5, or 0 in the mock.
+	/// With a positive delay the replica still answers requests up to 12 seconds after the signal.
+	/// At 0 it stops taking requests at once. The default is 5, or 0 in the mock.
 	#[arg(long, env = "GUILD_STOP_DELAY_SECONDS", value_parser = clap::value_parser!(u8).range(0..=8))]
 	stop_delay_seconds: Option<u8>,
 }

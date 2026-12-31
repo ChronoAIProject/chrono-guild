@@ -185,8 +185,10 @@ async fn run(app: Shared, listener: Listener, stop_delay: Duration) -> Result<()
 			tokio::time::sleep_until(now + stop_delay).await;
 			tracing::info!("draining");
 			stop.draining.send_replace(true);
-			// Returning closes idle connections too. A caller can still send a request on one of them.
-			tokio::time::sleep_until(by).await;
+			if !stop_delay.is_zero() {
+				// Returning closes idle connections that a load balancer may still use.
+				tokio::time::sleep_until(by).await;
+			}
 		});
 	let end = |limit: Duration| {
 		let mut stopping = stopping.clone();

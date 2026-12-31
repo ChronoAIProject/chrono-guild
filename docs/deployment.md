@@ -123,7 +123,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys and wrong sign-ins on the web board](#limits) |
-| `GUILD_STOP_DELAY_SECONDS` | No | Seconds from `SIGTERM` until a replica closes its streams and hands over background work, from 0 to 8. The default is 5. [Start, stop and update](#start-stop-and-update) says how to choose it |
+| `GUILD_STOP_DELAY_SECONDS` | No | Seconds from `SIGTERM` until a replica closes its streams and hands over background work, from 0 to 8. At 0 it stops taking requests at once. The default is 5, or 0 in the mock. See [Start, stop and update](#start-stop-and-update) |
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
@@ -259,7 +259,8 @@ Valkey used 2 MB in the same test, and 1,000 finished work items added nothing t
 
 ## Start, stop and update
 
-- **Stop.** On `SIGTERM`, `/readyz` answers `503` at once. Every answer carries `Connection: close` so the caller can reach another replica next time. After `GUILD_STOP_DELAY_SECONDS` the replica closes its streams and hands over background work. It still answers requests on open and new connections until 12 seconds after the signal. A request that arrives too late to start gets `503` with `Retry-After` before the replica writes anything.
+- **Stop.** On `SIGTERM`, `/readyz` answers `503` at once. Every answer carries `Connection: close` so the caller can reach another replica next time. After `GUILD_STOP_DELAY_SECONDS` the replica closes its streams, refuses new streams with `503` and `Retry-After`, and hands over background work.
+- **Requests during a stop.** With a positive delay the replica still answers requests on open and new connections until 12 seconds after the signal. At 0 it stops taking requests at once and finishes those already under way. The replica keeps the last 2 seconds for reads and changes already in progress. A request that comes too late to start a change or exchange a sign-in code gets `503` with `Retry-After` before the replica does either. If the database does not answer a commit in time, [repeat the request with the same key](../spec/http.md#repeat-a-request-safely).
 - **Allow 20 seconds after the signal.** The replica cuts off a caller that goes silent in the middle of a request after 13 seconds. If your platform waits before it sends the signal and counts that wait too, allow that much more.
 - **Choose the delay.** Give the load balancer time to stop sending requests before streams reconnect. Some platforms take a replica out when they send the signal, which needs a second or two. Others only watch `/readyz`. They need the time between two checks, times the failures that they wait for, plus the time that a check may take. With a check every 2 seconds that may take 1 second, and one failure, the default of 5 is enough. If your platform needs more than 8 seconds, take the replica out of the load balancer before the signal.
 - **Update.** Replace one replica at a time.

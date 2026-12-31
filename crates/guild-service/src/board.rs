@@ -307,6 +307,7 @@ async fn current(app: &Shared, key: &str) -> Result<(SessionDoc, Tokens), Fault>
 			return Ok((doc, tokens));
 		}
 		if doc.renewing_until_ms <= now_ms() {
+			crate::http::may_write(app)?;
 			// It goes on when the browser leaves, because NyxID takes a refresh token only once.
 			let renewed = tokio::spawn(renew(app.clone(), key.to_owned(), doc, tokens)).await;
 			match renewed.map_err(Fault::internal)? {
