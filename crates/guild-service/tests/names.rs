@@ -273,11 +273,11 @@ async fn a_late_answer_does_not_bring_back_an_old_name() -> Outcome {
 	nyxid.call("bob", "Old");
 	nyxid.slow(Duration::from_secs(2));
 	let late = setup.person("bob");
+	let asked = nyxid.questions();
 	let late = tokio::spawn({
 		let id = id.clone();
 		async move { late.get_workspace(&id).await }
 	});
-	let asked = nyxid.questions();
 	until("NyxID was asked", 10, async || Ok((nyxid.questions() > asked).then_some(()))).await?;
 	nyxid.slow(Duration::ZERO);
 	nyxid.call("bob", "New");
