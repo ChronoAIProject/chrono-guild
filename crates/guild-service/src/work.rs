@@ -329,9 +329,16 @@ impl Cx<'_> {
 	}
 
 	/// Moves the work item, tells everyone, and lines up whatever depends on it.
-	pub async fn go(&mut self, doc: &mut ItemDoc, cause: Cause, note: Option<String>) -> Result<(), Fault> {
-		let next = next_step(&doc.item, cause)?;
-		self.take_step(doc, cause, next, note).await
+	pub fn go<'b>(
+		&'b mut self,
+		doc: &'b mut ItemDoc,
+		cause: Cause,
+		note: Option<String>,
+	) -> std::pin::Pin<Box<dyn Future<Output = Result<(), Fault>> + Send + 'b>> {
+		boxed(|| async move {
+			let next = next_step(&doc.item, cause)?;
+			self.take_step(doc, cause, next, note).await
+		})
 	}
 
 	/// Goes on to what [`next_step`] said. The run that ended or began is still named while the event is made.
@@ -449,7 +456,7 @@ impl Cx<'_> {
 		self.tx.load::<ItemDoc>(children.clone()).await?;
 		for child in children {
 			if let Some(child) = self.tx.get(&child).await? {
-				Box::pin(self.close(child, Cause::Cancel, note.clone())).await?;
+				boxed(|| self.close(child, Cause::Cancel, note.clone())).await?;
 			}
 		}
 		Ok(())
@@ -564,7 +571,7 @@ impl Cx<'_> {
 			}
 		}
 		if failed {
-			return self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None).await;
+			return boxed(|| self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None)).await;
 		}
 		let closed = match &doc.item.assignee {
 			Some(Assignee::Department { id, .. }) => self.department(id).await?.department.state != Lifecycle::Active,
@@ -587,15 +594,15 @@ impl Cx<'_> {
 				_ => None,
 			};
 			if let Some(why) = why {
-				return self.take_away(doc.clone(), why).await;
+				return boxed(|| self.take_away(doc.clone(), why)).await;
 			}
 		}
 		if closed && doc.item.step.is_some() {
-			return self.take_away(doc.clone(), "The approved department closed.").await;
+			return boxed(|| self.take_away(doc.clone(), "The approved department closed.")).await;
 		}
 		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
-			return self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None).await;
+			return boxed(|| self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None)).await;
 		}
 		let not_before = doc.item.not_before.map_or(0, |t| t.0.as_millisecond()).max(doc.ready_ms);
 		if not_before > self.now_ms() {
@@ -616,7 +623,9 @@ impl Cx<'_> {
 			holds.push(Hold::Capacity);
 		}
 		let for_role = match &doc.item.assignee {
-			Some(Assignee::Department { id, role: Some(_) }) => Some(self.takers(doc, id, &mut round.teams).await?),
+			Some(Assignee::Department { id, role: Some(_) }) => {
+				Some(boxed(|| self.takers(doc, id, &mut round.teams)).await?)
+			}
 			_ => None,
 		};
 		let led = self.led(doc, for_role.as_ref()).await?;
@@ -631,7 +640,7 @@ impl Cx<'_> {
 			&& let Some(back) = doc.back.clone()
 		{
 			// It came back to a coordinator that the workspace no longer has.
-			return self.send_back(doc, back).await;
+			return boxed(|| self.send_back(doc, back)).await;
 		}
 		match &doc.item.assignee {
 			None => holds.push(Hold::Unrouted),
@@ -640,7 +649,7 @@ impl Cx<'_> {
 			Some(Assignee::Department { id, .. }) => {
 				let takers = match for_role {
 					Some(takers) => takers,
-					None => self.takers(doc, id, &mut round.teams).await?,
+					None => boxed(|| self.takers(doc, id, &mut round.teams)).await?,
 				};
 				if takers.candidates.is_empty() {
 					switched_off = !takers.busy;
@@ -671,7 +680,7 @@ impl Cx<'_> {
 		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
 		let waits = holds.iter().any(|hold| matches!(hold, Hold::Blocked | Hold::NotBefore | Hold::Limit));
 		if let Some(router) = led.filter(|_| !waits && doc.route_ask.is_none()) {
-			self.ask_for_worker(doc, router).await?;
+			boxed(|| self.ask_for_worker(doc, router)).await?;
 		}
 		// If nobody could be asked, tell the originator after the usual wait.
 		let unrouted = holds == [Hold::Unrouted] && doc.route_ask.is_none();
@@ -693,7 +702,7 @@ impl Cx<'_> {
 			}
 			let over = unclaimed_until <= now && outages.steady();
 			if over && runs_out {
-				return self.send_back(doc, Back { declined_reason: None, unclaimed: true }).await;
+				return boxed(|| self.send_back(doc, Back { declined_reason: None, unclaimed: true })).await;
 			}
 			if over {
 				unheard = false;
@@ -1583,7 +1592,7 @@ pub fn can_create_root(who: &Who) -> Result<(), Fault> {
 pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: CreateWorkItem = cx.body()?;
-	create_checked(cx, who, wanted, None).await
+	boxed(|| create_checked(cx, who, wanted, None)).await
 }
 
 pub async fn create_checked(
@@ -1645,11 +1654,11 @@ pub async fn create_checked(
 			};
 		}
 	}
-	cx.check_people(&who, &originator, &wanted, None).await?;
+	boxed(|| cx.check_people(&who, &originator, &wanted, None)).await?;
 	if let Some(assignee) = &wanted.assignee {
 		cx.must_listen(&who, assignee).await?;
 	}
-	cx.check_participants(&who, &originator, &wanted).await?;
+	boxed(|| cx.check_participants(&who, &originator, &wanted)).await?;
 	if let Some(parent) = &parent {
 		if parent.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The parent is closed.").is(parent.item.status));
@@ -1659,7 +1668,7 @@ pub async fn create_checked(
 			let Some(mut held) = holder else { return Err(Fault::Refused(refusal)) };
 			// An agent that asks for more than it may have stops, and a person decides.
 			cx.end_run(&mut held, RunState::Revoked, |_| {}).await?;
-			cx.stop(&mut held, Cause::LimitReached, reason, None).await?;
+			boxed(|| cx.stop(&mut held, Cause::LimitReached, reason, None)).await?;
 			refusal.run_ended = true;
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
@@ -1675,7 +1684,7 @@ pub async fn create_checked(
 		let mut first = cx.first_of_line(&who, followed).await?;
 		if let Some(most) = cx.over_line_limit(&first).await? {
 			let refusal = at_limit("As many work items follow from the first one as may.", StopReason::FollowUps);
-			if !cx.tell_limit(&mut first, StopReason::FollowUps, most).await? {
+			if !boxed(|| cx.tell_limit(&mut first, StopReason::FollowUps, most)).await? {
 				return Err(Fault::Refused(refusal));
 			}
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
@@ -1699,7 +1708,7 @@ pub async fn create_checked(
 	if parent.is_none() && wanted.start {
 		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
 	}
-	let doc = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?;
+	let doc = boxed(|| cx.create(wanted, originator, parent.as_ref(), first_id, place)).await?;
 	let id = doc.item.id.clone();
 	if let Some(run) = contract {
 		boxed(|| crate::contracts::runs::begin(cx, &who, doc, run)).await?;
@@ -1712,7 +1721,7 @@ pub async fn create_checked(
 			cx.tx.put(&parent).await?;
 		}
 	}
-	cx.item_reply(201, &who, &id).await
+	boxed(|| cx.item_reply(201, &who, &id)).await
 }
 
 fn nobody(field: &str) -> Fault {
@@ -2431,7 +2440,7 @@ pub async fn heartbeat_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if let Some(reason) = over {
 		let ended = cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
-		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
+		boxed(|| cx.stop(&mut doc, Cause::LimitReached, reason, None)).await?;
 		return Reply::json(200, &cx.shown_run(&who, ended).await?);
 	}
 	// A person works without a lease, and keeps the work.
@@ -2462,7 +2471,7 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(continuation) = wanted.continuation {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 	}
-	let over = cx.report(&mut doc, run, wanted.usage).await?;
+	let over = boxed(|| cx.report(&mut doc, run, wanted.usage)).await?;
 	doc.item.result = Some(wanted.result.clone());
 	cx.tx.put(&doc).await?;
 	cx.add_artifacts(&doc, Some(run_id.clone()), who.actor(), wanted.artifacts).await?;
@@ -2471,12 +2480,12 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if doc.item.step.is_some() {
 			boxed(|| cx.pending_step(&doc, Some(&submitted))).await?;
 		}
-		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
+		boxed(|| cx.stop(&mut doc, Cause::LimitReached, reason, None)).await?;
 	} else if doc.item.review == ReviewPolicy::None {
 		cx.go(&mut doc, Cause::Submit, None).await?;
 	} else {
 		cx.go(&mut doc, Cause::SubmitForReview, None).await?;
-		cx.ask_reviewer(&mut doc, run_id).await?;
+		boxed(|| cx.ask_reviewer(&mut doc, run_id)).await?;
 	}
 	cx.item_reply(200, &who, &doc.item.id).await
 }
@@ -2487,7 +2496,7 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(continuation) = wanted.continuation {
 		doc.continuations.insert(party_id(&run.run.holder).to_owned(), continuation);
 	}
-	let over = cx.report(&mut doc, run, wanted.usage).await?;
+	let over = boxed(|| cx.report(&mut doc, run, wanted.usage)).await?;
 	let note = Some(wanted.reason).filter(|r| !r.is_empty());
 	cx.end_run(&mut doc, RunState::Released, |run| run.note = note.clone()).await?;
 	if let Some(reason) = over {
@@ -2507,14 +2516,14 @@ pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if wanted.retryable && run.run.state != RunState::Active {
 		return Err(stale(&run.run));
 	}
-	let over = cx.report(&mut doc, run, wanted.usage).await?;
+	let over = boxed(|| cx.report(&mut doc, run, wanted.usage)).await?;
 	let failure = wanted.failure.clone();
 	cx.end_run(&mut doc, RunState::Failed, |run| run.failure = Some(failure)).await?;
 	if !wanted.retryable {
 		doc.item.failure = Some(wanted.failure);
 		cx.go(&mut doc, Cause::PermanentFailure, None).await?;
 	} else if let Some(reason) = over {
-		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
+		boxed(|| cx.stop(&mut doc, Cause::LimitReached, reason, None)).await?;
 	} else {
 		cx.again(&mut doc, Cause::RetryableFailure, true, None).await?;
 	}

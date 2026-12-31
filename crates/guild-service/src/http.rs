@@ -87,10 +87,10 @@ macro_rules! operations {
 		/// The operations that this build serves.
 		pub const SERVED: &[&str] = &[$($id,)*];
 
-		async fn handle(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+		fn handle<'a>(cx: &'a mut Cx<'_>) -> std::pin::Pin<Box<dyn Future<Output = Result<Reply, Fault>> + Send + 'a>> {
 			match cx.call().operation.id {
-				$($id => boxed(|| $handler(cx)).await,)*
-				other => Err(Fault::Internal(format!("{other} has no handler"))),
+				$($id => boxed(|| $handler(cx)),)*
+				other => boxed(|| async move { Err(Fault::Internal(format!("{other} has no handler"))) }),
 			}
 		}
 	};
@@ -732,7 +732,7 @@ async fn attempt(
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS
 	{
-		let reply = repeat(&mut cx, replay, stored).await?;
+		let reply = boxed(|| repeat(&mut cx, replay, stored)).await?;
 		// The commit waits until most of the database has what was read, so a new primary cannot lose it.
 		cx.commit().await?;
 		return Ok(reply);

@@ -419,7 +419,7 @@ impl ContractRunDoc {
 	) -> Result<(), Fault> {
 		use guild_contract_kit::wire;
 		if root.wake_ms.is_some_and(|at| at <= cx.now_ms()) {
-			return self.finish(cx, root, ContractRunState::Failed, "time_limit", None, None).await;
+			return boxed(|| self.finish(cx, root, ContractRunState::Failed, "time_limit", None, None)).await;
 		}
 		if self.engine.abi != engine()?.identity().abi {
 			return Err(unavailable("The contract ABI for this run is unavailable."));
@@ -460,7 +460,7 @@ impl ContractRunDoc {
 			None
 		};
 		let (event, facts) =
-			self.checked_answer(cx, outline, &orders, &events, step, run.or(pending.as_deref())).await?;
+			boxed(|| self.checked_answer(cx, outline, &orders, &events, step, run.or(pending.as_deref()))).await?;
 		let encoded = BASE64.encode(wire::encode_event(&event).ok_or_else(invalid)?);
 		let mut body = json!({"order":n,"event":encoded,"facts":super::facts::snapshot(&facts)});
 		if run.is_none_or(|r| r.state == guild_contract::work::RunState::Revoked)
@@ -479,9 +479,9 @@ impl ContractRunDoc {
 			turn::checked(outline, self.run.ordered_in, &orders, &events, &r.value).map(|t| (t, r.steps))
 		});
 		let Some((turn, fuel)) = turn else {
-			return self.finish(cx, root, ContractRunState::Failed, "invalid_turn", None, None).await;
+			return boxed(|| self.finish(cx, root, ContractRunState::Failed, "invalid_turn", None, None)).await;
 		};
-		let starter = match self.starter(cx).await {
+		let starter = match boxed(|| self.starter(cx)).await {
 			Ok(Some(who)) => who,
 			Ok(None) => {
 				return self
@@ -509,7 +509,7 @@ impl ContractRunDoc {
 			}
 			Err(error) => return Err(error),
 		};
-		self.apply(cx, &starter, root, outline, turn, fuel).await
+		boxed(|| self.apply(cx, &starter, root, outline, turn, fuel)).await
 	}
 }
 

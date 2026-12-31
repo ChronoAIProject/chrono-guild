@@ -399,7 +399,7 @@ impl ContractRunDoc {
 
 	async fn issue(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, child: Child<'_>) -> Result<(), Fault> {
 		let Child { step, wanted, subject } = child;
-		let mut created = cx.create(wanted, root.item.originator.clone(), Some(root), None, None).await?;
+		let mut created = boxed(|| cx.create(wanted, root.item.originator.clone(), Some(root), None, None)).await?;
 		root.note_child();
 		self.run.steps.ordered += 1;
 		self.run.steps.open += 1;
@@ -416,7 +416,7 @@ impl ContractRunDoc {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
 			let body =
 				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
-			Some(cx.put_ask(&mut created, Party::Member(id), body, None).await?.id)
+			Some(boxed(|| cx.put_ask(&mut created, Party::Member(id), body, None)).await?.id)
 		} else {
 			None
 		};
@@ -452,7 +452,7 @@ impl ContractRunDoc {
 				}
 				Outcome::Stopped => ContractRunState::Stopped,
 			};
-			return self.finish(cx, root, state, "contract", of.map(|q| q.0), None).await;
+			return boxed(|| self.finish(cx, root, state, "contract", of.map(|q| q.0), None)).await;
 		}
 		let limits = cx.limits(&root.item).await?;
 		let tree = Query::default().is("root", root.item.id.as_str());
@@ -461,7 +461,7 @@ impl ContractRunDoc {
 		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
 			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
-				return self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None).await;
+				return boxed(|| self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None)).await;
 			}
 			let child = boxed(|| self.prepare(cx, who, root, outline, &turn.new, i)).await;
 			match child {
