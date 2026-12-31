@@ -27929,7 +27929,9 @@
               },
               "exit_code": {
                 "type": "integer",
-                "format": "int32"
+                "format": "uint32",
+                "minimum": 0,
+                "maximum": 4294967295
               },
               "duration_ms": {
                 "type": "integer",
@@ -27941,7 +27943,7 @@
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
               },
-              "ran_on": {
+              "commit": {
                 "type": [
                   "string",
                   "null"

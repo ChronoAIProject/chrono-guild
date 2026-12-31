@@ -79,7 +79,6 @@ impl<'a> Shapes<'a> {
 				let items = self.of(&schema["items"]);
 				[json!([])].into_iter().chain(items.into_iter().map(|item| json!([item]))).collect()
 			}
-			Some("integer") if schema["format"] == "int32" => vec![json!(i32::MIN), json!(i32::MAX)],
 			// Later versions can raise what the schema names as the highest.
 			Some("integer") => vec![schema.get("minimum").cloned().unwrap_or(json!(1)), larger(&schema["maximum"])],
 			Some("number") => vec![json!(1.5)],

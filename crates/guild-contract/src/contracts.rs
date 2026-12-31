@@ -484,12 +484,12 @@ pub enum Evidence {
 	},
 	Check {
 		command: String,
-		exit_code: i32,
+		exit_code: u32,
 		duration_ms: u64,
 		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 		output_sha256: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
-		ran_on: Option<String>,
+		commit: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		run_id: Option<RunId>,

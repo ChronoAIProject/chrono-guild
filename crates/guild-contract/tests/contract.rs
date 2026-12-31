@@ -279,7 +279,7 @@ fn a_run_links_its_steps_evidence_and_history() {
 		"steps":{"ordered":2,"open":0,"limit":10},"ordered_in":1,"started_by":by,"started_at":AT,"ended_at":AT
 	}));
 	let evidence = json!({"kind":"check","command":"test","exit_code":0,"duration_ms":100,
-		"output_sha256":hash,"ran_on":"main","passed":true,"run_id":run,"by":by});
+		"output_sha256":hash,"commit":"0123456789abcdef0123456789abcdef01234567","passed":true,"run_id":run,"by":by});
 	wire::<ContractGraph>(json!({
 		"contract":{"id":CONTRACT,"version":1,"hash":hash,"name":"Test"},
 		"run":{"work_item_id":ITEM,"state":"done","head":3},"partial":false,
