@@ -56,31 +56,40 @@ const ADAPTER: &[&str] = &[
 	"adapter.rs",
 ];
 
-// Hash the same captured files and argument lists we hand to the tools.
-// The two author files have their own length-prefixed source hash.
-pub fn identity(files: &[(&str, &str)], adapter: &str) -> String {
-	let mut hash = Sha256::new();
-	let mut add = |s: &str| {
+pub struct Identity {
+	pub library: String,
+	pub logic_sha256: String,
+}
+
+// Both hashes use the exact names and bytes handed to the tools.
+pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
+	let mut logic = Sha256::new();
+	let mut library = Sha256::new();
+	let add = |hash: &mut Sha256, s: &str| {
 		hash.update((s.len() as u64).to_be_bytes());
 		hash.update(s.as_bytes());
 	};
 	for &(name, text) in files {
-		if name != PROGRAM {
-			add(name);
-			add(text);
+		for part in [name, text] {
+			add(&mut logic, part);
+			if name != PROGRAM {
+				add(&mut library, part);
+			}
 		}
 	}
-	add("adapter.rs");
-	add(adapter);
-	add(VERUS);
-	add(RUST);
+	for part in ["adapter.rs", adapter, VERUS, RUST] {
+		add(&mut library, part);
+	}
 	for args in [PROOF, COVERAGE, COMMON, LOGIC, ADAPTER] {
-		add(&args.len().to_string());
+		add(&mut library, &args.len().to_string());
 		for arg in args {
-			add(arg);
+			add(&mut library, arg);
 		}
 	}
-	format!("{}+{}", env!("CARGO_PKG_VERSION"), hex::encode(hash.finalize()))
+	Identity {
+		library: format!("{}+{}", env!("CARGO_PKG_VERSION"), hex::encode(library.finalize())),
+		logic_sha256: hex::encode(logic.finalize()),
+	}
 }
 
 pub struct Tools {

@@ -246,11 +246,26 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 		"examples":[{"example":"all_good","needs":{"level":"all"},"graph":graph}],"published_by":by,"published_at":AT
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
+	version["build"]["logic_sha256"] = json!("cd".repeat(32));
+	version["outline"]["states"][0]["phase"] = json!("Building");
 	version["contract_id"] = json!(CONTRACT);
-	version["source"] = json!({"outline":outline.to_string(),"rust":"fn check() {}"});
+	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;
 	wire::<ContractVersion>(version);
 	wire::<Problem>(json!({"file":"source.rs","line":1,"column":2,"text":"Missing step"}));
+}
+
+#[test]
+fn the_outline_limits_step_outputs_and_phase_names() {
+	let gives = (1..=30).map(|i| json!({"name":format!("v{i}"),"type":"number","required":true})).collect::<Vec<_>>();
+	let mut step = json!({"number":1,"kind":"work","name":"Write","gives":gives});
+	wire::<StepOutline>(step.clone());
+	step["gives"].as_array_mut().unwrap().push(json!({"name":"extra","type":"text","required":false}));
+	assert!(!jsonschema::is_valid(&schema_for!(StepOutline).to_value(), &step));
+	let mut state = json!({"number":1,"name":"Writing","phase":"é".repeat(100),"steps":[1],"next":[]});
+	wire::<StateOutline>(state.clone());
+	state["phase"] = json!("é".repeat(101));
+	assert!(!jsonschema::is_valid(&schema_for!(StateOutline).to_value(), &state));
 }
 
 #[test]
@@ -304,23 +319,33 @@ fn the_guide_example_has_these_hashes() {
 		assert_eq!(entry.contract, hex(contract));
 		assert_eq!(entry.prev, hex(prev));
 		let kind = kinds[i];
-		assert_eq!(serde_json::to_value(entry.kind).unwrap(), kind);
+		assert_eq!(serde_json::to_value(&entry.kind).unwrap(), kind);
 		// This example has ASCII keys, ordinary strings and small integers.
 		let mut body = serde_json::to_value(&entry.body).unwrap();
 		body.sort_all_objects();
 		let body = sha(&[&serde_json::to_vec(&body).unwrap()]);
 		assert_eq!(entry.body_sha256, hex(body));
 		let at = entry.at.0.as_millisecond() as u64;
-		prev = sha(&[
-			b"guild-contract-history-1\n",
-			&entry.number.to_be_bytes(),
-			&prev,
-			&contract,
-			&length(kind),
-			kind.as_bytes(),
-			&at.to_be_bytes(),
-			&body,
-		]);
+		let hash = |kind: &str| {
+			sha(&[
+				b"guild-contract-history-1\n",
+				&entry.number.to_be_bytes(),
+				&prev,
+				&contract,
+				&length(kind),
+				kind.as_bytes(),
+				&at.to_be_bytes(),
+				&body,
+			])
+		};
+		let mut future = serde_json::to_value(entry).unwrap();
+		future["kind"] = json!("future_kind");
+		future["hash"] = json!(hex(hash("future_kind")));
+		let parsed: ChainEntry = serde_json::from_value(future.clone()).unwrap();
+		let sent = serde_json::to_value(parsed).unwrap();
+		assert_eq!(sent["hash"], hex(hash(sent["kind"].as_str().unwrap())));
+		assert_eq!(sent, future);
+		prev = hash(kind);
 		assert_eq!(entry.hash, hex(prev));
 	}
 	let approval: Approval = serde_json::from_value(entries[0].body.as_ref().unwrap()["approval"].clone()).unwrap();
@@ -336,15 +361,11 @@ fn contract_requests_have_their_lower_bounds() {
 	assert_eq!(schema("MoveContractRun")["to_version"]["minimum"], 1);
 	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_-]+$");
 	assert_eq!(schema("CreateContract")["built_in"]["maxLength"], 64);
-	for (file, bytes) in [("outline", 32_768), ("source", 98_304)] {
-		let field = &schema("CreateContract")[file];
-		assert_eq!(field["x-max-bytes"], bytes);
-		assert!(field.get("maxLength").is_none());
-	}
 	for (name, field) in [("StepOutline", "options"), ("GraphNode", "options"), ("Need", "choices")] {
 		assert_eq!(schema(name)[field]["items"]["minLength"], 1, "{name}.{field}");
 	}
 	assert_eq!(schema("NodeSubject")["digest"]["pattern"], "^[0-9a-f]{64}$");
+	assert_eq!(schema("BuildRecord")["logic_sha256"]["pattern"], "^[0-9a-f]{64}$");
 	let mut paths = 0;
 	for (path, calls) in spec["paths"].as_object().unwrap() {
 		if !path.contains("{number}") {
@@ -358,6 +379,34 @@ fn contract_requests_have_their_lower_bounds() {
 		}
 	}
 	assert!(paths >= 2);
+}
+
+#[test]
+fn an_order_identifies_the_outline_step_and_version_that_issued_it() {
+	wire::<GraphNode>(json!({"id":"5","number":5,"step":2,"version":1,"kind":"work","name":"Write",
+		"wave":3,"state":"done","outcome":"done"}));
+	wire::<WorkItemStep>(json!({"run_item_id":ITEM,"number":5,"step":2,"version":1,"kind":"work","name":"Write"}));
+}
+
+#[test]
+fn a_check_distinguishes_exit_124_from_a_timeout() {
+	let mut check = json!({"kind":"check","command":"test","exit_code":124,"duration_ms":100,
+		"output_sha256":"ab".repeat(32),"passed":false});
+	wire::<Evidence>(check.clone());
+	check["timed_out"] = json!(false);
+	let parsed: Evidence = serde_json::from_value(check.clone()).unwrap();
+	assert!(serde_json::to_value(parsed).unwrap().get("timed_out").is_none());
+	check["timed_out"] = json!(true);
+	check["argv_sha256"] = json!("cd".repeat(32));
+	check["output_bytes"] = json!(0);
+	wire::<Evidence>(check.clone());
+	check["argv_sha256"] = json!("x".repeat(64));
+	assert!(!jsonschema::is_valid(&schema_for!(Evidence).to_value(), &check));
+}
+
+#[test]
+fn an_example_can_assume_a_decision_without_a_time() {
+	wire::<Evidence>(json!({"kind":"decide","choice":"again"}));
 }
 
 #[test]
@@ -790,7 +839,7 @@ fn every_core_name_exists() {
 fn a_value_that_can_grow_reads_as_unknown() {
 	macro_rules! grows {
 		($($word:ident)* ; $($tagged:ident)*) => {{
-			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown)), stringify!($word));)*
+			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown { .. })), stringify!($word));)*
 			$(for sent in [r#"{"type":"new","kind":"new"}"#, r#"{"type":"new","kind":"new","id":"x_1","x":1}"#] {
 				assert!(matches!(serde_json::from_str(sent), Ok($tagged::Unknown)), "{}: {sent}", stringify!($tagged));
 			})*
@@ -842,11 +891,9 @@ fn everything_that_a_caller_sends_has_a_highest_size() {
 		let fixed = ["enum", "const", "pattern"];
 		assert!(!is("integer") || has(&["maximum"]), "a number without `maximum`: {place}");
 		assert!(!is("array") || has(&["maxItems"]), "a list without `maxItems`: {place}");
-		let ends = has(&["maxLength"])
-			|| schema["x-max-bytes"].as_u64().is_some_and(|n| n > 0)
-			|| has(&fixed)
-			|| schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
-		assert!(!is("string") || ends, "a text without a size limit: {place}");
+		let ends =
+			has(&["maxLength"]) || has(&fixed) || schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
+		assert!(!is("string") || ends, "a text without `maxLength`: {place}");
 		for (name, inner) in schema["properties"].as_object().into_iter().flatten() {
 			look(inner, root, &format!("{place}.{name}"), seen);
 		}

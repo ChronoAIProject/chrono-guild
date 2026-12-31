@@ -178,6 +178,10 @@ fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
 	assert_eq!(v.hash, "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb");
 	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
+	let logic = v.build.as_ref().unwrap().logic_sha256.as_ref().unwrap();
+	assert_eq!(logic.len(), 64);
+	let edited = changed(&format!("{RUST}\n// author note\n"));
+	assert_ne!(&edited.version.build.unwrap().logic_sha256.unwrap(), logic);
 	inspect(&wasm);
 	let (again, bytes) = built(example().unwrap());
 	assert_eq!(wasm, bytes);
@@ -660,11 +664,23 @@ fn release_is_a_label_from_this_decision() {
 }
 
 #[test]
+fn logic_hash_covers_only_the_ordered_prover_files() {
+	let hash = |wrapper: &str, author: &str, adapter: &str| {
+		tools::identity(&[("kit.rs", "// é\n"), ("outline.rs", wrapper), (PROGRAM, author)], adapter).logic_sha256
+	};
+	let base = hash("fn check() {}", "fn start() {}", "adapter");
+	assert_ne!(base, hash("fn check() {}", "fn start() { }", "adapter"));
+	assert_ne!(base, hash("fn check() { }", "fn start() {}", "adapter"));
+	assert_eq!(base, hash("fn check() {}", "fn start() {}", "changed"));
+	assert_eq!(base, "70413ff021f7915e66176aac5ed96750552e0c235f9224411dbef5534c92e09f");
+}
+
+#[test]
 fn proof_identity_changes_with_a_generated_predicate() {
 	let o = outline::parse(JSON).unwrap();
 	let (model, adapter) = outline::generate(&o);
 	let hash = |logic: &str, wire: &str, adapter: &str| {
-		tools::identity(&[("wire.rs", wire), ("outline.rs", logic), (PROGRAM, RUST)], adapter)
+		tools::identity(&[("wire.rs", wire), ("outline.rs", logic), (PROGRAM, RUST)], adapter).library
 	};
 	let base = hash(&model, WIRE, &adapter);
 	let changed = model.replace("r.0 == 2 && t.0 == 1", "r.0 == 2 && t.0 == 2");

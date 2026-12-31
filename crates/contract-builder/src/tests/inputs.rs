@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn invalid_phases_point_to_the_state_field() {
+	for (value, message) in [(r#""""#, "empty"), (r#""Typo""#, "library"), (r#""Building""#, "already")] {
+		let json = JSON.replace(r#""Checking""#, &format!("\"Révision\",\n      \"phase\":{value}"));
+		let p = outline::parse(&json).unwrap_err();
+		assert_eq!((p.file.as_str(), p.line, p.column), (source::OUTLINE, 13, 7), "{p:?}");
+		assert!(p.text.contains(message) && p.text.contains("Révision"), "{p:?}");
+	}
+	let json = JSON.replace(r#""Building""#, r#""Writing","phase":"Checking""#);
+	let p = outline::parse(&json).unwrap_err();
+	assert_eq!((p.line, p.column), (12, 17), "{p:?}");
+	assert!(p.text.contains("Writing") && p.text.contains("Checking"), "{p:?}");
+}
+
+#[test]
 fn second_commit_points_to_the_output() {
 	let prefix = r#""role":"writer","gives":[
         {"name":"head","type":"commit","required":true},

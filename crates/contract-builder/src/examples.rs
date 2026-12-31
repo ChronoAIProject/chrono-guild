@@ -59,6 +59,8 @@ pub(super) fn rules(o: &Outline) -> Vec<StepRule> {
 fn node(number: u32, kind: NodeKind, name: &str, wave: u32) -> GraphNode {
 	GraphNode {
 		number,
+		step: None,
+		version: None,
 		kind,
 		name: name.into(),
 		wave,
@@ -180,7 +182,7 @@ impl Script<'_> {
 		let (id, kind, subject) = match order {
 			Order::End { outcome, of } => {
 				let done = *outcome == Outcome::Done;
-				let mut end = node(number, NodeKind::End, if done { "Done" } else { "Stopped" }, self.wave);
+				let mut end = node(number, NodeKind::End, &phase.name, self.wave);
 				end.ordered_in = Some(phase.number);
 				if let Some(OrderNo(of)) = *of {
 					self.edge(of, number, EdgeKind::Result);
@@ -203,6 +205,7 @@ impl Script<'_> {
 		let index = id.0.checked_sub(1).ok_or_else(bad)?;
 		let s = self.outline.steps.get(index as usize).ok_or_else(bad)?;
 		let mut step = node(number, kind, &s.name, self.wave);
+		step.step = Some(s.number);
 		step.ordered_in = Some(phase.number);
 		step.role = s.role.clone();
 		step.options = s.options.clone();

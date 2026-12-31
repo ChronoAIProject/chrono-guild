@@ -15,7 +15,13 @@ fn at(json: &str, offset: usize, message: &str) -> Problem {
 
 type Fields = BTreeMap<String, usize>;
 
-fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -> Result<Fields> {
+#[derive(Default)]
+struct Locations {
+	steps: Vec<Fields>,
+	states: Vec<Fields>,
+}
+
+fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations) -> Result<Fields> {
 	let names: &[&str] = match section {
 		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands"],
 		"needs" => &["name", "type", "required", "about", "choices"],
@@ -23,7 +29,7 @@ fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -
 		"limits" => &["steps", "at_once", "days"],
 		"steps" => &["number", "name", "kind", "role", "gives", "run", "options", "release"],
 		"gives" => &["name", "type", "choices", "required", "description"],
-		"states" => &["number", "name", "steps", "next"],
+		"states" => &["number", "name", "phase", "steps", "next"],
 		"next" => &["to", "when"],
 		_ => unreachable!(),
 	};
@@ -39,14 +45,16 @@ fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -
 		match (section, key.as_str()) {
 			("steps", "options") => options(json, rest)?,
 			("outline", "limits") => {
-				fields(json, &key, rest, steps)?;
+				fields(json, &key, rest, locations)?;
 			}
 			("outline", "needs" | "roles" | "steps" | "states") | ("steps", "gives") | ("states", "next") => {
 				take(json, rest, '[')?;
 				while !rest.starts_with(']') {
-					let item = fields(json, &key, rest, steps)?;
-					if key == "steps" {
-						steps.push(item);
+					let item = fields(json, &key, rest, locations)?;
+					match key.as_str() {
+						"steps" => locations.steps.push(item),
+						"states" => locations.states.push(item),
+						_ => (),
 					}
 					if !rest.starts_with(',') {
 						break;
@@ -103,8 +111,8 @@ fn token<T: serde::de::DeserializeOwned>(json: &str, rest: &mut &str) -> Result<
 
 pub fn parse(json: &str) -> Result<Outline> {
 	limits::json(json)?;
-	let mut steps = vec![];
-	let top = fields(json, "outline", &mut json.trim_start(), &mut steps)?;
+	let mut locations = Locations::default();
+	let top = fields(json, "outline", &mut json.trim_start(), &mut locations)?;
 	let o: Outline =
 		serde_json::from_str(json).map_err(|e| problem(OUTLINE, e.line(), e.column(), excerpt(&e.to_string())))?;
 	let invalid = |field: &str, message: &str| at(json, top[field], message);
@@ -151,7 +159,7 @@ pub fn parse(json: &str) -> Result<Outline> {
 		return Err(invalid("commands", "expected distinct command names"));
 	}
 	for (i, s) in o.steps.iter().enumerate() {
-		let keys = &steps[i];
+		let keys = &locations.steps[i];
 		if let Some(&offset) = keys.get("gives")
 			&& (s.kind != StepKind::Work || s.gives.len() > 30)
 		{
@@ -205,10 +213,31 @@ pub fn parse(json: &str) -> Result<Outline> {
 	if o.states.is_empty() {
 		return Err(invalid("states", "expected at least one state"));
 	}
-	let mut phases = BTreeSet::new();
+	let mut phases = BTreeMap::new();
 	for (i, s) in o.states.iter().enumerate() {
+		let keys = &locations.states[i];
+		if let Some(&offset) = keys.get("phase") {
+			if s.phase.as_deref().is_none_or(|p| p.trim().is_empty()) {
+				return Err(at(json, offset, &format!("the phase of {} cannot be empty", excerpt(&s.name))));
+			}
+			if block(s).is_none() {
+				return Err(at(json, offset, &format!("use a library phase for {}", excerpt(&s.name))));
+			}
+		}
+		if let Some(block) = block(s)
+			&& let Some(other) = phases.insert(block, &s.name)
+		{
+			return Err(at(
+				json,
+				*keys.get("phase").unwrap_or(&keys["name"]),
+				&format!(
+					"{} already uses phase {block}. Choose another phase for {}",
+					excerpt(other),
+					excerpt(&s.name)
+				),
+			));
+		}
 		if s.number as usize != i + 1
-			|| !phases.insert(phase(s))
 			|| s.name.chars().count() > 100
 			|| s.steps.iter().any(|n| *n == 0 || *n as usize > o.steps.len())
 			|| s.next.iter().any(|f| {
@@ -261,12 +290,13 @@ fn any(cases: Vec<String>) -> String {
 const PHASES: &[&str] =
 	&["Planning", "Building", "Checking", "Repairing", "Deciding", "Merging", "Asking", "Done", "Stopped"];
 
+fn block(s: &StateOutline) -> Option<&str> {
+	let name = s.phase.as_deref().unwrap_or(&s.name);
+	(PHASES.contains(&name) || matches!(name, "Weighing" | "Confirming")).then_some(name)
+}
+
 pub fn phase(s: &StateOutline) -> String {
-	if PHASES.contains(&s.name.as_str()) || matches!(s.name.as_str(), "Weighing" | "Confirming") {
-		s.name.clone()
-	} else {
-		format!("State{}", s.number)
-	}
+	block(s).map_or_else(|| format!("State{}", s.number), str::to_owned)
 }
 
 // The history model names steps by their purpose. Bind them by phase and
@@ -278,9 +308,9 @@ pub fn release(step: &StepOutline) -> u32 {
 // The vote policy is known only when binding promises. On a refusal,
 // locate the selected option in the original JSON, including escapes.
 fn option_offset(json: &str, step: &StepOutline) -> Result<usize> {
-	let mut steps = vec![];
-	fields(json, "outline", &mut json.trim_start(), &mut steps)?;
-	item_offset(json, steps[step.number as usize - 1]["options"], release(step) as usize - 1)
+	let mut locations = Locations::default();
+	fields(json, "outline", &mut json.trim_start(), &mut locations)?;
+	item_offset(json, locations.steps[step.number as usize - 1]["options"], release(step) as usize - 1)
 }
 
 fn item_offset(json: &str, key: usize, index: usize) -> Result<usize> {
@@ -301,7 +331,8 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 }
 
 pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<String> {
-	let state = |name: &str| o.states.iter().find(|s| s.name == name);
+	let state = |name: &str| o.states.iter().find(|s| block(s) == Some(name));
+	let display = |name: &str| state(name).map_or_else(|| name.to_owned(), |s| excerpt(&s.name));
 	let code = state("Planning").is_some() || state("Merging").is_some();
 	let confirm = state("Confirming").is_some();
 	let conditional = promises.iter().any(|p| p.id == "person_where_needed");
@@ -311,7 +342,10 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 		return Err(invalid("confirmed and person_where_needed require a Confirming phase"));
 	}
 	if confirm && (!code || always == conditional) {
-		return Err(invalid("Confirming needs a merge and exactly one of person_said_yes and person_where_needed"));
+		return Err(invalid(&format!(
+			"{} needs a merge and exactly one of person_said_yes and person_where_needed",
+			display("Confirming")
+		)));
 	}
 	let mut ask_before_merge = 0;
 	if conditional {
@@ -321,7 +355,7 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 	}
 	let repairs = if confirm {
 		if o.limits.steps < 12 || o.limits.at_once < 3 {
-			return Err(invalid("Confirming needs at least 12 steps and 3 orders at once"));
+			return Err(invalid(&format!("{} needs at least 12 steps and 3 orders at once", display("Confirming"))));
 		}
 		(o.limits.steps - 12) / 9
 	} else if code {
@@ -375,6 +409,7 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 		let (step, role) = if unused {
 			(0, 0)
 		} else {
+			let label = display(name);
 			let mut candidates = state(name)
 				.into_iter()
 				.flat_map(|s| &s.steps)
@@ -386,27 +421,29 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 					OUTLINE,
 					1,
 					1,
-					format!("library promises need one distinct {kind:?} step in {name}"),
+					format!("library promises need one distinct {kind:?} step in {label}"),
 				));
 			}
 			if confirm && let Some(s) = candidate {
 				if kind == StepKind::Check && s.run.as_deref() != Some(field) {
-					return Err(invalid(&format!("the check in {name} must run the {field} command")));
+					return Err(invalid(&format!("the check in {label} must run the {field} command")));
 				}
 				if matches!(field, "vote" | "ask")
 					&& !o.roles.iter().any(|r| r.person && Some(&r.name) == s.role.as_ref())
 				{
-					return Err(invalid(&format!("the decision in {name} needs a person")));
+					return Err(invalid(&format!("the decision in {label} needs a person")));
 				}
 				if field == "ask" && s.release.is_some() {
-					return Err(invalid("Asking must have no release option"));
+					return Err(invalid(&format!("{label} must have no release option")));
 				}
 				if matches!(field, "make" | "fix" | "merge") {
 					contributors.insert(s.role.as_ref().unwrap());
 				}
 				if field == "tester" {
 					if state(name).unwrap().steps.len() != 2 {
-						return Err(invalid("Confirming issues exactly one deployed check and one tester review"));
+						return Err(invalid(&format!(
+							"{label} issues exactly one deployed check and one tester review"
+						)));
 					}
 					let tester = &o.roles[role(o, s.role.as_ref().unwrap()) as usize - 1];
 					for role in &contributors {
@@ -423,7 +460,7 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 				{
 					let (step, label) = candidate
 						.and_then(|s| Some((s, s.release.as_deref()?)))
-						.ok_or_else(|| invalid(&format!("{} needs a Deciding step with a release option", p.id)))?;
+						.ok_or_else(|| invalid(&format!("{} needs a step in {label} with a release option", p.id)))?;
 					let available = 300 - p.text.replace("{release}", "").chars().count();
 					if label.chars().count() > available {
 						return Err(at(
@@ -496,8 +533,9 @@ pub fn generate(o: &Outline) -> (String, String) {
 	}
 	// Keep the model's vocabulary even for partial outlines. No absent
 	// phase has a wire number or a constructor in the author's language.
+	let declared_phase = |name: &str| o.states.iter().any(|s| block(s) == Some(name));
 	for name in PHASES {
-		if !o.states.iter().any(|s| s.name == *name) {
+		if !declared_phase(name) {
 			let ty = match *name {
 				"Checking" => "(Gate)",
 				"Deciding" | "Merging" => "(OrderNo)",
@@ -506,7 +544,7 @@ pub fn generate(o: &Outline) -> (String, String) {
 			variants.push_str(&format!("    {name}{ty},\n"));
 		}
 	}
-	if !PHASES.iter().all(|name| o.states.iter().any(|s| s.name == *name)) {
+	if !PHASES.iter().all(|name| declared_phase(name)) {
 		numbers.push_str("_ => 0u32,\n");
 		write.push_str("_ => unreachable!(),\n");
 	}
@@ -579,16 +617,10 @@ pub fn generate(o: &Outline) -> (String, String) {
 		}
 	}
 	// Old outlines keep their original enum, including exhaustive matches.
-	let gate = if o.states.iter().any(|s| s.name == "Confirming") {
-		"match p { Phase::Confirming(g) => Some(g), _ => None }"
-	} else {
-		"None"
-	};
-	let subject = if o.states.iter().any(|s| s.name == "Weighing") {
-		"match p { Phase::Weighing(q) => Some(q), _ => None }"
-	} else {
-		"None"
-	};
+	let gate =
+		if declared_phase("Confirming") { "match p { Phase::Confirming(g) => Some(g), _ => None }" } else { "None" };
+	let subject =
+		if declared_phase("Weighing") { "match p { Phase::Weighing(q) => Some(q), _ => None }" } else { "None" };
 	let tables = format!(
 		"
 pub open spec fn confirming_phase(p: Phase) -> Option<Gate> {{ {gate} }}
