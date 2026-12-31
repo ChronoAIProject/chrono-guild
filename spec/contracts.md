@@ -16,7 +16,7 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. Their SHA-256 hash identifies the exact pair.
+Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. The hash of a version is the SHA-256 of the length of the outline, the outline, the length of the source and the source. Lengths count bytes and are written as [below](#check-the-history), and both files are taken as UTF-8 exactly as they were sent.
 
 A version starts as `submitted`. A build can leave it `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
@@ -55,16 +55,35 @@ Anybody who has the entries can repeat the hashes. Whole numbers are unsigned, 8
 - `number` counts from 1. `prev` of the first entry is 64 zeros.
 - `contract` is the hash of the version that is in force from this entry on.
 - `body` is a JSON object. `body_sha256` is the SHA-256 of its text in the canonical form of [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), as UTF-8.
-- `hash` is the SHA-256 of these parts in this order: the text `guild-contract-history-1` and a line feed, `number`, the 32 bytes of `prev`, the 32 bytes of `contract`, the length of `kind` and its text, `at` in milliseconds since 1970, and the 32 bytes of `body_sha256`.
+- `hash` is the SHA-256 of these parts in this order: the text `guild-contract-history-1` and a line feed, `number`, the 32 bytes of `prev`, the 32 bytes of `contract`, the length of `kind` and its text, `at` in milliseconds since 1970, and the 32 bytes of `body_sha256`. A length counts bytes. Guild gives `at` in whole milliseconds, so nothing is rounded.
 
-| Kind | What the body holds |
+For example, the outline `{"name":"Note"}` and the source `// Nothing yet.` with a line feed have the version hash `90bf56cda21f996d130c07fdbdbfc7dc42dad9f3afa5d626d3f6bef13dc85751`. With that version, the first entry of a run could be this one. A real run begins with `started`.
+
+```json
+{
+  "number": 1,
+  "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contract": "90bf56cda21f996d130c07fdbdbfc7dc42dad9f3afa5d626d3f6bef13dc85751",
+  "kind": "event",
+  "at": "2026-12-31T12:00:00.123Z",
+  "body": { "order": 1, "event": "AQ==" },
+  "body_sha256": "88ca4684ddf7a37bb5959b830699446bf86c8507911da42e118959d34a72f591",
+  "hash": "cd4ec77cb72d8564ce15e99eb3c0502080c965a760d4982b48e3f225e24a8e35"
+}
+```
+
+
+| Kind | Fields of the body |
 | --- | --- |
-| `started` | The version and its module hash, the approval with every role and check, the inputs, the identity and the limits of the engine, and the version of the data format |
-| `event` | The number of the order that it answers, and the event as the module receives it |
-| `turn` | The new state and the orders as the module returned them, and the fuel that it used |
-| `moved` | The version before and after, the module hash and the approval that count from now on, and who moved it |
-| `stopped`, `continued`, `ended` | The reason, who caused it, and for the end the outcome and the result that the run adopts |
+| `started` | `version`, `module_sha256`, `approval` as in `getContractVersion`, `needs`, `engine`, `limits` and `format` |
+| `event` | `order`, the number of the order that it answers, and `event` |
+| `turn` | `state`, `orders` and `fuel` |
+| `moved` | `from_version`, `to_version`, `by`, and for the new version `module_sha256`, `approval`, `engine`, `limits` and `format` |
+| `stopped`, `continued` | `reason`, and `by` if somebody caused it |
+| `ended` | `outcome`, `reason`, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
-What the module receives and returns is stored byte for byte, as base64. Verification runs the module again with the stored inputs, states and events, and compares every byte. It compares the fuel only for the same engine. An entry is `erased` if a body that it needs is gone.
+`needs`, `event`, `state` and `orders` are what the module receives and returns, byte for byte, as base64 with padding. `format` is the version of that data. `engine` holds `release`, `runtime`, `metering`, `profile` and `abi` as text, and `limits` the limits of the engine under its own names. A field without a value is left out. A later version of Guild can add fields to a body, and the hash covers them.
+
+Verification runs the module again with the stored inputs, states and events, and compares every byte. It compares the fuel only if `metering` is the same. An entry is `erased` if a body that it needs is gone.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version, start a run or move one. Approval and revocation name the state you want and need no key.
