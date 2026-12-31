@@ -1,0 +1,343 @@
+--- quickjs.c
++++ quickjs.c
+@@ -52 +52 @@
+-#if defined(__EMSCRIPTEN__)
++#if defined(__wasm__) || defined(__EMSCRIPTEN__)
+@@ -71 +71 @@
+-#if !defined(__EMSCRIPTEN__)
++#if !defined(__wasm__) && !defined(__EMSCRIPTEN__)
+@@ -942,0 +943 @@
++    Location site, rejection;
+@@ -2063 +2064 @@
+-    return unlikely(sp < rt->stack_limit);
++    return unlikely(alloca_size > js_get_stack_pointer() || sp < rt->stack_limit);
+@@ -2160 +2161 @@
+-    if (unlikely(s->malloc_size + size > s->malloc_limit))
++    if (unlikely(size > s->malloc_limit - s->malloc_size))
+@@ -2168,0 +2170,2 @@
++    if (s->malloc_size > s->malloc_limit)
++        fail(MEMORY);
+@@ -2198 +2201 @@
+-    if (s->malloc_size + size - old_size > s->malloc_limit)
++    if (size > s->malloc_limit - (s->malloc_size - old_size))
+@@ -2205,0 +2209,2 @@
++    if (s->malloc_size > s->malloc_limit)
++        fail(MEMORY);
+@@ -2264 +2269,2 @@
+-                          int argc, JSValueConst *argv, BOOL no_exception)
++                          int argc, JSValueConst *argv, BOOL no_exception,
++                          Location site, Location rejection)
+@@ -2277,0 +2284,2 @@
++    e->site = site;
++    e->rejection = rejection;
+@@ -2290 +2298 @@
+-    return JS_EnqueueJob2(ctx, job_func, argc, argv, FALSE);
++    return JS_EnqueueJob2(ctx, job_func, argc, argv, FALSE, caller(ctx), (Location){0});
+@@ -2319,0 +2328,2 @@
++    job_site = e->site;
++    location = e->rejection;
+@@ -7553,0 +7564,2 @@
++        if (!ctx->rt->current_stack_frame)
++            location = (Location){line_num, col_num};
+@@ -7779,0 +7792 @@
++    fail(MEMORY);
+@@ -7790,0 +7804 @@
++    fail(DEPTH);
+@@ -16642,0 +16657 @@
++    Location saved;
+@@ -16645,0 +16661,3 @@
++        /* The pending failure wins even if looking up or calling return throws. */
++        saved = location;
++        location = (Location){0};
+@@ -16673,0 +16692 @@
++        location = saved;
+@@ -18960,0 +18980,2 @@
++                save_site(ctx, sp);
++                sp += SAVED_SITE;
+@@ -18980 +19001,2 @@
+-                sp--;
++                sp -= 1 + SAVED_SITE;
++                restore_site(ctx, sp);
+@@ -20545,0 +20568,5 @@
++    /* Keep the innermost program frame while this exception unwinds. */
++    if (!location.line) {
++        sf->cur_pc = pc;
++        location = caller(ctx);
++    }
+@@ -20567,0 +20595,4 @@
++                    /* A synthetic handler calls finally and rethrows, or
++                       rethrows directly when the empty call was removed. */
++                    if (*pc != OP_gosub && *pc != OP_throw)
++                        location = (Location){0};
+@@ -23194,0 +23226,12 @@
++    /* Avoid growing a string buffer one character at a time for plain text. */
++    p = *pp;
++    while (p < s->buf_end && *p >= 32 && *p < 128 && *p != '\\' && *p != sep)
++        p++;
++    if (p < s->buf_end && *p == sep) {
++        s->token.val = TOK_STRING;
++        s->token.u.str.sep = sep;
++        s->token.u.str.str = js_new_string8_len(s->ctx, (const char *)*pp, p - *pp);
++        *pp = p + 1;
++        return JS_IsException(s->token.u.str.str) ? -1 : 0;
++    }
++
+@@ -23353,0 +23397,2 @@
++    if (!isfinite(d) || fabs(d) > 9007199254740991.0)
++        return js_parse_error_pos(s, p_start, "JSON number outside safe range");
+@@ -26936,42 +26981 @@
+-        if (next_token(s))
+-            return -1;
+-        if (s->token.val == '.') {
+-            if (next_token(s))
+-                return -1;
+-            if (!token_is_pseudo_keyword(s, JS_ATOM_meta))
+-                return js_parse_error(s, "meta expected");
+-            if (!s->is_module)
+-                return js_parse_error(s, "import.meta only valid in module code");
+-            if (next_token(s))
+-                return -1;
+-            emit_op(s, OP_special_object);
+-            emit_u8(s, OP_SPECIAL_OBJECT_IMPORT_META);
+-        } else {
+-            if (js_parse_expect(s, '('))
+-                return -1;
+-            if (!accept_lparen)
+-                return js_parse_error(s, "invalid use of 'import()'");
+-            if (js_parse_assign_expr(s))
+-                return -1;
+-            if (s->token.val == ',') {
+-                if (next_token(s))
+-                    return -1;
+-                if (s->token.val != ')') {
+-                    if (js_parse_assign_expr(s))
+-                        return -1;
+-                    /* accept a trailing comma */
+-                    if (s->token.val == ',') {
+-                        if (next_token(s))
+-                            return -1;
+-                    }
+-                } else {
+-                    emit_op(s, OP_undefined);
+-                }
+-            } else {
+-                emit_op(s, OP_undefined);
+-            }
+-            if (js_parse_expect(s, ')'))
+-                return -1;
+-            emit_op(s, OP_import);
+-        }
+-        break;
++        return js_parse_error(s, "imports are disabled");
+@@ -28843 +28847 @@
+-            if (s->cur_func->is_eval) {
++            if (s->cur_func->is_eval && s->cur_func->func_kind != JS_FUNC_ASYNC) {
+@@ -28854 +28858 @@
+-            if (s->token.val != ';' && s->token.val != '}' && !s->got_lf) {
++            if (s->token.val != ';' && s->token.val != '}' && s->token.val != TOK_EOF && !s->got_lf) {
+@@ -29392 +29396 @@
+-                /* on the stack: ret_value gosub_ret_value */
++                /* value, saved failure site and return address */
+@@ -29394 +29398 @@
+-                                 -1, -1, 2);
++                                 -1, -1, 2 + SAVED_SITE);
+@@ -35748 +35752 @@
+-            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1, catch_pos))
++            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1 + SAVED_SITE, catch_pos))
+@@ -36976 +36980 @@
+-    if (!s->is_module) {
++    if (!s->is_module && fd->func_kind != JS_FUNC_ASYNC) {
+@@ -36988,17 +36992,3 @@
+-    if (!s->is_module) {
+-        /* return the value of the hidden variable eval_ret_idx  */
+-        if (fd->func_kind == JS_FUNC_ASYNC) {
+-            /* wrap the return value in an object so that promises can
+-               be safely returned */
+-            emit_op(s, OP_object);
+-            emit_op(s, OP_dup);
+-
+-            emit_op(s, OP_get_loc);
+-            emit_u16(s, fd->eval_ret_idx);
+-
+-            emit_op(s, OP_put_field);
+-            emit_atom(s, JS_ATOM_value);
+-        } else {
+-            emit_op(s, OP_get_loc);
+-            emit_u16(s, fd->eval_ret_idx);
+-        }
++    if (fd->eval_ret_idx >= 0) {
++        emit_op(s, OP_get_loc);
++        emit_u16(s, fd->eval_ret_idx);
+@@ -37143,0 +37134,8 @@
++    }
++    /* Parse user.js as the body of a strict async function, without
++       wrapping the source or changing the line and column tables. */
++    if (flags & JS_EVAL_FLAG_ASYNC) {
++        /* Keep top-level name resolution but give declarations local scope. */
++        fd->eval_type = JS_EVAL_TYPE_INDIRECT;
++        fd->has_arguments_binding = TRUE;
++        fd->new_target_allowed = TRUE;
+@@ -39766 +39764 @@
+-    return JS_EvalObject(ctx, ctx->global_obj, argv[0], JS_EVAL_TYPE_INDIRECT, -1);
++    return JS_ThrowTypeError(ctx, "eval disabled");
+@@ -40941,65 +40939 @@
+-    JSFunctionKindEnum func_kind = magic;
+-    int i, n, ret;
+-    JSValue s, proto, obj = JS_UNDEFINED;
+-    StringBuffer b_s, *b = &b_s;
+-
+-    string_buffer_init(ctx, b, 0);
+-    string_buffer_putc8(b, '(');
+-
+-    if (func_kind == JS_FUNC_ASYNC || func_kind == JS_FUNC_ASYNC_GENERATOR) {
+-        string_buffer_puts8(b, "async ");
+-    }
+-    string_buffer_puts8(b, "function");
+-
+-    if (func_kind == JS_FUNC_GENERATOR || func_kind == JS_FUNC_ASYNC_GENERATOR) {
+-        string_buffer_putc8(b, '*');
+-    }
+-    string_buffer_puts8(b, " anonymous(");
+-
+-    n = argc - 1;
+-    for(i = 0; i < n; i++) {
+-        if (i != 0) {
+-            string_buffer_putc8(b, ',');
+-        }
+-        if (string_buffer_concat_value(b, argv[i]))
+-            goto fail;
+-    }
+-    string_buffer_puts8(b, "\n) {\n");
+-    if (n >= 0) {
+-        if (string_buffer_concat_value(b, argv[n]))
+-            goto fail;
+-    }
+-    string_buffer_puts8(b, "\n})");
+-    s = string_buffer_end(b);
+-    if (JS_IsException(s))
+-        goto fail1;
+-
+-    obj = JS_EvalObject(ctx, ctx->global_obj, s, JS_EVAL_TYPE_INDIRECT, -1);
+-    JS_FreeValue(ctx, s);
+-    if (JS_IsException(obj))
+-        goto fail1;
+-    if (!JS_IsUndefined(new_target)) {
+-        /* set the prototype */
+-        proto = JS_GetProperty(ctx, new_target, JS_ATOM_prototype);
+-        if (JS_IsException(proto))
+-            goto fail1;
+-        if (!JS_IsObject(proto)) {
+-            JSContext *realm;
+-            JS_FreeValue(ctx, proto);
+-            realm = JS_GetFunctionRealm(ctx, new_target);
+-            if (!realm)
+-                goto fail1;
+-            proto = JS_DupValue(ctx, realm->class_proto[func_kind_to_class_id[func_kind]]);
+-        }
+-        ret = JS_SetPrototypeInternal(ctx, obj, proto, TRUE);
+-        JS_FreeValue(ctx, proto);
+-        if (ret < 0)
+-            goto fail1;
+-    }
+-    return obj;
+-
+- fail:
+-    string_buffer_free(b);
+- fail1:
+-    JS_FreeValue(ctx, obj);
+-    return JS_EXCEPTION;
++    return JS_ThrowTypeError(ctx, "function constructors disabled");
+@@ -47202 +47135,0 @@
+-    JS_CFUNC_DEF("random", 0, js_math_random ),
+@@ -49257 +49190 @@
+-static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
++static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr, unsigned depth)
+@@ -49266,0 +49200,2 @@
++    if (depth == 64 && (s->token.val == '{' || s->token.val == '['))
++        fail(DEPTH);
+@@ -49307 +49242,5 @@
+-                    prop_val = json_parse_value(s, pr1);
++                    if (JS_GetOwnProperty(ctx, NULL, val, prop_name) != 0) {
++                        js_parse_error(s, "duplicate JSON key");
++                        goto fail1;
++                    }
++                    prop_val = json_parse_value(s, pr1, depth + 1);
+@@ -49359 +49298 @@
+-                    el = json_parse_value(s, pr1);
++                    el = json_parse_value(s, pr1, depth + 1);
+@@ -49453 +49392 @@
+-    val = json_parse_value(s, pr);
++    val = json_parse_value(s, pr, 0);
+@@ -53108,0 +53048 @@
++    Location rejection;
+@@ -53128,0 +53069 @@
++    Location site;
+@@ -53158,0 +53100,3 @@
++static JSCFunctionData js_promise_then_finally_func;
++static JSCFunctionData js_async_from_sync_iterator_close_wrap;
++
+@@ -53180,0 +53125,9 @@
++        /* Only internal continuations can forward the original rejection.
++           User handlers start with a fresh position. */
++        JSClassID id = JS_GetClassID(handler);
++        JSCFunctionDataRecord *data = JS_GetOpaque(handler, JS_CLASS_C_FUNCTION_DATA);
++        if (id != JS_CLASS_ASYNC_FUNCTION_REJECT && id != JS_CLASS_PROMISE_REJECT_FUNCTION &&
++            !(data && (data->func == js_promise_then_finally_func ||
++                       data->func == js_async_generator_resolve_function ||
++                       data->func == js_async_from_sync_iterator_close_wrap)))
++            location = (Location){0};
+@@ -53220,0 +53174,4 @@
++    if (is_reject) {
++        s->rejection = location.line ? location : caller(ctx);
++        location = (Location){0};
++    }
+@@ -53239 +53196,2 @@
+-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        Location site = rd->site.line ? rd->site : caller(ctx);
++        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
+@@ -53243,0 +53202,4 @@
++    /* A settled promise may also be awaited later by the program. */
++    if (in_prelude)
++        s->rejection = (Location){0};
++
+@@ -53365 +53327,3 @@
+-    if (!s || s->presolved->already_resolved)
++    if (!s || s->presolved->already_resolved) {
++        /* The executor may have thrown after settling its promise. */
++        location = (Location){0};
+@@ -53366,0 +53331 @@
++    }
+@@ -53988,0 +53954,3 @@
++        /* A pending handler registered at load time belongs to the
++           program call that eventually settles the promise. */
++        rd->site = in_prelude ? (Location){0} : caller(ctx);
+@@ -54011 +53979,2 @@
+-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
++        Location site = rd->site.line ? rd->site : caller(ctx);
++        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
+@@ -54067,0 +54037 @@
++    restore_site(ctx, func_data + 1);
+@@ -54078,0 +54049,3 @@
++    JSValue data[1 + SAVED_SITE];
++
++    save_site(ctx, data + 1);
+@@ -54089,0 +54063 @@
++        data[0] = argv[0];
+@@ -54091 +54065 @@
+-                                        0, 1, argv);
++                                        0, 1 + SAVED_SITE, data);
+@@ -56445 +56419 @@
+-    js_random_init(ctx);
++    /* No clock or randomness in a replay. */
+@@ -61050 +61024 @@
+-            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE);
++            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE, (Location){0}, (Location){0});
+--- quickjs-opcode.h
++++ quickjs-opcode.h
+@@ -183 +183 @@
+-DEF(            ret, 1, 1, 0, none) /* used to return from the finally block */
++DEF(            ret, 1, 1 + SAVED_SITE, 0, none) /* used to return from the finally block */
+--- dtoa.c
++++ dtoa.c
+@@ -33 +32,0 @@
+-#include <setjmp.h>

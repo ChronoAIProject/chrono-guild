@@ -21,6 +21,8 @@ const CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// A bounded cache scoped to one engine identity.
 pub struct Engine {
 	cache: Mutex<VecDeque<Module>>,
+	#[cfg(feature = "code")]
+	pub(crate) guests: crate::code::Guests,
 }
 
 /// Immutable, validated code. Dropping the last copy also releases the
@@ -47,7 +49,11 @@ impl fmt::Debug for Module {
 
 impl Engine {
 	pub fn new() -> Result<Self, Error> {
-		Ok(Self { cache: Mutex::new(VecDeque::new()) })
+		Ok(Self {
+			cache: Mutex::new(VecDeque::new()),
+			#[cfg(feature = "code")]
+			guests: Default::default(),
+		})
 	}
 
 	pub fn identity(&self) -> EngineId {
@@ -158,7 +164,7 @@ fn words(address: u32, len: usize, size: usize) -> Result<Range<usize>, Error> {
 
 // Inspect declarations first so even an unsupported import names its origin.
 // Wasmi then validates and translates the complete module with strict limits.
-fn check_sections(wasm: &[u8]) -> Result<(), Error> {
+pub(crate) fn check_sections(wasm: &[u8]) -> Result<(), Error> {
 	const FUNCTION_LOCALS: u32 = 1024;
 	const MODULE_LOCALS: u32 = 100_000;
 	const TYPES: u32 = 1000;
@@ -250,7 +256,7 @@ fn check_exports(module: &wasmi::Module) -> Result<(), Error> {
 	Ok(())
 }
 
-fn translation_error(error: wasmi::Error) -> Error {
+pub(crate) fn translation_error(error: wasmi::Error) -> Error {
 	// Wasmi 2.0.6 exposes the Translation variant but keeps its inner enum private.
 	match error.kind() {
 		ErrorKind::Translation(reason) => translation_reason(&reason.to_string()),
@@ -265,11 +271,11 @@ fn translation_reason(reason: &str) -> Error {
 	}
 }
 
-fn store_error(store: &Store<limits::Budget>, error: wasmi::Error) -> Error {
+pub(crate) fn store_error(store: &Store<limits::Budget>, error: wasmi::Error) -> Error {
 	if store.data().host_memory { Error::HostMemory } else { trap(error) }
 }
 
-fn trap(error: wasmi::Error) -> Error {
+pub(crate) fn trap(error: wasmi::Error) -> Error {
 	use InstantiationError::{FailedToInstantiateMemory, FailedToInstantiateTable};
 
 	match (error.as_trap_code(), error.kind()) {
