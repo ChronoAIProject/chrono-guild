@@ -191,10 +191,10 @@ fn submission(
 			}
 			let invalid = || Fault::field("/outline", "must describe a contract outline");
 			let value = serde_json::from_str(&outline).map_err(|_| invalid())?;
-			if !cx.app.checks.outline.is_valid(&value) {
+			if !cx.app.checks.valid_outline(&value) {
 				return Err(invalid());
 			}
-			let parsed: Outline = guild_contract::request::parse(outline.as_bytes()).map_err(|_| invalid())?;
+			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
 			Clean::default().name("/outline/name", &parsed.name)?;
 			let version = ContractVersion {
 				contract_id: Some(id.clone()),
