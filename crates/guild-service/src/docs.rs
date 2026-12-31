@@ -51,7 +51,8 @@ pub const CONTRACTS_VERSION: i64 = 1;
 pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
 pub const CONTRACT_RUNS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
-pub const ITEMS_VERSION: i64 = 5;
+pub const ITEMS_VERSION: i64 = 6;
+pub const ITEMS_WITH_TIMING: i64 = 5;
 /// The first version that includes the label marks.
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
@@ -1433,6 +1434,7 @@ docs! {
 		"assignee" => d.item.assignee.as_ref().map(assignee_id),
 		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),
 		"parent" => d.item.parent_id.as_ref().map(|id| id.as_str()),
+		"checks" => d.item.checks_id.as_ref().map(|id| id.as_str()),
 		"root" => [d.item.root_id.as_str()],
 		"department" => d.item.department_id.as_ref().map(|id| id.as_str()),
 		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),

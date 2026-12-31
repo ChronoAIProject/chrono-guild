@@ -1,4 +1,4 @@
-//! Who checks a result. A review is an ask, and nobody reviews what they worked on.
+//! Who checks a result, by answering an ask or doing separate work.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,6 +67,7 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 impl Cx<'_> {
 	pub async fn reviews<'a>(
 		&mut self,
+		who: &Who,
 		items: impl IntoIterator<Item = &'a WorkItemId>,
 		open_to: Option<&Party>,
 	) -> Result<BTreeMap<WorkItemId, Vec<ItemReview>>, Fault> {
@@ -74,9 +75,12 @@ impl Cx<'_> {
 		if reviews.is_empty() {
 			return Ok(reviews);
 		}
-		let mut query = Query::default().one_of("item", reviews.keys().map(WorkItemId::as_str));
-		if let Some(who) = open_to {
-			query = query.is("open_to", party_id(who));
+		let ids = || reviews.keys().map(WorkItemId::as_str);
+		let mut asks = Query::default().one_of("item", ids());
+		let mut checks = Query::default().one_of("checks", ids());
+		if let Some(reviewer) = open_to {
+			asks = asks.is("open_to", party_id(reviewer));
+			checks = checks.is("open", 1).is("assignee", party_id(reviewer));
 		}
 		let review = |AskDoc { ask, .. }: AskDoc| {
 			let AskBody::Review { run_id, round } = ask.body else { return None };
@@ -100,17 +104,44 @@ impl Cx<'_> {
 			};
 			Some((ask.work_item_id?, review))
 		};
-		for (id, review) in self.tx.sift(query, review).await? {
+		for (id, review) in self.tx.sift(asks, review).await? {
 			reviews.entry(id).or_default().push(review);
 		}
-		for list in reviews.values_mut() {
-			list.sort_by_key(|review| review.since);
-			list.drain(..list.len().saturating_sub(20));
+		let checks = self
+			.tx
+			.sift(checks, |doc: ItemDoc| {
+				let item = doc.item.bare();
+				Some((item.checks_id?, item.id, item.assignee, item.created_at, item.status, item.closed_at))
+			})
+			.await?;
+		let visible = self.visible_among(who, checks.iter().map(|(_, id, ..)| id.clone()).collect()).await?;
+		for (checked, id, reviewer, since, status, ended_at) in checks {
+			if visible.contains(&id) {
+				reviews.entry(checked).or_default().push(ItemReview {
+					kind: ReviewKind::WorkItem,
+					ask_id: None,
+					work_item_id: Some(id),
+					reviewer,
+					since,
+					run_id: None,
+					round: None,
+					open: !status.is_terminal(),
+					verdict: None,
+					status: Some(status),
+					ended_at,
+				});
+			}
+		}
+		if open_to.is_none() {
+			for list in reviews.values_mut() {
+				list.sort_by_key(|review| review.since);
+				list.drain(..list.len().saturating_sub(20));
+			}
 		}
 		Ok(reviews)
 	}
 
-	pub async fn review_notes(&mut self, item: &StoredItem) -> Result<Vec<Note>, Fault> {
+	pub async fn review_notes(&mut self, caller: &Who, item: &StoredItem) -> Result<Vec<Note>, Fault> {
 		let mut notes = vec![];
 		let reviewer = match &item.review {
 			ReviewPolicy::Reviewer { reviewer } => Some(party_id(reviewer)),
@@ -126,8 +157,9 @@ impl Cx<'_> {
 		}
 		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
 		let items = item.checks_id.iter().chain(&item.blocked_by);
-		for (id, mut reviews) in self.reviews(items, Some(&who)).await? {
-			let Some(review) = reviews.pop() else { continue };
+		for (id, reviews) in self.reviews(caller, items, Some(&who)).await? {
+			let others = reviews.into_iter().filter(|r| r.work_item_id.as_ref() != Some(&item.id));
+			let Some(review) = others.max_by_key(|r| (r.kind == ReviewKind::Ask, r.since)) else { continue };
 			let reviewed = self.item(&id).await?;
 			let detail = format!(
 				"{} has been reviewing {} since {}, and Guild created {} anyway.",
