@@ -42,6 +42,70 @@ fn asked_for_page(line: &Line) -> Outcome<Vec<String>> {
 	Ok(heard.iter().filter(|asked| asked.transaction.as_ref() == Some(own)).map(|asked| asked.what.clone()).collect())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
+	use guild_client::contract::error::{ErrorCode, Problem};
+	use reqwest::Method;
+
+	for enabled in [false, true] {
+		let guild = Guild::with(1, vec![("GUILD_CONTRACTS", enabled.to_string())]).await?;
+		let token = "dev-person-owner";
+		let owner = client(&guild.url, token);
+		let space = json!({"owner":{"type":"person","id":"owner"},"name":"Test","key_prefix":"EX"});
+		let id = &owner.create_workspace(&serde_json::from_value(space)?, &random()).await?.id;
+		let task = serde_json::from_value(json!({"title":"Test","goal":"Check","start":false}))?;
+		let item = owner.create_work_item(id, &task, &random()).await?;
+		let workspace = format!("{}/v1/workspaces/{id}", guild.url);
+		let contracts = format!("{workspace}/contracts");
+		let contract = format!("{contracts}/ctr_01kd2yq6v8w3x5z7a9b1c2d3e4");
+		let versions = format!("{contract}/versions");
+		let run = format!("{workspace}/work-items/{}/contract", item.id);
+		let source = json!({"built_in":"example"});
+		let approval = json!({"hash":"ab".repeat(32),"roles":{},"checks":{}});
+		let key = random();
+		let http = reqwest::Client::new();
+		let records = ["work_items", "events", "history", "audit", "replays"];
+		let before = guild.snapshot(records).await?;
+		for (method, url, body) in [
+			(Method::GET, format!("{}/v1/built-in-contracts", guild.url), None),
+			(Method::GET, contracts.clone(), None),
+			(Method::POST, contracts, Some(source.clone())),
+			(Method::GET, contract.clone(), None),
+			(Method::GET, versions.clone(), None),
+			(Method::POST, versions.clone(), Some(source)),
+			(Method::GET, format!("{versions}/1"), None),
+			(Method::PUT, format!("{versions}/1/approval"), Some(approval)),
+			(Method::DELETE, format!("{versions}/1/approval"), None),
+			(Method::POST, format!("{contract}/runs"), Some(json!({"needs":{}}))),
+			(Method::GET, run.clone(), None),
+			(Method::GET, format!("{run}/graph"), None),
+			(Method::GET, format!("{run}/history"), None),
+			(Method::GET, format!("{run}/verification"), None),
+			(Method::POST, format!("{run}/move"), Some(json!({"to_version":2}))),
+		] {
+			let mut request = http.request(method.clone(), &url).bearer_auth(token);
+			if method == Method::POST {
+				request = request.header("Idempotency-Key", &key);
+			}
+			if let Some(body) = body {
+				request = request.header("Content-Type", "application/json").body(body.to_string());
+			}
+			let response = request.send().await?;
+			assert_eq!(response.status(), 404, "{method} {url}");
+			let problem: Problem = serde_json::from_slice(&response.bytes().await?)?;
+			assert_eq!(problem.code, ErrorCode::NotFound);
+			assert!(!problem.detail.contains("Guild"));
+			assert!(problem.detail.starts_with("Contracts "), "{method} {url}");
+			assert_eq!(problem.detail.contains("switched off"), !enabled, "{method} {url}");
+		}
+		assert_eq!(guild.snapshot(records).await?, before);
+		let created = owner.create_work_item(id, &task, &key).await?;
+		assert!(created.contract.is_none() && created.step.is_none());
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
 /// The work that happens most: it starts, an agent claims it, and the agent hands in its result.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {

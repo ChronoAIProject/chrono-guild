@@ -401,7 +401,7 @@ pub async fn create_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		from: who.actor(),
 		to,
 		meant_for,
-		body: AskBody::Question { text: wanted.text, choices: wanted.choices },
+		body: AskBody::Question { text: wanted.text, choices: wanted.choices, closed: false },
 		state: AskState::Open,
 		answer: None,
 		answered_by: None,

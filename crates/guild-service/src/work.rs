@@ -1096,6 +1096,8 @@ impl Cx<'_> {
 		let id: WorkItemId = self.id();
 		let item = StoredItem {
 			id: id.clone(),
+			contract: None,
+			step: None,
 			key: number,
 			workspace_id: self.workspace_id(),
 			revision: Revision(1),

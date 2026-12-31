@@ -17,11 +17,12 @@ use guild_client::{
 		ask::*,
 		common::*,
 		confirmation::{Confirmation, ConfirmedAnswer, ConfirmedBy, ConfirmedRequest},
+		contracts::{ApproveContract, ContractQuery, CreateContract, MoveContractRun, StartContract},
 		erasure::*,
 		error::ErrorCode as E,
 		event::*,
 		identity::{ClearIdentity, Subject},
-		ids::{AgentId, AskId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
+		ids::{AgentId, AskId, ContractId, GuidanceId, RuntimeId, WorkItemId, WorkspaceId},
 		inbox::{AuditOutcome, InboxQuery, InboxReason, InboxState},
 		lifecycle::{Cause, Status},
 		operation::{EventOrder, EventQuery, StreamQuery},
@@ -67,6 +68,7 @@ checks! {
 	where_a_person_can_work
 	idempotency_keys
 	requests_are_checked
+	contracts_are_unavailable
 	connecting_and_signed_events
 	agents_keep_their_id
 	a_model_is_a_label
@@ -402,6 +404,40 @@ async fn requests_are_checked(kit: Arc<Kit>) -> Outcome {
 		let (status, code) = send(body, with_key).await?;
 		ensure!((status, code.as_str()) == expected, "{what}: got {status} {code}");
 	}
+	Ok(())
+}
+
+async fn contracts_are_unavailable(kit: Arc<Kit>) -> Outcome {
+	let person = &kit.person.1;
+	let id = &person.create_workspace(&kit.new_workspace(), &key()).await?.id;
+	let item = person.create_work_item(id, &task(None), &key()).await?.id;
+	let contract = ContractId::try_from("ctr_01kd2yq6v8w3x5z7a9b1c2d3e4".to_owned())?;
+	let source = CreateContract::BuiltIn { built_in: "example".into() };
+	let approval = ApproveContract { hash: "ab".repeat(32), roles: Default::default(), checks: Default::default() };
+	let start: StartContract = serde_json::from_value(json!({ "needs": {} }))?;
+	refused("listBuiltInContracts", person.list_built_in_contracts().await, E::NotFound)?;
+	refused("listContracts", person.list_contracts(id, &ContractQuery::default()).await, E::NotFound)?;
+	refused("createContract", person.create_contract(id, &source, &key()).await, E::NotFound)?;
+	refused("getContract", person.get_contract(id, &contract).await, E::NotFound)?;
+	refused("listContractVersions", person.list_contract_versions(id, &contract, &first_page()).await, E::NotFound)?;
+	refused(
+		"publishContractVersion",
+		person.publish_contract_version(id, &contract, &source, &key()).await,
+		E::NotFound,
+	)?;
+	refused("getContractVersion", person.get_contract_version(id, &contract, 1).await, E::NotFound)?;
+	refused("approveContract", person.approve_contract(id, &contract, 1, &approval).await, E::NotFound)?;
+	refused("revokeContractApproval", person.revoke_contract_approval(id, &contract, 1).await, E::NotFound)?;
+	refused("startContract", person.start_contract(id, &contract, &start, &key()).await, E::NotFound)?;
+	refused("getContractRun", person.get_contract_run(id, &item).await, E::NotFound)?;
+	refused("getContractGraph", person.get_contract_graph(id, &item).await, E::NotFound)?;
+	refused("listContractHistory", person.list_contract_history(id, &item, &first_page()).await, E::NotFound)?;
+	refused("verifyContractRun", person.verify_contract_run(id, &item).await, E::NotFound)?;
+	refused(
+		"moveContractRun",
+		person.move_contract_run(id, &item, &MoveContractRun { to_version: 2 }, &key()).await,
+		E::NotFound,
+	)?;
 	Ok(())
 }
 

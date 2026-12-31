@@ -165,6 +165,7 @@ mod tests {
 			"removeAgentKey",
 			"removeConnection",
 			"removeMember",
+			"revokeContractApproval",
 			"revokeInvitation",
 			"unwatchWorkItem",
 			"watchWorkItem",

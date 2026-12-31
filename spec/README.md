@@ -30,6 +30,7 @@ Guild keeps no private memory and no credentials. It keeps the thread that ties 
 | Connect a product or a machine that runs agents | [Core set](reference/core.md), [Worker protocol](workers.md), then [Delivery](delivery.md) |
 | Call the API | [HTTP rules](http.md) and [openapi.json](openapi.json) |
 | Know how routing, reviews, limits and triggers behave | [Coordination](coordination.md) |
+| Publish, approve and run a workflow | [Contracts](contracts.md) |
 | Review security | [Security](security.md) |
 | Know what can change | [Versioning](versioning.md) |
 | Know what the web board does, and how it signs people in | [Web board](board.md) |

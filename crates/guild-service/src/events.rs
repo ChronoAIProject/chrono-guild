@@ -165,6 +165,7 @@ pub fn work_item(body: &EventBody) -> Option<&WorkItemId> {
 		| B::MemberUpdated(_)
 		| B::AgentUpdated(_)
 		| B::ConnectionUpdated(_)
+		| B::ContractChanged(_)
 		| B::TriggerUpdated(_) => None,
 	}
 }

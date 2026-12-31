@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use guild_contract::{
 	ask::*,
 	common::{HIGHEST, Page},
+	contracts::{BuiltInContract, ChainEntry, Contract, ContractGraph, ContractRun, ContractVersion, Verification},
 	erasure::*,
 	error::Problem,
 	event::*,
@@ -185,13 +186,16 @@ fn something_new_in_any_place_of_an_answer_can_be_read() {
 		})*};
 	}
 	answers! {
-		Agent, Artifact, Ask, Briefing, Comment, Connection, CreatedTrigger, Department, Erasure, EventSlice, Firing,
+		Agent, Artifact, Ask, Briefing, Comment, Connection, Contract, ContractGraph, ContractRun, ContractVersion,
+		CreatedTrigger, Department, Erasure, EventSlice, Firing,
 		FoundWorkspaces, Guidance, InboxEntry, InvitationPreview, IssuedSecret, LogPosition, LogSlice, Me, Member,
-		MyWorkspaces, NewInvitation, Page<Agent>, Page<Artifact>, Page<Ask>, Page<AuditRecord>, Page<Comment>,
-		Page<Connection>, Page<Department>, Page<Erasure>, Page<Guidance>, Page<HistoryEntry>, Page<InboxEntry>,
+		MyWorkspaces, NewInvitation, Page<Agent>, Page<Artifact>, Page<Ask>, Page<AuditRecord>, Page<BuiltInContract>,
+		Page<ChainEntry>, Page<Comment>, Page<Connection>, Page<Contract>, Page<ContractVersion>,
+		Page<Department>, Page<Erasure>, Page<Guidance>, Page<HistoryEntry>, Page<InboxEntry>,
 		Page<Invitation>, Page<Member>, Page<PersonRecord>, Page<Project>, Page<Run>, Page<Runtime>,
 		Page<StoppedWorkspace>, Page<Trigger>, Page<WorkItem>, PeriodUse, Problem, Project, Readiness, Run, Runtime,
-		RuntimeAndSecret, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, WorkItem, Workspace, WorkStatsReport, WorkTree,
+		RuntimeAndSecret, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, Verification, WorkItem,
+		Workspace, WorkStatsReport, WorkTree,
 	}
 	let sent = document["paths"].as_object().unwrap().values().flat_map(|path| path.as_object().unwrap().values());
 	for content in sent.flat_map(|operation| operation["responses"].as_object().unwrap().values()) {

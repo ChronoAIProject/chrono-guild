@@ -5,6 +5,7 @@ use serde_json::Value;
 use crate::{
 	ask::*,
 	common::*,
+	contracts::{WorkItemContract, WorkItemStep},
 	ids::*,
 	lifecycle::{Cause, Status},
 	operation::EventOrder,
@@ -146,6 +147,10 @@ pub struct UsedUpLimit {
 #[serde(bound(deserialize = "I: Deserialize<'de>"))]
 pub struct WorkItem<I = Value> {
 	pub id: WorkItemId,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub contract: Option<WorkItemContract>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub step: Option<WorkItemStep>,
 	/// For people, for example `OPS-42`. Never changes and is never reused.
 	pub key: String,
 	pub workspace_id: WorkspaceId,

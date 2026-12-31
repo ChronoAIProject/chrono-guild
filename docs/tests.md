@@ -124,3 +124,22 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 A plain `cargo test` skips the measurements in the last two rows, so run [`tests/measure.rs`](../crates/guild-service/tests/measure.rs) with `cargo test --release -p guild-service --test measure -- --ignored --nocapture`.
 
 `tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/runtimes.rs` proves those about an agent that moves. `tests/own_ids.rs` proves that an `external_id` names one thing, also when many requests come at once. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.
+
+## WebAssembly contracts
+
+The [contract runtime](decisions/0014-program-engine.md) has its own tests. They need no service or database.
+Run these commands at the repository root with the pinned Rust toolchain.
+
+```sh
+rustup target add wasm32-unknown-unknown
+crates/program-engine/tests/fixtures/build.sh
+cargo test --locked -p program-engine
+cargo test --locked --release -p program-engine -- --nocapture
+```
+
+CI rebuilds the [Rust guest](../crates/program-engine/tests/fixtures/adapter.rs) on Linux amd64 and macOS arm64
+and compares every byte with the checked-in module.
+[The fold](../crates/program-engine/tests/fold.rs) checks its SHA-256, every state and order, and the exact fuel.
+Starting takes 25 units. Each of 60 successes takes 44, for a total of 2,665. One unit short must stop the call.
+[The other tests](../crates/program-engine/tests/program_runtime.rs) check invalid modules, traps, bounds and concurrent calls.
+The release run also exercises the full fuel budget.
