@@ -20,7 +20,7 @@ use guild_client::{
 		ask::*,
 		common::*,
 		confirmation::ConfirmedBy,
-		contracts::CreateContract,
+		contracts::{ApproveContract, CreateContract, VersionState},
 		erasure::*,
 		error::ErrorCode,
 		event::*,
@@ -701,6 +701,16 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		source: text.into(),
 	};
 	let contract = office.person.create_contract(id, &files(THEIRS), &random()).await?;
+	guild.build_contract(id, &contract.id).await?;
+	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
+	let wanted = ApproveContract {
+		hash: version.hash.clone(),
+		roles: [("role".into(), Assignee::Agent(office.agents[0].id.clone()))].into(),
+		checks: [("lint".into(), office.agents[0].id.clone())].into(),
+	};
+	let approved = bob.approve_contract(id, &contract.id, 1, &wanted).await?;
+	assert!(approved.approval.is_some() && approved.build.is_some() && approved.proven);
+	assert!(!approved.promises.is_empty() && !approved.problems.is_empty() && !approved.examples.is_empty());
 	let next = bob.publish_contract_version(id, &contract.id, &files(OTHERS), &random()).await?;
 	// No text of a person: names that Guild or a service gave, the roles of a department, and words that have to be of
 	// a certain form.
@@ -767,8 +777,14 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	}
 	assert_eq!(others().await?, count, "text of someone else went or came");
 
-	assert_eq!(bob.get_contract(id, &contract.id).await?.name, "Erased");
-	assert!(bob.get_contract_version(id, &contract.id, 1).await?.source.is_none());
+	let erased = bob.get_contract(id, &contract.id).await?;
+	assert_eq!(erased.name, "Erased");
+	assert!(erased.approved_version.is_none());
+	let erased = bob.get_contract_version(id, &contract.id, 1).await?;
+	assert_eq!(erased.hash, version.hash);
+	assert_eq!(erased.state, VersionState::Refused);
+	assert!(erased.source.is_none() && erased.approval.is_none() && erased.build.is_none());
+	assert!(!erased.proven && erased.promises.is_empty() && erased.problems.is_empty() && erased.examples.is_empty());
 	let other = bob.get_contract_version(id, &contract.id, next.number).await?;
 	assert_eq!(other.source.unwrap().rust, OTHERS);
 	let hers = bob.get_work_item(id, first.as_str()).await?;

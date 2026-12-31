@@ -1,11 +1,12 @@
 mod support;
 
 use guild_client::contract::{
-	common::PageQuery,
-	contracts::{ContractQuery, CreateContract, VersionState},
+	common::{Assignee, PageQuery},
+	contracts::{ApproveContract, ContractQuery, CreateContract, VersionState},
 	error::ErrorCode,
-	org::Lifecycle,
-	runtime::Delivery,
+	ids::ContractId,
+	org::{Lifecycle, PutMember, Role},
+	runtime::{Delivery, RuntimeVisibility, UpdateRuntime},
 };
 use serde_json::json;
 use support::*;
@@ -85,12 +86,7 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 	use guild_client::{
 		RequestToConfirm,
-		contract::{
-			common::Assignee,
-			contracts::ApproveContract,
-			event::EventBody,
-			org::{PutMember, Role, UpdateWorkspace},
-		},
+		contract::{event::EventBody, org::UpdateWorkspace},
 	};
 	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
@@ -100,7 +96,7 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	let outline = json!({
 		"name":"Review", "needs":[], "limits":{"steps":1,"at_once":1,"days":1},
 		"roles":[
-			{"name":"writer","about":"Make a change","person":false},
+			{"name":"writer","about":"Make a change","person":false,"never":["review_id"]},
 			{"name":"review_id","about":"Review","never":["writer"],"apart":"owners"},
 			{"name":"decider","about":"Decide","person":true}
 		],
@@ -116,23 +112,13 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	};
 	let invalid = person.approve_contract(id, cid, 1, &wanted).await.unwrap_err();
 	assert_eq!(invalid.code(), Some(ErrorCode::InvalidState));
-	// The server has no builder. Supply a build in the test database for both replicas.
-	let key = format!("{id}/{cid}/0000000001");
-	guild
-		.edit("contract_versions", &key, |doc| {
-			let version = &mut doc["version"];
-			version["state"] = json!("built");
-			version["build"] = json!({
-				"source_sha256":version["hash"],"module_sha256":"cd".repeat(32),
-				"compiler":"1","verus":"1","library":"1","built_by":{"type":"system"},"built_at":version["published_at"]
-			});
-		})
-		.await?;
+	guild.build_contract(id, cid).await?;
 	let (one, two) = (&office.agents[0].id, &office.agents[1].id);
 	let check = async |request: &ApproveContract, field: &str| {
 		let result = person.approve_contract(id, cid, 1, request).await;
 		let Err(guild_client::Error::Refused(error)) = result else { panic!("{result:?}") };
 		assert_eq!(error.problem.errors[0].field, field);
+		error.problem.code
 	};
 	let mut wrong = wanted.clone();
 	wrong.hash = "aa".repeat(32);
@@ -143,9 +129,9 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	wanted.roles.insert("decider".into(), Assignee::Agent(one.clone()));
 	check(&wanted, "/roles/decider").await;
 	wanted.roles.insert("decider".into(), Assignee::Member(bob.id.clone()));
-	check(&wanted, "/roles/review_id").await;
+	assert_eq!(check(&wanted, "/roles/review_id").await, ErrorCode::NotIndependent);
 	wanted.roles.insert("review_id".into(), Assignee::Agent(one.clone()));
-	check(&wanted, "/roles/review_id").await;
+	assert_eq!(check(&wanted, "/roles/writer").await, ErrorCode::NotIndependent);
 	let team = json!({"name":"Checks","leader":{"type":"agent","id":two},"routing":"open"});
 	let team = person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
 	let missing = Assignee::Department { id: team.id, role: Some("missing".into()) };
@@ -154,6 +140,12 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	wanted.roles.insert("review_id".into(), Assignee::Member(bob.id));
 	check(&wanted, "/checks/lint").await;
 	wanted.checks.insert("lint".into(), two.clone());
+	let mut unknown = wanted.clone();
+	unknown.roles.insert("other".into(), Assignee::Agent(one.clone()));
+	check(&unknown, "/roles/other").await;
+	unknown = wanted.clone();
+	unknown.checks.insert("other".into(), two.clone());
+	check(&unknown, "/checks/other").await;
 	let mut extra = serde_json::to_value(&wanted)?;
 	extra["roles"]["writer"]["extra"] = json!(null);
 	let url = format!("{}/v1/workspaces/{id}/contracts/{cid}/versions/1/approval", guild.url);
@@ -231,10 +223,7 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_authors_can_publish_and_the_indexes_can_be_rebuilt_without_plain_text() -> Outcome {
-	use guild_client::contract::{
-		org::{PutMember, Role},
-		runtime::{PutConnection, Scope},
-	};
+	use guild_client::contract::runtime::{PutConnection, Scope};
 	use mongodb::bson::{Document, doc};
 
 	let mut guild =
@@ -251,10 +240,14 @@ async fn only_authors_can_publish_and_the_indexes_can_be_rebuilt_without_plain_t
 	}
 	let scopes = PutConnection::new(vec![Scope::WorkPerform, Scope::AgentsManage, Scope::WorkCreate]);
 	owner.put_connection(id, &office.runtime_id, &scopes).await?;
+	let runtime = office.runtime.as_runtime(&office.runtime_id);
+	assert_eq!(runtime.create_contract(id, &source, &random()).await.unwrap_err().code(), Some(ErrorCode::Forbidden));
 	let contract = worker.create_contract(id, &source, &random()).await?;
 	let cid = &contract.id;
 	assert_eq!(reader.get_contract(id, cid).await?, contract);
 	assert_eq!(worker.get_contract_version(id, cid, 1).await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	let denied = runtime.publish_contract_version(id, cid, &source, &random()).await.unwrap_err();
+	assert_eq!(denied.code(), Some(ErrorCode::Forbidden));
 	let key = random();
 	worker.publish_contract_version(id, cid, &source, &key).await?;
 	let scopes = PutConnection::new(vec![Scope::WorkPerform, Scope::AgentsManage]);
@@ -279,5 +272,108 @@ async fn only_authors_can_publish_and_the_indexes_can_be_rebuilt_without_plain_t
 		Ok((matches.len() == 1 && versions.len() == 2).then_some(()))
 	})
 	.await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_limits_and_hash_count_original_utf8_bytes() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 0, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let CreateContract::Source { outline, .. } = files("Test", "") else { unreachable!() };
+	let outline = format!("{outline:<32768}");
+	let mut source = "// 字\r\n".to_owned();
+	source.push_str(&" ".repeat(65536 - source.len()));
+	let pair = CreateContract::Source { outline: outline.clone(), source: source.clone() };
+	let contract = person.create_contract(id, &pair, &random()).await?;
+	let read = person.get_contract_version(id, &contract.id, 1).await?;
+	assert_eq!(read.hash, "0c5ce4ff5aa5872932018a1bcdaacdfbf9e48826123f0346e7bfe65c5416acde");
+	for (outline, source) in
+		[(outline.clone(), format!("{source} ")), (format!("{outline} "), "x".into()), (outline, "x".repeat(98305))]
+	{
+		let pair = CreateContract::Source { outline, source };
+		let error = person.publish_contract_version(id, &contract.id, &pair, &random()).await.unwrap_err();
+		assert_eq!(error.status(), Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE));
+		assert_eq!(error.code(), Some(ErrorCode::PayloadTooLarge));
+	}
+	guild.clean().await
+}
+
+async fn independent_roles() -> Outcome<(Guild, Office, ContractId, ApproveContract)> {
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
+	let id = &office.workspace.id;
+	let runtime = office.person.get_runtime(&office.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	office.person.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	let outline = json!({
+		"name":"Review", "needs":[], "limits":{"steps":1,"at_once":1,"days":1},
+		"roles":[{"name":"writer","about":"Write"},{"name":"review","about":"Review","never":["writer"],"apart":"owners"}],
+		"steps":[], "states":[], "commands":[]
+	});
+	let source = CreateContract::Source { outline: outline.to_string(), source: "fn check() {}".into() };
+	let cid = office.person.create_contract(id, &source, &random()).await?.id;
+	guild.build_contract(id, &cid).await?;
+	let wanted = ApproveContract {
+		hash: office.person.get_contract_version(id, &cid, 1).await?.hash,
+		roles: [
+			("writer".into(), Assignee::Agent(office.agents[0].id.clone())),
+			("review".into(), Assignee::Agent(office.agents[1].id.clone())),
+		]
+		.into(),
+		checks: Default::default(),
+	};
+	Ok((guild, office, cid, wanted))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeat_approval_checks_the_current_owners() -> Outcome {
+	let (guild, office, cid, wanted) = independent_roles().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	person.put_member(id, "bob", &PutMember::new("Member", Role::Member)).await?;
+	let change_owner = async |name: &str| {
+		let change = json!({"name":"Review","owner":{"type":"person","id":name}});
+		let agent = office.runtime.put_agent(id, &office.runtime_id, "w1", &serde_json::from_value(change)?).await?;
+		assert_eq!(agent.id, office.agents[1].id);
+		Outcome::Ok(())
+	};
+	change_owner("bob").await?;
+	person.approve_contract(id, &cid, 1, &wanted).await?;
+	change_owner("alice").await?;
+	let result = person.approve_contract(id, &cid, 1, &wanted).await;
+	assert_eq!(result.err().and_then(|e| e.code()), Some(ErrorCode::NotIndependent));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_of_a_personal_workspace_has_the_same_owner() -> Outcome {
+	let (guild, office, cid, mut wanted) = independent_roles().await?;
+	let id = &office.workspace.id;
+	let change = json!({"name":"Review","owner":{"type":"workspace"}});
+	office.runtime.put_agent(id, &office.runtime_id, "w1", &serde_json::from_value(change)?).await?;
+	for writer in
+		[Assignee::Member(office.workspace.escalation_contact.clone()), Assignee::Agent(office.agents[0].id.clone())]
+	{
+		wanted.roles.insert("writer".into(), writer);
+		let result = office.person.approve_contract(id, &cid, 1, &wanted).await;
+		assert_eq!(result.err().and_then(|e| e.code()), Some(ErrorCode::NotIndependent));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_refuses_an_unknown_independence_rule() -> Outcome {
+	let (guild, office, cid, wanted) = independent_roles().await?;
+	let id = &office.workspace.id;
+	guild
+		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			doc["version"]["outline"]["roles"][1]["apart"] = json!("new_rule");
+		})
+		.await?;
+	let result = office.person.approve_contract(id, &cid, 1, &wanted).await;
+	let Err(guild_client::Error::Refused(error)) = result else { panic!("expected a refusal") };
+	assert_eq!(error.problem.errors[0].field, "/roles/review");
 	guild.clean().await
 }
