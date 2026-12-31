@@ -308,6 +308,34 @@ impl Setup {
 		.await
 	}
 
+	async fn commands(table: &str) -> Outcome<Self> {
+		let mut setup = Self::new().await?;
+		setup.environment.push(("OUTPUT", setup.folder.display().to_string()));
+		setup
+			.again(|settings| {
+				settings.replace("program = \"claude\"", "program = \"commands\"").replacen(
+					"at_once = 2",
+					&format!("at_once = 2\n{table}"),
+					1,
+				)
+			})
+			.await?;
+		let office = &setup.office;
+		until("the agent takes checks", 20, async || {
+			let agent =
+				office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
+			Ok((agent.supports == [EXPECTED_VALUES, "commands"] && agent.takes_work && agent.model.is_none())
+				.then_some(()))
+		})
+		.await?;
+		Ok(setup)
+	}
+
+	async fn give_check(&self, check: Value) -> Outcome<WorkItem> {
+		let task = CreateWorkItem { input: Some(json!({ "check": check })), ..self.office.task(0) };
+		Ok(self.office.person.create_work_item(&self.office.workspace.id, &task, &random()).await?)
+	}
+
 	async fn give(&self, agent: usize, goal: Value) -> Outcome<WorkItem> {
 		let task = CreateWorkItem { goal: goal.to_string(), ..self.office.task(agent) };
 		Ok(self.office.person.create_work_item(&self.office.workspace.id, &task, &random()).await?)
@@ -503,6 +531,210 @@ async fn grows(path: &Path) -> bool {
 	let before = size();
 	tokio::time::sleep(Duration::from_millis(1500)).await;
 	size() > before
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_report_only_what_ran_on_the_requested_commit() -> Outcome {
+	use guild_client::contract::confirmation::body_digest;
+
+	let script = r#"set -e
+test "$#" = 0
+test "$CHECK_COMMIT" = "$(git rev-parse HEAD)"
+if git symbolic-ref -q HEAD || read line || env | grep -q '^GUILD_'; then exit 2; fi
+printf x >> "$OUTPUT/count"
+printf '%s' "$CHECK_WITH_TEXT:$CHECK_WITH_N:$CHECK_WITH_OK" > "$OUTPUT/received"
+test ! -e pwned
+cat README.md
+printf '%s\n' "$SOME_API_KEY" >&2
+printf '\377last'
+echo changed > README.md"#;
+	let table = format!("[agents.commands.full-tests]\nrun = [\"sh\", \"-c\", '''{script}''']");
+	let setup = Setup::commands(&table).await?;
+	let office = &setup.office;
+	let agent = office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
+	assert_eq!(agent.capabilities, ["command:full-tests"]);
+	let repository = setup.repository();
+	let commit = git(&repository, &["rev-parse", "HEAD"]);
+	fs::write(repository.join("README.md"), "Later\n")?;
+	git(&repository, &["commit", "-am", "Later"]);
+	let text = "; touch pwned\n$(touch pwned)";
+	let input =
+		json!({ "check": { "run": "full-tests", "with": { "text": text, "n": 1.5, "ok": false }, "commit": commit } });
+	let expected = json!([{ "name": "ran_on", "type": "commit", "required": true }]);
+	let task = CreateWorkItem {
+		goal: "touch pwned".into(),
+		input: Some(input.clone()),
+		expected_values: serde_json::from_value(expected)?,
+		..setup.office.task(0)
+	};
+	let raw = b"Hello\na-value-that-nobody-may-see\n\xfflast";
+	for count in ["x", "xx"] {
+		let item = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+		let done = setup.reach(&item.id, Status::Completed, 30).await?;
+		let report = values(&done);
+		let duration = report["duration_ms"].as_u64().unwrap();
+		assert_eq!(
+			report,
+			json!({
+				"command": "full-tests", "argv_sha256": body_digest(format!("sh\0-c\0{script}").as_bytes()),
+				"exit_code": 0, "timed_out": false, "duration_ms": duration,
+				"output_sha256": body_digest(raw), "output_bytes": raw.len(), "ran_on": commit
+			})
+		);
+		let result = done.result.unwrap();
+		assert!(result.summary.starts_with("full-tests: exit 0 after "), "{result:?}");
+		assert_eq!(result.output, Some(json!({ "values": report })));
+		assert_eq!(setup.said(&item.id).await?, ["Hello", "[removed]", "�last"]);
+		assert_eq!(fs::read_to_string(setup.folder.join("count"))?, count);
+		assert_eq!(fs::read_to_string(setup.folder.join("received"))?, format!("{text}:1.5:false"));
+		assert!(git(&repository, &["branch", "--list", "guild/*"]).is_empty());
+	}
+	let model = CreateWorkItem {
+		goal: json!([["last", "the tests passed"]]).to_string(),
+		input: Some(input),
+		..office.task(1)
+	};
+	let item = office.person.create_work_item(&office.workspace.id, &model, &random()).await?;
+	let done = setup.reach(&item.id, Status::Completed, 30).await?;
+	assert!(values(&done).is_null());
+	assert_eq!(done.result.unwrap().summary, "the tests passed");
+	assert_eq!(fs::read_to_string(setup.folder.join("count"))?, "xx");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_refuse_bad_checks_before_starting() -> Outcome {
+	let mut setup = Setup::commands(
+		r#"[agents.commands.record]
+run = ["sh", "-c", 'touch "$OUTPUT/started"']"#,
+	)
+	.await?;
+	for (input, code) in [
+		(None, "not_a_check"),
+		(Some(json!({ "check": { "run": "record", "with": { "x": [] } } })), "not_a_check"),
+		(Some(json!({ "check": { "run": "record", "commit": "HEAD" } })), "not_a_check"),
+		(Some(json!({ "check": { "run": "other" } })), "unknown_command"),
+		(Some(json!({ "check": { "run": "record", "commit": "b".repeat(40) } })), "commit_not_found"),
+	] {
+		let task = CreateWorkItem { input, ..setup.office.task(0) };
+		let item = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+		let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+		assert_eq!(failed.failure.unwrap().code, code);
+		assert_eq!(setup.runs(&item.id).await?.len(), 1);
+		assert!(!setup.folder.join("started").exists());
+	}
+	for (name, kind) in [("other", "url"), ("exit_code", "text"), ("timed_out", "number"), ("command", "boolean")] {
+		let task = CreateWorkItem {
+			input: Some(json!({ "check": { "run": "record" } })),
+			expected_values: serde_json::from_value(json!([{ "name": name, "type": kind, "required": true }]))?,
+			..setup.office.task(0)
+		};
+		let item = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+		let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+		assert_eq!(failed.failure.unwrap().code, "not_a_check");
+		assert!(!setup.folder.join("started").exists(), "{name}");
+	}
+
+	setup.again(|settings| without(&settings, &["repository"])).await?;
+	let item = setup
+		.give_check(json!({ "run": "record", "commit": git(&setup.repository(), &["rev-parse", "HEAD"]) }))
+		.await?;
+	let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+	assert_eq!(failed.failure.unwrap().code, "commit_not_found");
+	assert!(!setup.folder.join("started").exists());
+	let item = setup.give_check(json!({ "run": "record" })).await?;
+	let done = setup.reach(&item.id, Status::Completed, 20).await?;
+	assert!(values(&done).get("ran_on").is_none());
+	assert!(setup.folder.join("started").exists());
+	setup.clean().await
+}
+
+async fn process_ends(file: &Path) -> Outcome {
+	let pid = fs::read_to_string(file)?;
+	until("the child has ended", 10, async || {
+		let found = Command::new("kill").args(["-0", pid.trim()]).output().await?.status.success();
+		Ok((!found).then_some(()))
+	})
+	.await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_report_exit_signal_and_timeout_and_end_the_group() -> Outcome {
+	let setup = Setup::commands(
+		r#"[agents.commands.exit]
+run = ["sh", "-c", "exit 3"]
+[agents.commands.signal]
+run = ["sh", "-c", "kill -TERM $$"]
+[agents.commands.timeout]
+run = ["sh", "-c", 'sleep 120 & echo $! > "$OUTPUT/child"; wait']
+timeout_seconds = 1"#,
+	)
+	.await?;
+	for (name, code) in [("exit", 3), ("signal", 143), ("timeout", 124)] {
+		let item = setup.give_check(json!({ "run": name })).await?;
+		let done = setup.reach(&item.id, Status::Completed, 30).await?;
+		assert_eq!(values(&done)["exit_code"], code);
+		assert_eq!(values(&done)["timed_out"], name == "timeout");
+		assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	}
+	process_ends(&setup.folder.join("child")).await?;
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_start_over_after_a_crash_and_end_on_reassignment() -> Outcome {
+	let mut setup = Setup::commands(r#"[agents.commands.wait]
+run = ["sh", "-c", 'if test -e "$OUTPUT/child"; then exit 3; fi; sleep 120 & echo $! > "$OUTPUT/child"; echo Begun; wait']"#).await?;
+	let child = setup.folder.join("child");
+	let item = setup.give_check(json!({ "run": "wait" })).await?;
+	setup.begins(&item.id).await?;
+	setup.again(|settings| settings).await?;
+	let done = setup.reach(&item.id, Status::Completed, 40).await?;
+	let runs = setup.runs(&item.id).await?;
+	assert_eq!((runs.len(), runs[0].state, done.attempts), (2, RunState::Released, 0));
+	assert!(runs[0].result.is_none());
+	assert_eq!(values(&done)["exit_code"], 3);
+	process_ends(&child).await?;
+	fs::remove_file(&child)?;
+
+	let item = setup.give_check(json!({ "run": "wait" })).await?;
+	setup.begins(&item.id).await?;
+	let office = &setup.office;
+	let to = office.other_contact().await?;
+	let ask = CreateAsk {
+		to: Party::Agent(office.agents[0].id.clone()),
+		text: "Which one?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let ask = office.person.create_ask(&office.workspace.id, &item.id, &ask, &random()).await?;
+	let moved = until("a person gets the question", 15, async || {
+		Ok(Some(office.person.get_ask(&office.workspace.id, &ask.id).await?).filter(|a| a.to == to))
+	})
+	.await?;
+	assert_eq!(moved.pass_reason, Some(PassReason::NeedsPerson));
+	assert_eq!(moved.pass_note.as_deref(), Some("This agent only runs commands."));
+	let me = office.person.list_members(&office.workspace.id, &Default::default()).await?.items.remove(0).id;
+	let assign = Assign { assignee: Some(Assignee::Member(me)), note: String::new() };
+	office.person.assign_work_item(&office.workspace.id, &item.id, &assign, &random()).await?;
+	process_ends(&child).await?;
+	assert!(setup.read(&item.id).await?.result.is_none());
+
+	fs::remove_file(&child)?;
+	let item = setup.give_check(json!({ "run": "wait" })).await?;
+	setup.begins(&item.id).await?;
+	let root = client(&setup.guild.url, "dev-person-root");
+	root.stop_workspace(&office.workspace.id, &StopWorkspace { reason: "Stop".into() }).await?;
+	process_ends(&child).await?;
+	let stopped = setup.first_end(&item.id).await?;
+	assert_eq!(stopped.state, RunState::Revoked);
+	assert!(stopped.result.is_none());
+	root.resume_workspace(&office.workspace.id).await?;
+	let done = setup.reach(&item.id, Status::Completed, 40).await?;
+	assert_eq!(values(&done)["exit_code"], 3);
+	assert_eq!(done.attempts, 0);
+	setup.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]

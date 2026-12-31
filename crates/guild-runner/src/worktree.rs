@@ -141,13 +141,20 @@ fn without_inner(index: &[u8]) -> (Vec<u8>, Vec<Inner<'_>>) {
 }
 
 /// The newest state of a branch of another repository, for as long as that takes and not longer.
-async fn fetch(repository: &Path, base: &str) {
-	let Some((remote, branch)) = base.split_once('/') else { return };
-	if git(repository, &["remote", "get-url", remote]).await.is_err() {
+async fn fetch(repository: &Path, base: &str, whole_remote: bool) {
+	let mut args = vec!["fetch", "--quiet"];
+	if let Some((remote, branch)) = base.split_once('/')
+		&& git(repository, &["remote", "get-url", remote]).await.is_ok()
+	{
+		args.push(remote);
+		if !whole_remote {
+			args.push(branch);
+		}
+	} else if !whole_remote {
 		return;
 	}
 	let _alone = FETCHES.lock(repository).await;
-	let mut command = command(repository, &["fetch", "--quiet", remote, branch]);
+	let mut command = command(repository, &args);
 	let why = match tokio::time::timeout(LONGEST_FETCH, command.kill_on_drop(true).output()).await {
 		Ok(Ok(output)) if output.status.success() => return,
 		Ok(Ok(output)) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -181,7 +188,7 @@ impl Worktree {
 		let Some(repository) = &self.repository else { return Ok(tokio::fs::create_dir_all(&self.path).await?) };
 		let known = async || git(repository, &["rev-parse", "--verify", "--quiet", &self.reference()]).await.is_ok();
 		if !self.path.exists() && !known().await {
-			fetch(repository, base).await;
+			fetch(repository, base, false).await;
 		}
 		let _alone = REPOSITORIES.lock(repository).await;
 		// Git writes the index last. Without it, an earlier process died before all files were there.
@@ -196,6 +203,36 @@ impl Worktree {
 		} else {
 			git(repository, &["worktree", "add", "--quiet", "-b", &self.branch, path, base]).await.map(drop)
 		}
+	}
+
+	/// A fresh checkout for one command. Only an exact commit from this repository goes to the checkout.
+	pub async fn for_command(&self, base: &str, commit: Option<&str>) -> Result<Option<String>, Failure> {
+		let Some(repository) = &self.repository else {
+			tokio::fs::create_dir_all(&self.path).await?;
+			return Ok(None);
+		};
+		let from = if let Some(id) = commit {
+			let find = async || {
+				let read = command(repository, &["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+				let found = output(read, "cat-file", format!("{id}\n").as_bytes()).await?;
+				let line = String::from_utf8(found.stdout)?;
+				Ok::<_, Failure>(line.trim().strip_suffix(" commit").filter(|name| *name == id).map(str::to_owned))
+			};
+			match find().await? {
+				Some(known) => known,
+				None => {
+					fetch(repository, base, true).await;
+					let Some(found) = find().await? else { return Ok(None) };
+					found
+				}
+			}
+		} else {
+			fetch(repository, base, false).await;
+			base.to_owned()
+		};
+		let _alone = REPOSITORIES.lock(repository).await;
+		git(repository, &["worktree", "add", "--quiet", "--detach", self.text()?, &from]).await?;
+		Ok(Some(git(&self.path, &["rev-parse", "--verify", "HEAD"]).await?))
 	}
 
 	/// The work as it is on its branch, for somebody who only looks at it. `done` is the commit that its result names.
@@ -419,6 +456,25 @@ mod tests {
 		fn drop(&mut self) {
 			let _ = std::fs::remove_dir_all(&self.folder);
 		}
+	}
+
+	#[tokio::test]
+	async fn a_check_fetches_a_missing_commit_and_never_falls_back_to_the_base() {
+		let place = Place::new().await;
+		let remote = place.folder.join("remote");
+		run(&place.repository, &["clone", "--quiet", ".", remote.to_str().unwrap()]).await;
+		run(&place.repository, &["remote", "add", "origin", remote.to_str().unwrap()]).await;
+		std::fs::write(remote.join("README.md"), "New").unwrap();
+		run(&remote, &["commit", "-am", "New"]).await;
+		let new = run(&remote, &["rev-parse", "HEAD"]).await;
+		let tree = Worktree::new(place.folder.join("check"), Some(&place.repository), "test");
+		assert_eq!(tree.for_command("HEAD", Some(&"a".repeat(40))).await.unwrap(), None);
+		assert!(!tree.path.exists());
+		run(&remote, &["commit", "--allow-empty", "-m", "Another"]).await;
+		let tip = run(&remote, &["rev-parse", "HEAD"]).await;
+		assert_eq!(tree.for_command("HEAD", Some(&tip)).await.unwrap(), Some(tip));
+		assert_eq!(run(&tree.path, &["rev-parse", "HEAD^"]).await, new);
+		tree.forget().await.unwrap();
 	}
 
 	#[tokio::test]

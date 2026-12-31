@@ -37,7 +37,7 @@ use crate::{
 	place::Place,
 	program,
 	results::Results,
-	settings::{Agent, Failure, Settings},
+	settings::{Agent, Failure, Program, Settings},
 	state::{self, Folder},
 	tools::Tools,
 	work::{Machine, News, cut, stop, work},
@@ -791,7 +791,10 @@ impl Runner {
 		workspace: &WorkspaceId,
 		item: &WorkItemId,
 	) -> Result<(), Failure> {
-		let body = &Claim { lease_seconds: Some(self.machine.settings.lease_seconds), accepts_guidance: true };
+		let body = &Claim {
+			lease_seconds: Some(self.machine.settings.lease_seconds),
+			accepts_guidance: settings.program != Program::Commands,
+		};
 		let (key, sent) = (&random(), Instant::now());
 		let claim = |c: Client| async move { c.as_agent(agent).claim_work_item(workspace, item, body, key).await };
 		// Guild may have it although no answer came. A repeat with the same key gets the same run.
@@ -876,14 +879,19 @@ impl Runner {
 		};
 		let (runner, agent, ask) = (self.clone(), agent.clone(), ask.clone());
 		self.spawn(async move {
-			let _turn = runner.answering.acquire().await;
 			let mut next = Some(agent);
 			while let Some(agent) = next {
-				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent))
-					&& let Err(error) =
+				if let (Some(settings), Some(workspace)) = (runner.settings(&agent), runner.workspace(&agent)) {
+					let _turn = if settings.program == Program::Commands {
+						None
+					} else {
+						runner.answering.acquire().await.ok()
+					};
+					if let Err(error) =
 						answer::answer(&runner.machine, &workspace, &settings, &agent, &ask, &news).await
-				{
-					tracing::warn!(%agent, %ask, %error, "no answer");
+					{
+						tracing::warn!(%agent, %ask, %error, "no answer");
+					}
 				}
 				let mut asks = lock(&runner.asks);
 				next = asks.get_mut(&ask).and_then(|answering| answering.again.take());

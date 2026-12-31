@@ -32,6 +32,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **New**
 
+- **An agent can [run commands from your list](docs/runner.md#let-an-agent-run-your-commands-and-nothing-else).** The runner reports the command, exit code, time and output digest. With a repository it also names the commit it checked
 - **A result can require an address or a commit id.** Use `url` or `commit` in [the values that a work item expects](docs/products-for-people.md#read-values-from-a-result)
 - **More set-up requests can use [approval on a page](spec/security.md#one-request-approved-on-a-page).** A person can appoint or remove the coordinator (`updateWorkspace`), create or change a schedule (`createTrigger`, `updateTrigger`), or register their own agent that calls by itself with one key (`createAgent`). A `1.0.0` server answers `401 unauthenticated` to these approvals. Ask for them only when every server lists the operations with `x-guild-request` in [OpenAPI](spec/openapi.json)
 - **A person needs the role `member` or higher to answer an ask,** also on a repeat. When the workspace makes them a viewer, the escalation contact takes their open asks

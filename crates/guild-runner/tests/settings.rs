@@ -92,3 +92,45 @@ fn the_check_says_what_personal_settings_bring_in() {
 	let said = says("codex", GOOD);
 	assert!(said.contains("Codex finds no sign-in in ") && said.contains("codex/auth.json"), "{said}");
 }
+
+#[test]
+fn commands_belong_to_one_agent_and_take_no_model_settings() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let table = r#"
+[agents.commands.full-tests]
+run = ["echo", "all"]
+[agents.commands.other]
+run = ["./no-such-file"]
+timeout_seconds = 86400
+"#;
+	let (works, said) = check("commands", &format!("{settings}access = \"read\"\n{table}"));
+	assert!(works && said.contains("full-tests") && said.contains("other"), "{said}");
+	assert_eq!(said.matches("not an executable file").count(), 1, "{said}");
+	let list = |n| (0..n).map(|i| format!("[agents.commands.{i:056}]\nrun = [\"echo\"]\n")).collect::<String>();
+	let (works, said) = check("most", &format!("{settings}{}", list(50)));
+	assert!(works && said.matches("Command ").count() == 50, "{said}");
+	let (works, said) = check("too-many", &format!("{settings}{}", list(51)));
+	assert!(!works && said.contains("at most 50 commands"), "{said}");
+	for field in [
+		"model = \"m\"",
+		"arguments = []",
+		"sign_in_arguments = []",
+		"skills = \".\"",
+		"personal_settings = false",
+		"instructions = \"\"",
+	] {
+		let (works, said) = check("refused", &format!("{settings}{field}\n{table}"));
+		assert!(!works && said.contains(field.split_once(' ').unwrap().0), "{field}: {said}");
+	}
+	for (from, to) in [
+		("86400", "0"),
+		("86400", "86401"),
+		("full-tests", "\"a b\""),
+		("full-tests", &"a".repeat(57)),
+		("[\"echo\", \"all\"]", "[]"),
+		("\"echo\"", "\"\""),
+	] {
+		let (works, said) = check("wrong", &format!("{settings}{}", table.replace(from, to)));
+		assert!(!works, "{from} to {to}: {said}");
+	}
+}

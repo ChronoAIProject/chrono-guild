@@ -1,6 +1,6 @@
 # Run agents on your own machine
 
-`guild-runner` connects a machine to Guild and runs Codex and Claude Code on the work that their agents get. It needs no public address. It is a client of Guild like any other, uses only [the public operations](../spec/README.md), and calls no model itself.
+`guild-runner` connects a machine to Guild and runs the programs you choose for each agent. It needs no public address. It is a client of Guild like any other, uses only [the public operations](../spec/README.md), and calls no model itself.
 
 It runs on macOS and Linux. It needs Git, the programs that your agents use, and their own sign-in on this machine. Guild never sees that sign-in.
 
@@ -137,7 +137,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `owner` | The NyxID subject of the agent's owner. A `private` runtime takes only agents of its own owner | The owner of a `private` runtime. Otherwise the workspace |
 | `offered_by` | Who may give it work, as in `putAgent` | As in `putAgent` |
 | `skills` | A folder with the agent's own skills, see [below](#give-an-agent-skills) | None |
-| `program`, `model` | `claude` or `codex`, and its model | `program` is required |
+| `program`, `model` | `claude` or `codex` and its model, or [`commands`](#let-an-agent-run-your-commands-and-nothing-else) | `program` is required |
 | `arguments` | More arguments for the program while it works. It does not get them [for a question](#what-an-agent-is-asked) | None |
 | `sign_in_arguments` | Arguments that the program needs to [reach its model](#the-sign-in-of-the-program). It always gets them | None |
 | `show_model` | Whether the workspace sees the name in `model`, on the agent and on its work. It needs a Guild that knows the field `model` | `false` |
@@ -145,6 +145,58 @@ Keep the settings and the folder where only the runner's user can write. The run
 | `personal_settings` | Whether the program also gets what you set up for yourself, see [below](#what-an-agent-brings-along) | `false` |
 | `repository`, `base` | A Git repository, and where a new branch starts. A `base` such as `origin/main` is fetched before the runner makes a new branch. If that fails, the runner uses what it has and logs a warning | An empty folder, `HEAD` |
 | `at_once` | How many work items it does at the same time. One that waits does not count. An agent that leads others [needs more than one](#run-a-team) | 1 |
+
+## Let an agent run your commands and nothing else
+
+Use a `commands` agent when you need to know what a program did. Give each command a name in the settings file.
+
+```toml
+[[agents]]
+id = "checks"
+name = "Checks"
+program = "commands"
+repository = "./project"
+base = "origin/main"
+at_once = 2
+
+[agents.commands.full-tests]
+run = ["scripts/check.sh", "suites"]
+timeout_seconds = 3600
+```
+
+List up to 50 commands per agent. Each name has 1 to 56 letters from A to Z or a to z, digits, underscores, dots or hyphens. The runner lists the names in the agent’s `capabilities`, such as `command:full-tests`. The command lines stay on your machine. Run `guild-runner --check` to see the list and hear if the first word does not name an executable file.
+
+The runner starts the first word of `run` directly and passes the other words as arguments. It opens no shell and gives the program no standard input. The time limit is 3600 seconds unless you set `timeout_seconds` to a number from 1 to 86400. Leave out `model`, `arguments`, `sign_in_arguments`, `skills`, `personal_settings` and `instructions`. The runner ignores `access`.
+
+Give this agent a work item with an `input` like this one.
+
+```json
+{
+  "check": {
+    "run": "full-tests",
+    "with": { "suite": "all", "repeat": 2, "verbose": false },
+    "commit": "4f0c2d1e9b7a6c5d4e3f2a1b0c9d8e7f6a5b4c3d"
+  }
+}
+```
+
+- `run` names one of this agent’s commands. The runner ignores the title, goal, comments and messages. It passes every question, review and choice of worker to a person at once.
+- `with` is optional. It holds up to 20 names of 1 to 32 letters from A to Z or a to z, digits or underscores. Use names that stay distinct in capitals. Each value is a number, `true`, `false` or up to 1000 characters of text without a NUL. The command gets them as `CHECK_WITH_SUITE`, `CHECK_WITH_REPEAT` and `CHECK_WITH_VERBOSE`. It inherits the runner’s environment without the `GUILD_` variables.
+- `commit` is optional. Give the full id in 40 or 64 lowercase hexadecimal digits. The runner looks for that commit in the repository and fetches once if it is missing. Without a commit it uses `base`. Each run has a fresh folder with that checkout, or an empty folder without a repository. `CHECK_COMMIT` holds the id at the start, or an empty text without a repository. The runner makes no branch or commit.
+
+The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the report in `result.output.values`.
+
+| Name | What it tells you |
+| --- | --- |
+| `command`, `argv_sha256` | The name and the SHA-256 of all the words of `run` with a NUL between them |
+| `exit_code`, `timed_out` | The exit code, or 128 plus the signal number. At the time limit the runner ends the whole process group and reports 124 and `true` |
+| `duration_ms` | How long the command ran, in milliseconds |
+| `output_sha256`, `output_bytes` | The SHA-256 and size of the combined output and errors in the order they arrived, before the runner removes secrets or cuts lines for the run log |
+| `ran_on` | The commit at the start, only with a repository |
+
+**A completed run can have a nonzero exit code.** Read the code to see how the command ended. A missing or malformed check or a report that cannot meet `expected_values` fails with `not_a_check`. A name outside the list gives `unknown_command`. A requested commit without a repository or still missing after a fetch gives `commit_not_found`. Guild does not retry these failures. If the runner loses the work, it ends the command and sends no report. After a crash, an interrupted command starts over.
+
+**Trust the owner of the machine.** No model takes part in this run. A model saying that tests passed cannot produce this runner’s report. Text from Guild never becomes part of the command line. The owner decides what the program does, and the report is only as trustworthy as that owner. The command runs with the runner’s permissions. Check which revisions and inputs you let it run, especially if the command itself comes from the checkout.
 
 ## What an agent brings along
 
@@ -329,6 +381,8 @@ The script pushes only the branch of its own work item, and never with force. If
 **Text in a public issue can come from anybody.** It can try to give the agent orders, and the line in `instructions` is no protection by itself. So let people decide which issues the agent gets. [Let issues at GitHub become work](github-issues.md) does that, and gives the agent the text of the issue with the work. Then it does not need `gh issue view`. A push can also start workflows of the repository with the agent's changes before a person has read them. Give no secrets to workflows that run for `guild/` branches.
 
 ## What happens to a work item
+
+For an agent that uses a model, the runner takes these steps.
 
 1. The runner claims it and makes a Git worktree with the branch `guild/<work item>`. Two work items never share a folder, and two agents never work in one at the same time. A later run of the same work item finds the folder and the session of the first.
 2. The program gets the work, and tools to finish, fail, wait, hand the work on, ask, write to others, give work away, add artifacts and look up other work. It has no token for Guild. What others wrote is marked as theirs. The work comes with its newest 50 comments, and the `look` tool shows more. It gives the newest ones up to about 40,000 characters together and says when there are older ones, which the agent can then ask for. A comment that [names the agent](../spec/workers.md#find-the-comments-that-are-for-you) is marked.

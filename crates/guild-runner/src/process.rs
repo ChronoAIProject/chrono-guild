@@ -32,6 +32,7 @@ struct First {
 
 /// The variable with that word.
 pub const TAG: &str = "GUILD_RUNNER_PROGRAM";
+pub const COMMAND_TAG: &str = "RUNNER_COMMAND";
 
 struct Seen {
 	parent: i32,
@@ -102,24 +103,56 @@ async fn inside(folder: &Path) -> io::Result<Vec<i32>> {
 
 /// Processes with this word. macOS hides the environment of its own programs.
 async fn tagged(tag: &str) -> io::Result<Vec<i32>> {
-	let word = format!("{TAG}={tag}");
+	let words = [TAG, COMMAND_TAG].map(|name| format!("{name}={tag}"));
 	if cfg!(target_os = "linux") {
 		let has = |entry: io::Result<std::fs::DirEntry>| {
 			let entry = entry.ok()?;
 			let environment = std::fs::read(entry.path().join("environ")).ok()?;
-			environment.split(|byte| *byte == 0).any(|one| one == word.as_bytes()).then_some(())?;
+			environment
+				.split(|byte| *byte == 0)
+				.any(|one| words.iter().any(|word| one == word.as_bytes()))
+				.then_some(())?;
 			entry.file_name().to_str()?.parse().ok()
 		};
 		return Ok(std::fs::read_dir("/proc")?.filter_map(has).collect());
 	}
 	let all = read("ps", &["-axEwwo", "pid=,command="]).await?;
-	let mine = all.lines().filter(|line| line.split_whitespace().any(|part| part == word));
+	let mine = all.lines().filter(|line| line.split_whitespace().any(|part| words.iter().any(|word| part == word)));
 	Ok(mine.filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect())
 }
 
 impl Mark {
 	pub fn new(folder: &Path, tag: String) -> io::Result<Self> {
 		Ok(Self { first: None, folder: folder.canonicalize()?, tag })
+	}
+
+	pub async fn start(
+		mut command: Command,
+		known: &crate::state::Folder,
+		folder: &Path,
+		tag: String,
+	) -> Result<(Child, Self), crate::settings::Failure> {
+		command.current_dir(folder).kill_on_drop(true).process_group(0);
+		// On the disk before it starts. If this program dies now, the next one must know what to end.
+		let mut mark = Mark::new(folder, tag)?;
+		known.put_process(&mark)?;
+		let mut child = match command.spawn() {
+			Ok(child) => child,
+			Err(error) => {
+				known.done_process(&mark)?;
+				return Err(format!("{:?}: {error}", command.as_std().get_program()).into());
+			}
+		};
+		// A short-lived program can already be gone. Its pipes still hold what it said.
+		if let Err(error) = mark.is(&child).await
+			&& !matches!(child.try_wait(), Ok(Some(_)))
+		{
+			mark.kill().await?;
+			known.done_process(&mark)?;
+			return Err(error.into());
+		}
+		known.put_process(&mark)?;
+		Ok((child, mark))
 	}
 
 	/// The program has started.
