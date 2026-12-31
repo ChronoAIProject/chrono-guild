@@ -2,7 +2,20 @@
 
 mod support;
 
-use guild_client::contract::{common::*, confirmation::body_digest, org::*, runtime::*};
+use guild_client::{
+	RequestToConfirm,
+	contract::{
+		ask::{Answer, AnswerAsk, AskBody, Choice},
+		common::*,
+		confirmation::body_digest,
+		error::ErrorCode,
+		inbox::AuditOutcome,
+		org::*,
+		runtime::*,
+		trigger::*,
+		work::Decline,
+	},
+};
 use reqwest::{Method, RequestBuilder};
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
@@ -60,6 +73,58 @@ impl Page {
 			.header("content-type", "application/json")
 			.header("idempotency-key", key)
 			.body(body.to_owned())
+	}
+
+	fn setup(&self, operation: &str, path: &str, revision: Option<Revision>, body: &str) -> RequestBuilder {
+		let mut details = entry(operation, path, body, &random());
+		if let Some(revision) = revision {
+			details["revision"] = json!(revision);
+			self.approved(Method::PATCH, &details, body)
+		} else {
+			self.approved(Method::POST, &details, body)
+		}
+	}
+
+	async fn twice<T: serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+		&self,
+		request: &RequestToConfirm<T>,
+	) -> Outcome<T> {
+		let key = random();
+		let details = json!(request.confirmed(&key));
+		let token = self.nyxid.sign(&claims("alice", &details));
+		let sender = client(&self.guild.url, &token);
+		let first = sender.send_approved(request, &key).await?;
+		assert_eq!(sender.send_approved(request, &key).await?, first);
+		let id = &self.office.workspace.id;
+		let audit = self.office.person.list_audit(id, &Default::default()).await?.items;
+		let mut records = audit.iter().filter(|r| r.confirmation.as_ref().is_some_and(|c| c.id == key));
+		let record = records.next().ok_or("missing audit record")?;
+		assert_eq!(record.outcome, AuditOutcome::Allowed);
+		assert_eq!(record.subject, "alice");
+		assert_eq!(record.operation, request.operation.id());
+		assert_eq!(json!(record.confirmation), json!({"by":"page","id":key}));
+		assert!(records.next().is_none());
+
+		let method = if request.revision.is_some() { Method::PATCH } else { Method::POST };
+		let send = |body: &str| self.approved(method.clone(), &details, body);
+		response(send(&format!("{}\n", request.body)), 403, "person_required").await?;
+		response(send(&request.body).header("acting-as", self.office.agents[0].id.as_str()), 403, "person_required")
+			.await?;
+		let mut wrong = details.clone();
+		if request.revision.is_some() {
+			wrong.as_object_mut().unwrap().remove("revision");
+		} else {
+			wrong["revision"] = json!(1);
+		}
+		response(self.approved(method, &wrong, &request.body), 401, "unauthenticated").await?;
+		let fields = request.body.strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+		for body in [format!(r#"{{{fields},"extra":null}}"#), format!("{{{fields},{fields}}}")] {
+			let call = self.setup(request.operation.id(), &request.path, request.revision, &body);
+			response(call, 403, "person_required").await?;
+		}
+		self.nyxid.revoke_token(&token);
+		assert_eq!(sender.send_approved(request, &key).await.unwrap_err().code(), Some(ErrorCode::Unauthenticated));
+		Ok(first)
 	}
 
 	fn approved(&self, method: Method, details: &Value, body: &str) -> RequestBuilder {
@@ -241,6 +306,214 @@ async fn an_approval_to_name_a_role_covers_only_that_change() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_appoint_and_remove_the_coordinator() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}");
+	let agent = &office.agents[0].id;
+	let revision = office.person.get_workspace(id).await?.revision;
+	let appoint =
+		UpdateWorkspace { coordinator: Some(Some(agent.clone())), coordinator_reads_all: true, ..Default::default() };
+	let change = |body: &str| page.setup("updateWorkspace", &path, Some(revision), body);
+	for body in [
+		json!({}),
+		json!({"coordinator_reads_all":true}),
+		json!({"coordinator":agent}),
+		json!({"coordinator":agent,"coordinator_reads_all":false}),
+		json!({"coordinator":null,"name":"New"}),
+		json!({"coordinator":null,"limits":{"max_depth":9}}),
+		json!({"coordinator":null,"escalation_contact":office.workspace.escalation_contact}),
+		json!({"coordinator":null,"questions_to_people":"direct"}),
+		json!({"coordinator":null,"organization_access":null}),
+		json!({"coordinator":null,"state":"active"}),
+		json!({"coordinator":null,"extensions":{}}),
+	] {
+		response(change(&body.to_string()), 403, "person_required").await?;
+	}
+	let made = page.twice(&RequestToConfirm::update_workspace(id, revision, &appoint)).await?;
+	assert_eq!(made.coordinator.as_ref(), Some(agent));
+	let stale = response(change(r#"{"coordinator":null}"#), 412, "revision_mismatch").await?;
+	assert_eq!(stale["conflict"]["revision"], json!(made.revision));
+	let remove = UpdateWorkspace { coordinator: Some(None), ..Default::default() };
+	page.twice(&RequestToConfirm::update_workspace(id, made.revision, &remove)).await?;
+	assert_eq!(office.person.get_workspace(id).await?.coordinator, None);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_create_and_change_only_schedules() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}/triggers");
+	let schedule = json!({"type":"schedule", "cron":"0 8 * * *", "time_zone":"UTC"});
+	let template = json!({
+		"title":"Report", "goal":"Summarize the week", "limits":{"max_depth":3},
+		"review":{"type":"reviewer","reviewer":{"type":"member","id":office.workspace.escalation_contact}}
+	});
+	let trigger = |source: &Value| json!({"name":"Weekly", "source":source, "template":template});
+	let wanted = serde_json::from_value(trigger(&schedule))?;
+	let made = page.twice(&RequestToConfirm::create_trigger(id, &wanted)).await?;
+	assert!(made.signing_secret.is_none());
+	let saved = made.trigger;
+	assert_eq!(saved.source, wanted.source);
+	assert_eq!(saved.originator, office.workspace.escalation_contact);
+	let here = format!("{path}/{}", saved.id);
+	let update =
+		|path: &str, change: Value| page.setup("updateTrigger", path, Some(saved.revision), &change.to_string());
+	for source in
+		[json!({"type":"webhook"}), json!({"type":"github","repository":"example/project","events":["issue_opened"]})]
+	{
+		let other = trigger(&source);
+		response(page.setup("createTrigger", &path, None, &other.to_string()), 403, "person_required").await?;
+		response(update(&here, json!({"source":source})), 403, "person_required").await?;
+		let other = serde_json::from_value(other)?;
+		let key = random();
+		let signed = office.person.create_trigger(id, &other, &key).await?;
+		let request = RequestToConfirm::create_trigger(id, &other);
+		let details = json!(request.confirmed(&key));
+		response(page.approved(Method::POST, &details, &request.body), 403, "person_required").await?;
+		let other = signed.trigger;
+		let there = format!("{path}/{}", other.id);
+		for patch in [json!({"enabled":false}), json!({"source":schedule})] {
+			response(update(&there, patch), 403, "person_required").await?;
+		}
+		assert_eq!(office.person.get_trigger(id, &other.id).await?, other);
+	}
+	let mut extra = trigger(&schedule);
+	extra["source"]["extra"] = Value::Null;
+	response(page.setup("createTrigger", &path, None, &extra.to_string()), 403, "person_required").await?;
+	response(update(&here, json!({"source":extra["source"]})), 403, "person_required").await?;
+	for limits in [json!({}), json!({"max_depth":4})] {
+		let mut raised = template.clone();
+		raised["limits"] = limits;
+		response(update(&here, json!({"template":raised})), 403, "person_required").await?;
+	}
+	let mut unreviewed = template;
+	unreviewed["review"] = json!({"type":"none"});
+	response(update(&here, json!({"template":unreviewed})), 403, "person_required").await?;
+	let mut later = schedule;
+	later["cron"] = json!("0 9 * * *");
+	let patch = UpdateTrigger { source: Some(serde_json::from_value(later)?), ..Default::default() };
+	let changed = page.twice(&RequestToConfirm::update_trigger(id, &saved.id, saved.revision, &patch)).await?;
+	assert_eq!(Some(changed.source), patch.source);
+	let stale = response(update(&here, json!({"enabled":false})), 412, "revision_mismatch").await?;
+	assert_eq!(stale["conflict"]["revision"], json!(changed.revision));
+	let disable = UpdateTrigger { enabled: Some(false), ..Default::default() };
+	let off = page.twice(&RequestToConfirm::update_trigger(id, &saved.id, changed.revision, &disable)).await?;
+	assert!(!off.enabled);
+	assert_eq!(office.person.list_triggers(id, &Default::default()).await?.items.len(), 3);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_register_only_the_approvers_own_agent_and_one_key() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}/agents");
+	let owner = NewAgentOwner::Person("alice".into());
+	let agent = json!({"name":"Reporter", "owner":owner, "scopes":["work_perform"]});
+	let (_, key) = page.nyxid.agent_key("alice");
+	let create = |body: &str| page.setup("createAgent", &path, None, body);
+	for body in [
+		json!({"agent":{"name":"Other","owner":{"type":"workspace"}}, "key_id":key}),
+		json!({"agent":{"name":"Other","owner":{"type":"person","id":"other"}}, "key_id":key}),
+		json!({"agent":agent}),
+		json!({"agent":agent,"key_id":""}),
+		json!({"agent":agent,"key_id":key,"key_ids":[key]}),
+		json!({"agent":agent,"key_id":key,"runtime_id":office.runtime_id}),
+		json!({"agent":{"name":"Other","owner":owner,"calls_by_itself":false},"key_id":key}),
+	] {
+		response(create(&body.to_string()), 403, "person_required").await?;
+	}
+	let doubled = format!(r#"{{"agent":{agent},"key_id":"first","key_id":"{key}"}}"#);
+	response(create(&doubled), 403, "person_required").await?;
+	let extensions = r#"{"sample/entry":[{"flag":true,"fl\u0061g":false}]}"#;
+	let doubled = format!(
+		r#"{{"agent":{{"name":"Reporter","owner":{},"extensions":{extensions}}},"key_id":"{key}"}}"#,
+		json!(owner)
+	);
+	response(create(&doubled), 403, "person_required").await?;
+	let mut wanted = CreateAgent { agent: serde_json::from_value(agent)?, key_id: key.clone() };
+	wanted.agent.extensions.0.insert("sample/entry".into(), json!([{"flag":true}, null, -1, 0.5]));
+	let made = page.twice(&RequestToConfirm::create_agent(id, &wanted)).await?;
+	assert!(made.calls_by_itself);
+	assert_eq!(made.owner, AgentOwner::Member(office.workspace.escalation_contact.clone()));
+	assert_eq!(made.key_ids, [key]);
+	assert_eq!(made.extensions, wanted.agent.extensions);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_still_needs_the_right_to_change_the_schedule_or_grant_the_scope() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let trigger = serde_json::from_value(json!({
+		"name":"Report", "source":{"type":"schedule","cron":"0 8 * * *","time_zone":"UTC"},
+		"template":{"title":"Report","goal":"Write the report"}
+	}))?;
+	let saved = office.person.create_trigger(id, &trigger, &random()).await?.trigger;
+	let change = UpdateTrigger { name: Some("New".into()), ..Default::default() };
+	let update = RequestToConfirm::update_trigger(id, &saved.id, saved.revision, &change);
+	let agent = serde_json::from_value(json!({
+		"agent":{"name":"Reader","owner":{"type":"person","id":"other"},"scopes":["workspace_read"]},
+		"key_id":random()
+	}))?;
+	let create = RequestToConfirm::create_agent(id, &agent);
+	let approved = |details| client(&page.guild.url, &page.nyxid.sign(&claims("other", &details)));
+	let editor = approved(json!(update.confirmed("edit")));
+	let owner = approved(json!(create.confirmed("create")));
+	office.person.put_member(id, "other", &PutMember::new("Other", Role::Admin)).await?;
+	editor.send_approved(&update, "edit").await?;
+	owner.send_approved(&create, "create").await?;
+	office.person.put_member(id, "other", &PutMember::new("Other", Role::Member)).await?;
+	assert_eq!(editor.send_approved(&update, "edit").await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	assert_eq!(owner.send_approved(&create, "create").await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decisions_workspace_roles_and_membership_still_need_a_person() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let decline = Decline { reason: "Unavailable".into() };
+	office.worker(0).decline_work_item(id, &item.id, &decline, &random()).await?;
+	let ask = office.person.list_asks(id, &Default::default()).await?.items.pop().unwrap();
+	assert!(matches!(ask.body, AskBody::Decision { .. }));
+	let decision = AnswerAsk {
+		answer: Answer::Decision { choice: Choice::Cancel, assignee: None, note: String::new() },
+		usage: None,
+	};
+	office.person.put_member(id, "other", &PutMember::new("Other", Role::Member)).await?;
+	let delegated = client(&page.guild.url, &page.nyxid.access_for("runner", "alice"));
+	let role = PutMember::new("Other", Role::Admin);
+	let request = RequestToConfirm::update_workspace(
+		id,
+		office.workspace.revision,
+		&UpdateWorkspace { coordinator: Some(None), ..Default::default() },
+	);
+	let token = page.nyxid.sign(&claims("alice", &json!(request.confirmed("remove"))));
+	let approved = client(&page.guild.url, &token);
+	let answer = approved.answer_ask(id, &ask.id, &decision, "remove").await.unwrap_err();
+	assert_eq!(answer.code(), Some(ErrorCode::Forbidden));
+	for error in [
+		delegated.answer_ask(id, &ask.id, &decision, &random()).await.unwrap_err(),
+		delegated.put_member(id, "other", &role).await.unwrap_err(),
+		delegated.remove_member(id, "other").await.unwrap_err(),
+		approved.put_member(id, "other", &role).await.unwrap_err(),
+		approved.remove_member(id, "other").await.unwrap_err(),
+	] {
+		assert_eq!(error.code(), Some(ErrorCode::PersonRequired));
+	}
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
 	let page = Page::open().await?;
 	let path = "/v1/runtimes";
@@ -287,7 +560,7 @@ async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
 	}
 	for (field, value) in [
 		("type", json!("guild_other")),
-		("operation", json!("updateWorkspace")),
+		("operation", json!("putMember")),
 		("unknown", json!(true)),
 		("confirmed_by", json!("private_chat")),
 		("confirmed_by", json!("other")),

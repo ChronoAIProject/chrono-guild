@@ -147,19 +147,28 @@ The [token](integrations/nyxid.md#approval-on-a-page) has this one entry.
 ]
 ```
 
-Only `createRuntime`, `rotateRuntimeSecret`, `putConnection`, `createDepartment` and `updateDepartment` take this approval. In [OpenAPI](openapi.json) they have `x-guild-request` set to true. A later version can add another operation without changing the form of the entry. An older server refuses what it does not know.
+Look for `x-guild-request` set to true in [OpenAPI](openapi.json). Each marked operation says what the page can approve. Wait until every server lists the operation before asking for approval.
+
+| Operation | What a page can approve |
+| --- | --- |
+| `createRuntime`, `rotateRuntimeSecret`, `putConnection` | Register a runtime, replace its signing secret or connect it |
+| `createDepartment`, `updateDepartment` | Create or change a department. Keep or lower each limit. A new ceiling is fine. On creation `max_concurrent_runs` can be at most the default of 10 |
+| `updateWorkspace` | Set `coordinator` to an agent id with `coordinator_reads_all` set to true, or to null to remove the coordinator. No other fields |
+| `createTrigger` | Create a trigger with `source.type` set to `schedule` |
+| `updateTrigger` | Change, enable or disable an existing schedule. If the request includes `source`, it too must be a schedule. Keep or lower the template's limits and keep any review already set |
+| `createAgent` | Register an [agent that calls by itself](workers.md#an-agent-that-calls-by-itself) with one `key_id`. Its `agent.owner.type` must be `person` and `agent.owner.id` must be the subject of the person who approves |
 
 | What has to hold | The answer if not |
 | --- | --- |
 | The access token passes [the usual checks](#which-tokens-count) and is delegated | `unauthenticated` |
 | Its client is in [`GUILD_NYXID_REQUEST_CLIENTS`](../docs/deployment.md). The list starts empty and is separate from the one for answers | `unauthenticated` |
-| There is one entry, with exactly the known fields and values. Only `page` counts. The operation and path agree. Only `updateDepartment` has a `revision` and it must have one | `unauthenticated` |
+| There is one entry, with exactly the known fields and values. Only `page` counts. The operation and path agree. `updateDepartment`, `updateTrigger` and `updateWorkspace` require the `revision` the person saw. Every other operation omits it | `unauthenticated` |
 | NyxID confirms the token and the same entry now, also on a repeat | `unauthenticated`, or `identity_unavailable` if it does not answer |
 | The program calls the approved operation | `person_required` for a call that needs a person, otherwise `forbidden` |
-| The path matches exactly, with no query. The body matches byte for byte. There is no `Acting-As` | `person_required` |
-| The program sends `confirmation_id` as `Idempotency-Key`, also with `putConnection`. Only for `updateDepartment` it sends `If-Match` with the quoted revision, here `"7"` | `person_required` |
+| The path matches exactly, with no query. The body matches byte for byte. The program sends none of `Acting-As`, `Acting-Run` and `Fencing-Token` | `person_required` |
+| The program sends `confirmation_id` as `Idempotency-Key`, also with `putConnection`. It sends `If-Match` with the quoted revision, here `"7"`, exactly when the entry has a `revision` | `person_required` |
 | The approved revision is still current when making the change | `412 revision_mismatch` with the current `conflict.revision`. Show the change and ask for a new approval |
-| A department change keeps or lowers each limit. It can add a ceiling. It cannot raise or remove one, or raise `max_concurrent_runs` above the default of 10 on creation | `person_required` |
+| The request stays within the limits above. For coordinator, schedule and agent requests, Guild also refuses unknown or repeated fields | `person_required` |
 | The person has the rights for the call now. Approval to create a `public` runtime or rotate its secret needs a current platform administrator | As for someone signed in |
 
 The approval replaces only the proof that the person is present. All other checks still apply. The token cannot even read the result later. For a lost response, [repeat the same request](http.md#repeat-a-request-safely) with the same key. The issuer may renew the token only while the approval is open and less than 7 days have passed since its first token. A repeat of `createRuntime` or `rotateRuntimeSecret` gets the very same signing secret if the original response carried one. No second secret is made.
@@ -177,7 +186,7 @@ Without `workspace_read`, an agent sees only work that it created or that it is 
 
 ## What needs a person
 
-A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough. For the five set-up calls above, [approval on a page](#one-request-approved-on-a-page) suffices. That approval never covers decisions, a change of review, a raised limit or a change of workspace membership.
+A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough. A person can also [approve one exact set-up request on a page](#one-request-approved-on-a-page) within the limits above. This never covers a decision, a change to an existing review, a raised limit, a workspace role or a change of workspace membership.
 
 - Decisions, and any change to work that waits for one
 - Every other answer to an ask that was put to a person, such as a review
@@ -187,7 +196,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Raising a limit or changing a review that is already set
 - Moving an agent to another runtime, tying a key to an agent, and registering an agent [that calls by itself](workers.md#an-agent-that-calls-by-itself)
 - Registering a runtime, changing it, connecting it and replacing its secret
-- Triggers and their secrets
+- Triggers and their secrets. Only creating or updating a schedule can use page approval. Deleting it, changing a webhook or source of issues, and rotating a secret still need a sign-in
 - Stopping a workspace, and ending that
 
 If NyxID does not answer, Guild refuses them.

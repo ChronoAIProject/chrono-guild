@@ -8,9 +8,12 @@ use guild_contract::{
 		ConfirmedAnswer, ConfirmedBy, ConfirmedRequest, DetailsType, RequestConfirmation, RequestOperation,
 		RequestType, body_digest,
 	},
-	ids::{AskId, DepartmentId, RuntimeId, WorkspaceId},
-	org::{CreateDepartment, Department, UpdateDepartment},
-	runtime::{Connection, CreateRuntime, IssuedSecret, PutConnection, RotateSecret, RuntimeAndSecret},
+	ids::{AskId, DepartmentId, RuntimeId, TriggerId, WorkspaceId},
+	org::{CreateDepartment, Department, UpdateDepartment, UpdateWorkspace, Workspace},
+	runtime::{
+		Agent, Connection, CreateAgent, CreateRuntime, IssuedSecret, PutConnection, RotateSecret, RuntimeAndSecret,
+	},
+	trigger::{CreateTrigger, CreatedTrigger, Trigger, UpdateTrigger},
 };
 use serde::{Deserialize, Serialize};
 
@@ -129,6 +132,40 @@ impl RequestToConfirm<Department> {
 			Some(revision),
 			body,
 		)
+	}
+}
+
+impl RequestToConfirm<Workspace> {
+	pub fn update_workspace(workspace: &WorkspaceId, revision: Revision, body: &UpdateWorkspace) -> Self {
+		Self::new(RequestOperation::UpdateWorkspace, format!("/v1/workspaces/{workspace}"), Some(revision), body)
+	}
+}
+
+impl RequestToConfirm<CreatedTrigger> {
+	pub fn create_trigger(workspace: &WorkspaceId, body: &CreateTrigger) -> Self {
+		Self::new(RequestOperation::CreateTrigger, format!("/v1/workspaces/{workspace}/triggers"), None, body)
+	}
+}
+
+impl RequestToConfirm<Trigger> {
+	pub fn update_trigger(
+		workspace: &WorkspaceId,
+		trigger: &TriggerId,
+		revision: Revision,
+		body: &UpdateTrigger,
+	) -> Self {
+		Self::new(
+			RequestOperation::UpdateTrigger,
+			format!("/v1/workspaces/{workspace}/triggers/{trigger}"),
+			Some(revision),
+			body,
+		)
+	}
+}
+
+impl RequestToConfirm<Agent> {
+	pub fn create_agent(workspace: &WorkspaceId, body: &CreateAgent) -> Self {
+		Self::new(RequestOperation::CreateAgent, format!("/v1/workspaces/{workspace}/agents"), None, body)
 	}
 }
 

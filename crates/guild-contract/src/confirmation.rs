@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
 	common::{HIGHEST, Revision},
-	ids::{AskId, DepartmentId, RuntimeId, WorkspaceId},
+	ids::{AskId, DepartmentId, RuntimeId, TriggerId, WorkspaceId},
 };
 
 const LONGEST_ID: usize = 128;
@@ -25,6 +25,10 @@ pub enum RequestOperation {
 	PutConnection,
 	CreateDepartment,
 	UpdateDepartment,
+	UpdateWorkspace,
+	CreateTrigger,
+	UpdateTrigger,
+	CreateAgent,
 }
 
 impl RequestOperation {
@@ -35,6 +39,10 @@ impl RequestOperation {
 			Self::PutConnection,
 			Self::CreateDepartment,
 			Self::UpdateDepartment,
+			Self::UpdateWorkspace,
+			Self::CreateTrigger,
+			Self::UpdateTrigger,
+			Self::CreateAgent,
 		]
 		.into_iter()
 		.find(|operation| operation.id() == id)
@@ -47,6 +55,10 @@ impl RequestOperation {
 			Self::PutConnection => "putConnection",
 			Self::CreateDepartment => "createDepartment",
 			Self::UpdateDepartment => "updateDepartment",
+			Self::UpdateWorkspace => "updateWorkspace",
+			Self::CreateTrigger => "createTrigger",
+			Self::UpdateTrigger => "updateTrigger",
+			Self::CreateAgent => "createAgent",
 		}
 	}
 
@@ -61,7 +73,19 @@ impl RequestOperation {
 			(Self::PutConnection, ["", "v1", "workspaces", w, "runtimes", r]) if workspace(w) && runtime(r) => {
 				Ok(vec![w, r])
 			}
-			(Self::CreateDepartment, ["", "v1", "workspaces", w, "departments"]) if workspace(w) => Ok(vec![w]),
+			(Self::UpdateWorkspace, ["", "v1", "workspaces", w])
+			| (Self::CreateAgent, ["", "v1", "workspaces", w, "agents"])
+			| (Self::CreateTrigger, ["", "v1", "workspaces", w, "triggers"])
+			| (Self::CreateDepartment, ["", "v1", "workspaces", w, "departments"])
+				if workspace(w) =>
+			{
+				Ok(vec![w])
+			}
+			(Self::UpdateTrigger, ["", "v1", "workspaces", w, "triggers", t])
+				if workspace(w) && TriggerId::try_from((*t).to_owned()).is_ok() =>
+			{
+				Ok(vec![w, t])
+			}
 			(Self::UpdateDepartment, ["", "v1", "workspaces", w, "departments", d])
 				if workspace(w) && DepartmentId::try_from((*d).to_owned()).is_ok() =>
 			{
@@ -90,7 +114,7 @@ pub enum RequestConfirmation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend(
-    "if" = {"properties":{"operation":{"const":"updateDepartment"}}},
+    "if" = {"properties":{"operation":{"enum":["updateDepartment","updateTrigger","updateWorkspace"]}}},
     "then" = {"required":["revision"]},
     "else" = {"not":{"required":["revision"]}}
 ))]
@@ -101,7 +125,7 @@ pub struct ConfirmedRequest {
 	/// Exact path starting with /v1/, including all ids and without a query.
 	#[schemars(regex(pattern = "^/v1/[a-z0-9_/-]+$"))]
 	pub path: String,
-	/// Required for updateDepartment. Absent for every other operation.
+	/// Required for updateDepartment, updateTrigger and updateWorkspace. Absent for every other operation.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(with = "Revision")]
 	pub revision: Option<Revision>,
@@ -121,7 +145,10 @@ impl ConfirmedRequest {
 			return Err(UnknownDetails);
 		}
 		let request: Self = serde_json::from_value(Value::Object(only)).map_err(|_| UnknownDetails)?;
-		let needs_revision = request.operation == RequestOperation::UpdateDepartment;
+		let needs_revision = matches!(
+			request.operation,
+			RequestOperation::UpdateDepartment | RequestOperation::UpdateTrigger | RequestOperation::UpdateWorkspace
+		);
 		let hash = &request.body_sha256;
 		if needs_revision != request.revision.is_some()
 			|| request.revision.is_some_and(|r| !(1..=HIGHEST).contains(&r.0))
