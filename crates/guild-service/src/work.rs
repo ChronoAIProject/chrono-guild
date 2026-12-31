@@ -447,7 +447,7 @@ impl Cx<'_> {
 		}
 		if to.is_terminal() {
 			// Cancel unclaimed parts before the next order checks who did this work.
-			self.close_rest(doc, note_below).await?;
+			boxed(|| self.close_rest(doc, note_below)).await?;
 			if doc.item.contract.is_some() || doc.item.step.is_some() {
 				self.contract_closed(doc, run.as_deref()).await?;
 			}
@@ -455,7 +455,7 @@ impl Cx<'_> {
 				let mut parent = self.item(parent).await?;
 				self.look_at_wait(&mut parent).await?;
 			}
-			self.tell_waiting(doc, None).await?;
+			boxed(|| self.tell_waiting(doc, None)).await?;
 		}
 		Ok(())
 	}
@@ -583,7 +583,7 @@ impl Cx<'_> {
 	}
 
 	pub async fn holder_can_return(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
-		if self.assignee_problem(doc).await?.is_some() {
+		if boxed(|| self.assignee_problem(doc)).await?.is_some() {
 			return Ok(false);
 		}
 		let holder = match &doc.item.assignee {
@@ -639,7 +639,7 @@ impl Cx<'_> {
 			return self.hold_for_stop(doc).await;
 		}
 		if doc.must_keep_holder() {
-			if !self.holder_can_return(doc).await? {
+			if !boxed(|| self.holder_can_return(doc)).await? {
 				let why = "The holder can no longer take this work.";
 				return boxed(|| self.take_away(doc.clone(), why)).await;
 			}
@@ -668,7 +668,7 @@ impl Cx<'_> {
 			_ => false,
 		};
 		if !doc.must_keep_holder()
-			&& let Some(why) = self.assignee_problem(doc).await?
+			&& let Some(why) = boxed(|| self.assignee_problem(doc)).await?
 		{
 			return boxed(|| self.take_away(doc.clone(), why)).await;
 		}
@@ -888,7 +888,7 @@ impl Cx<'_> {
 			options.push(Choice::Accept);
 		}
 		let body = AskBody::Decision { reason, options, detail };
-		let ask = self.put_ask(doc, Party::Member(to), body, None).await?;
+		let ask = boxed(|| self.put_ask(doc, Party::Member(to), body, None)).await?;
 		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
 		if reason == StopReason::SpendPerRoot {
 			self.hold_tree(doc).await?;
@@ -2010,7 +2010,7 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		CloseAs::Rejected => Cause::Reject,
 	};
 	let id = doc.item.id.clone();
-	cx.close(doc, cause, Some(wanted.reason)).await?;
+	boxed(|| cx.close(doc, cause, Some(wanted.reason))).await?;
 	cx.item_reply(200, &who, &id).await
 }
 
@@ -2197,7 +2197,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let ask = cx.ask(&id).await?;
 		let answer =
 			Answer::Decision { choice: Choice::Reassign, assignee: wanted.assignee.clone(), note: wanted.note.clone() };
-		cx.decide(&mut doc, ask, answer, member).await?;
+		boxed(|| cx.decide(&mut doc, ask, answer, member)).await?;
 	}
 	let assignee = match wanted.assignee {
 		Some(assignee) => Some(assignee),
@@ -2269,7 +2269,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(assignee) = &assignee {
 		cx.may_give(&who, &doc, assignee).await?;
 	}
-	let answered = cx.decide(&mut doc, ask, wanted.answer, member).await?;
+	let answered = boxed(|| cx.decide(&mut doc, ask, wanted.answer, member)).await?;
 	match choice {
 		Choice::Continue => {
 			if doc.item.step.is_some() && doc.item.result.take().is_some() {
@@ -2280,7 +2280,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		Choice::Reassign => cx.give(&mut doc, assignee, note).await?,
 		Choice::Accept => cx.go(&mut doc, Cause::Approve, Some(note)).await?,
-		Choice::Cancel => cx.close(doc, Cause::Cancel, Some(note)).await?,
+		Choice::Cancel => boxed(|| cx.close(doc, Cause::Cancel, Some(note))).await?,
 		Choice::Unknown => return Err(Fault::Internal("the options were checked above".into())),
 	}
 	Reply::json(200, &answered)
