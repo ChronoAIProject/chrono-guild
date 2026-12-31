@@ -694,6 +694,8 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"work_items/creator_ref",
 		"work_items/key",
 		"work_items/review/role",
+		// A step has a name in the wire format, but no step is stored yet.
+		"work_items/step/name",
 	];
 	assert_eq!(unwritten(&guild).await?, none.map(str::to_owned).into());
 	take_over(&office, &bob).await?;
@@ -1039,7 +1041,7 @@ async fn ask_much_after_the_first(guild: &Guild, id: &WorkspaceId, item: &WorkIt
 	let others = (0..60).map(|n| {
 		let (mut ask, other) = (asks[0].clone(), format!("{}zzzzzzzzzzzz{:0>4}", &first[..14], n));
 		(ask["ask"]["id"], ask["ask"]["state"]) = (other.as_str().into(), "canceled".into());
-		let long = AskBody::Question { text: "字".repeat(20_000), choices: vec![] };
+		let long = AskBody::Question { text: "字".repeat(20_000), choices: vec![], closed: false };
 		ask["ask"]["body"] = serde_json::to_value(long).unwrap();
 		doc! { "_id": format!("{id}/{other}"), "i": { "item": item.as_str() }, "b": ask.to_string() }
 	});

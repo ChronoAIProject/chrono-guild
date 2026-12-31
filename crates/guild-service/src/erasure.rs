@@ -791,7 +791,7 @@ impl Own {
 				doc.ask.extensions = Extensions::default();
 			}
 			match &mut doc.ask.body {
-				AskBody::Question { text, choices } if asked => {
+				AskBody::Question { text, choices, .. } if asked => {
 					*text = GONE.into();
 					choices.clear();
 				}

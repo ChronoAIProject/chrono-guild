@@ -64,6 +64,10 @@ pub struct Shared {
 	/// Enable the work report once every writer records timing. The mock enables it by default.
 	#[arg(long, env = "GUILD_WORK_STATS", num_args = 0..=1, default_missing_value = "true")]
 	work_stats: Option<bool>,
+	/// Enable contracts. In this build all contract calls still return not_found.
+	#[arg(long, env = "GUILD_CONTRACTS", num_args = 0..=1, default_missing_value = "true",
+		action = clap::ArgAction::Set, default_value_t = false)]
+	contracts: bool,
 	/// Seconds from the stop signal until streams close and background work moves, 0 to 8.
 	/// With a positive delay the replica still answers requests up to 12 seconds after the signal.
 	/// At 0 it stops taking requests at once. The default is 5, or 0 in the mock.
@@ -581,6 +585,7 @@ impl Serve {
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;
 		app.work_stats = self.shared.work_stats.unwrap_or(false);
+		app.contracts = self.shared.contracts;
 		app.limit(self.shared.limits.limits(&DEFAULTS));
 		app.share(Some(valkey), self.shared.max_replicas);
 		Ok(app)
@@ -628,6 +633,7 @@ impl Shared {
 		keys.load(&store).await?;
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
 		app.work_stats = self.work_stats.unwrap_or(true);
+		app.contracts = self.contracts;
 		// One person often stands for everybody in the tests of a product.
 		let endless = Limits {
 			workspaces_per_person: u32::MAX,
@@ -661,6 +667,21 @@ fn pem(value: String) -> Result<String, String> {
 		return Ok(value);
 	}
 	std::fs::read_to_string(&value).map_err(|error| format!("the certificate authority of Valkey: {error}"))
+}
+
+#[test]
+fn contracts_default_to_off() {
+	use clap::Parser;
+
+	#[derive(Parser)]
+	struct Options {
+		#[command(flatten)]
+		settings: Shared,
+	}
+
+	assert!(!Options::try_parse_from(["test"]).unwrap().settings.contracts);
+	assert!(Options::try_parse_from(["test", "--contracts"]).unwrap().settings.contracts);
+	assert!(Options::try_parse_from(["test", "--contracts", "invalid"]).is_err());
 }
 
 #[cfg(test)]

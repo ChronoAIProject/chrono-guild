@@ -1,0 +1,568 @@
+use std::{borrow::Cow, collections::BTreeMap};
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+
+use crate::{
+	common::{Actor, Assignee, Party, Revision, Timestamp},
+	ids::*,
+	org::Lifecycle,
+	values::ExpectedValue,
+	work::Priority,
+};
+
+macro_rules! growing_enum {
+	($name:ident { $($value:ident),+ }) => {
+		#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+		#[serde(rename_all = "snake_case")]
+		pub enum $name {
+			$($value,)+
+			#[serde(other)]
+			#[schemars(skip)]
+			Unknown,
+		}
+	};
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Contract {
+	pub id: ContractId,
+	pub workspace_id: WorkspaceId,
+	pub revision: Revision,
+	pub name: String,
+	pub state: Lifecycle,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub built_in: Option<String>,
+	pub newest_version: u32,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub approved_version: Option<u32>,
+	pub created_by: Actor,
+	pub created_at: Timestamp,
+	pub updated_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BuiltInContract {
+	pub key: String,
+	pub name: String,
+	pub version: ContractVersion,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractVersion {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub contract_id: Option<ContractId>,
+	pub number: u32,
+	/// SHA-256 of both source files.
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	pub state: VersionState,
+	pub outline: Outline,
+	pub promises: Vec<Promise>,
+	/// True only when there is at least one promise and all have proofs.
+	pub proven: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub build: Option<BuildRecord>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub problems: Vec<Problem>,
+	#[schemars(length(max = 2))]
+	pub examples: Vec<Example>,
+	/// Only in `getContractVersion`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub source: Option<Source>,
+	pub published_by: Actor,
+	pub published_at: Timestamp,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub approval: Option<Approval>,
+}
+
+growing_enum!(VersionState { Submitted, Built, Refused });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Promise {
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
+	pub id: String,
+	#[schemars(length(max = 300))]
+	pub text: String,
+	pub proven: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct BuildRecord {
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub source_sha256: String,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub module_sha256: String,
+	#[schemars(length(max = 100))]
+	pub compiler: String,
+	#[schemars(length(max = 100))]
+	pub verus: String,
+	#[schemars(length(max = 100))]
+	pub library: String,
+	pub built_by: Actor,
+	pub built_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "ContractProblem")]
+pub struct Problem {
+	pub file: String,
+	pub line: u32,
+	pub column: u32,
+	#[schemars(length(max = 2000))]
+	pub text: String,
+}
+
+/// At most 96 KiB together, of which the outline takes at most 32 KiB.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Source {
+	#[schemars(length(max = 32768))]
+	pub outline: String,
+	#[schemars(length(max = 98304))]
+	pub rust: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Example {
+	pub example: ExampleKind,
+	pub needs: BTreeMap<String, Value>,
+	pub graph: ContractGraph,
+}
+
+growing_enum!(ExampleKind { AllGood, ChangesOnce });
+
+/// The position of each need, role, step and state gives its number in the module.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Outline {
+	/// One line with at least one character that people can see.
+	#[schemars(length(min = 1, max = 200))]
+	pub name: String,
+	pub needs: Vec<Need>,
+	pub roles: Vec<RoleOutline>,
+	pub limits: ContractLimits,
+	pub steps: Vec<StepOutline>,
+	pub states: Vec<StateOutline>,
+	#[schemars(inner(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$")))]
+	pub commands: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Need {
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub name: String,
+	#[serde(rename = "type")]
+	pub kind: NeedType,
+	pub required: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 500))]
+	pub about: Option<String>,
+	/// Only for `choice`.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub choices: Vec<String>,
+}
+
+growing_enum!(NeedType { Text, Number, YesNo, Choice, Url, Commit });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RoleOutline {
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
+	pub name: String,
+	#[schemars(length(max = 500))]
+	pub about: String,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(inner(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$")))]
+	pub never: Vec<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub apart: Option<Apart>,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub person: bool,
+}
+
+growing_enum!(Apart { Owners });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractLimits {
+	#[schemars(range(min = 1, max = 200))]
+	pub steps: u32,
+	#[schemars(range(min = 1, max = 20))]
+	pub at_once: u32,
+	#[schemars(range(min = 1, max = 30))]
+	pub days: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StepOutline {
+	#[schemars(range(min = 1))]
+	pub number: u32,
+	pub kind: StepKind,
+	#[schemars(length(max = 200))]
+	pub name: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
+	pub role: Option<String>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub gives: Vec<ExpectedValue>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub run: Option<String>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 10), inner(length(max = 200)))]
+	pub options: Vec<String>,
+}
+
+growing_enum!(StepKind { Work, Check, Review, Decide });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StateOutline {
+	#[schemars(range(min = 1))]
+	pub number: u32,
+	#[schemars(length(max = 100))]
+	pub name: String,
+	#[schemars(inner(range(min = 1)))]
+	pub steps: Vec<u32>,
+	pub next: Vec<Follow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Follow {
+	#[schemars(range(min = 1))]
+	pub to: u32,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 200))]
+	pub when: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Approval {
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	#[schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]{1,64}$"}))]
+	pub roles: BTreeMap<String, Assignee>,
+	#[schemars(extend("propertyNames" = {"pattern": "^[A-Za-z0-9_.-]{1,56}$"}))]
+	pub checks: BTreeMap<String, AgentId>,
+	pub approved_by: MemberId,
+	pub approved_at: Timestamp,
+	pub revision: Revision,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveContract {
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	#[schemars(extend("propertyNames" = {"pattern": "^[a-z0-9_]{1,64}$"}))]
+	pub roles: BTreeMap<String, Assignee>,
+	#[schemars(extend("propertyNames" = {"pattern": "^[A-Za-z0-9_.-]{1,56}$"}))]
+	pub checks: BTreeMap<String, AgentId>,
+}
+
+/// Choose a built-in contract or send both files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CreateContract {
+	BuiltIn { built_in: String },
+	Source { outline: String, source: String },
+}
+
+impl JsonSchema for CreateContract {
+	fn schema_name() -> Cow<'static, str> {
+		"CreateContract".into()
+	}
+
+	// The compatibility checker cannot tell two untagged object variants apart.
+	fn json_schema(_: &mut SchemaGenerator) -> Schema {
+		json_schema!({
+			"type": "object",
+			"description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+			"additionalProperties": false,
+			"properties": {
+				"built_in": { "type": "string", "maxLength": 1_048_576 },
+				"outline": { "type": "string", "maxLength": 32_768 },
+				"source": { "type": "string", "maxLength": 98_304 }
+			}
+		})
+	}
+}
+
+pub type PublishContractVersion = CreateContract;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartContract {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub version: Option<u32>,
+	pub needs: BTreeMap<String, Value>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub title: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub department_id: Option<DepartmentId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub project_id: Option<ProjectId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub priority: Option<Priority>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
+	pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ContractQuery {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub state: Option<Lifecycle>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 200))]
+	pub q: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1, max = 200), extend("default" = 50))]
+	pub limit: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 512))]
+	pub cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractRun {
+	pub work_item_id: WorkItemId,
+	pub contract_id: ContractId,
+	pub version: u32,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	pub state: ContractRunState,
+	pub head: Head,
+	pub steps: StepCounts,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ordered_in: Option<u32>,
+	pub started_by: Actor,
+	pub started_at: Timestamp,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended_at: Option<Timestamp>,
+}
+
+growing_enum!(ContractRunState { Running, Stopped, Done, Failed, Canceled });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Head {
+	pub number: u64,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StepCounts {
+	pub ordered: u32,
+	pub open: u32,
+	pub limit: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkItemContract {
+	pub contract_id: ContractId,
+	pub version: u32,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	pub state: ContractRunState,
+	pub head: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkItemStep {
+	pub run_item_id: WorkItemId,
+	pub number: u32,
+	pub kind: StepKind,
+	#[schemars(length(max = 200))]
+	pub name: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
+	pub role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveContractRun {
+	pub to_version: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractGraph {
+	pub contract: GraphContract,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run: Option<GraphRun>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub example: Option<ExampleKind>,
+	pub partial: bool,
+	pub nodes: Vec<GraphNode>,
+	pub edges: Vec<GraphEdge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphContract {
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub id: Option<ContractId>,
+	pub version: u32,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphRun {
+	pub work_item_id: WorkItemId,
+	pub state: ContractRunState,
+	pub head: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphNode {
+	pub id: String,
+	pub number: u32,
+	pub kind: NodeKind,
+	pub name: String,
+	pub wave: u32,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ordered_in: Option<u32>,
+	pub state: NodeState,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub outcome: Option<NodeOutcome>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
+	pub role: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub who: Option<Party>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub waits_for: Option<WaitReason>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub key: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ask_id: Option<AskId>,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 10), inner(length(max = 200)))]
+	pub options: Vec<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub subject: Option<NodeSubject>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub evidence: Option<Evidence>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub replaced_by: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub started_at: Option<Timestamp>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended_at: Option<Timestamp>,
+}
+
+growing_enum!(NodeKind { Start, Work, Check, Review, Decide, End });
+
+growing_enum!(NodeState { Planned, Pending, Queued, Working, Waiting, InReview, Done, Failed, Canceled, Stale });
+
+growing_enum!(NodeOutcome { Passed, Failed, Approved, Changes, Chosen, Done, Canceled });
+
+growing_enum!(WaitReason { Blocked, Capacity, Limit, Unrouted, NotBefore, Stopped, Person, Decision, Place });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSubject {
+	pub of: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(regex(pattern = "^[0-9a-f]+$"))]
+	pub digest: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub commit: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Evidence {
+	Work {
+		values: BTreeMap<String, Value>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		run_id: Option<RunId>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		by: Option<Party>,
+	},
+	Check {
+		command: String,
+		exit_code: u32,
+		duration_ms: u64,
+		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+		output_sha256: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		commit: Option<String>,
+		passed: bool,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		run_id: Option<RunId>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		by: Option<Party>,
+	},
+	Review {
+		approved: bool,
+		#[schemars(length(max = 500))]
+		findings: String,
+		cut: bool,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		by: Option<Party>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		run_id: Option<RunId>,
+	},
+	Decide {
+		choice: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		by: Option<Party>,
+		at: Timestamp,
+	},
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphEdge {
+	pub from: String,
+	pub to: String,
+	pub kind: EdgeKind,
+}
+
+growing_enum!(EdgeKind { Result, After, Order });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ChainEntry {
+	pub number: u64,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub prev: String,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub contract: String,
+	pub kind: ChainKind,
+	pub at: Timestamp,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub body_sha256: String,
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub hash: String,
+	/// Absent after erasure. A JSON null is still a body.
+	#[serde(default, deserialize_with = "present_body", skip_serializing_if = "Option::is_none")]
+	pub body: Option<Value>,
+}
+
+fn present_body<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
+	Value::deserialize(from).map(Some)
+}
+
+growing_enum!(ChainKind { Started, Event, Turn, Moved, Stopped, Continued, Ended });
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Verification {
+	pub ok: bool,
+	pub head: Head,
+	pub entries: Vec<VerifiedEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct VerifiedEntry {
+	pub number: u64,
+	pub result: VerificationResult,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub problem: Option<String>,
+}
+
+growing_enum!(VerificationResult { Follows, Differs, Erased });
