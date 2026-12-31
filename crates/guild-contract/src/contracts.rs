@@ -262,6 +262,9 @@ pub struct ApproveContract {
 	pub checks: BTreeMap<String, AgentId>,
 }
 
+pub const MAX_OUTLINE_BYTES: usize = 32 * 1024;
+pub const MAX_CONTRACT_BYTES: usize = 96 * 1024;
+
 /// Choose a built-in contract or send both files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -283,8 +286,8 @@ impl JsonSchema for CreateContract {
 			"additionalProperties": false,
 			"properties": {
 				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" },
-				"outline": { "type": "string" },
-				"source": { "type": "string" }
+				"outline": { "type": "string", "x-max-bytes": MAX_OUTLINE_BYTES },
+				"source": { "type": "string", "x-max-bytes": MAX_CONTRACT_BYTES }
 			}
 		})
 	}

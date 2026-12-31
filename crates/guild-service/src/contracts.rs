@@ -183,7 +183,7 @@ fn submission(
 			Ok((Some(built_in), version))
 		}
 		CreateContract::Source { outline, source } => {
-			if outline.len() > 32 * 1024 || outline.len() + source.len() > 96 * 1024 {
+			if outline.len() > MAX_OUTLINE_BYTES || outline.len() + source.len() > MAX_CONTRACT_BYTES {
 				return Err(refuse(
 					ErrorCode::PayloadTooLarge,
 					"The outline must fit in 32 KiB and both files in 96 KiB.",

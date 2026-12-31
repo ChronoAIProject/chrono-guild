@@ -28271,10 +28271,12 @@
             "pattern": "^[a-z0-9_-]+$"
           },
           "outline": {
-            "type": "string"
+            "type": "string",
+            "x-max-bytes": 32768
           },
           "source": {
-            "type": "string"
+            "type": "string",
+            "x-max-bytes": 98304
           }
         }
       },
