@@ -648,11 +648,12 @@ async fn a_replica_that_stops_closes_its_streams() -> Outcome {
 	read_to(&mut stream, newest(&guild).await?).await?;
 	guild.replicas[0].stop().await?;
 	assert!(closes(&mut stream, 2).await?);
-	let replica = &mut guild.replicas[0];
-	until("the process ends", 5, async || Ok(replica.ended().then_some(()))).await?;
+	assert_eq!(guild.replicas[0].readiness().await?.0, 503);
 	let item = office.assign(0).await?;
 	let mut stream = runtime(&guild, 1).stream_runtime_events(&office.runtime_id).await?;
 	assert_eq!(offers(&read_to(&mut stream, newest(&guild).await?).await?), [item.id.to_string()]);
+	let replica = &mut guild.replicas[0];
+	until("the process ends", 20, async || Ok(replica.ended().then_some(()))).await?;
 	guild.clean().await
 }
 

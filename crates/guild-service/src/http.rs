@@ -12,6 +12,7 @@ use axum::{
 	body::{Body, Bytes, to_bytes},
 	extract::{ConnectInfo, RawPathParams, Request, State},
 	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts},
+	middleware::{Next, from_fn_with_state},
 	response::Response,
 	routing::{MethodFilter, get, on, post},
 };
@@ -285,12 +286,24 @@ pub fn router(app: Shared) -> Router {
 		router.fallback(unknown)
 	};
 	let router = router.method_not_allowed_fallback(unknown);
-	router.layer(axum::middleware::map_response_with_state(app.clone(), send_elsewhere)).with_state(app)
+	router.layer(from_fn_with_state(app.clone(), send_elsewhere)).with_state(app)
 }
 
 /// A caller that keeps its connection could write a request at the moment when a stopping replica closes it. And as
 /// long as it keeps one to a replica that alone does not reach NyxID, it never comes to another replica.
-async fn send_elsewhere(State(app): State<Shared>, mut response: Response) -> Response {
+async fn send_elsewhere(State(app): State<Shared>, request: Request, next: Next) -> Response {
+	let last_answer = async {
+		let mut stopping = app.answers_by.subscribe();
+		let Some(by) = stopping.wait_for(Option::is_some).await.ok().and_then(|by| *by) else { return };
+		if Instant::now() < by {
+			tokio::time::sleep_until(by.into()).await;
+		}
+	};
+	let mut response = tokio::select! {
+		biased;
+		() = last_answer => answer(Err(unavailable("This replica is stopping."))),
+		response = next.run(request) => response,
+	};
 	if app.answers_by.borrow().is_some() || app.left_to_others.load(Ordering::Relaxed) {
 		response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
 	}
@@ -467,11 +480,7 @@ async fn run(
 		arrived,
 		audit_id: crate::vault::new_id(arrived),
 	};
-	let longest = match *app.answers_by.borrow() {
-		Some(by) => LONGEST_REQUEST.min(by.saturating_duration_since(Instant::now())),
-		None => LONGEST_REQUEST,
-	};
-	let reply = tokio::time::timeout(longest, boxed(|| perform(app, &call))).await;
+	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
 	let reply = reply.unwrap_or_else(|_| {
 		if call.asking.load(Ordering::Relaxed) {
 			tracing::warn!(operation = operation.id, call.request_id, "NyxID did not answer in time");

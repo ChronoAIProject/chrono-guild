@@ -64,8 +64,8 @@ pub struct Shared {
 	/// Enable the work report once every writer records timing. The mock enables it by default.
 	#[arg(long, env = "GUILD_WORK_STATS", num_args = 0..=1, default_missing_value = "true")]
 	work_stats: Option<bool>,
-	/// How many seconds a replica still takes requests after the signal to stop, 0 to 8. `/readyz` fails
-	/// meanwhile. It is 5 by default, and 0 in the mock.
+	/// Seconds from the stop signal until streams close and background work moves, 0 to 8.
+	/// The default is 5, or 0 in the mock.
 	#[arg(long, env = "GUILD_STOP_DELAY_SECONDS", value_parser = clap::value_parser!(u8).range(0..=8))]
 	stop_delay_seconds: Option<u8>,
 }

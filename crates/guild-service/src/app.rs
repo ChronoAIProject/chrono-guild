@@ -62,10 +62,9 @@ pub struct App {
 	pub places: Places,
 	pub unread: Unread,
 	pub key_uses: KeyUses,
-	/// Set at the signal to stop. Every request has its answer by then. Until `draining`, new ones are welcome,
-	/// but callers hear that they should go elsewhere.
+	/// The deadline for HTTP answers, set at the signal to stop.
 	pub answers_by: watch::Sender<Option<Instant>>,
-	/// Later than the signal. Background work ends or goes to other replicas, and no new connection comes.
+	/// After the stop delay, streams end and background work goes to other replicas.
 	pub draining: watch::Sender<bool>,
 	/// What `/readyz` said last about NyxID: another replica reaches it and this one does not.
 	pub left_to_others: AtomicBool,
