@@ -15273,7 +15273,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -15604,7 +15604,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -17407,7 +17407,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -17687,7 +17687,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -22448,7 +22448,7 @@
           {
             "type": "string",
             "const": "woken",
-            "description": "The time pause ended and the work returned to the queue."
+            "description": "The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds."
           },
           {
             "type": "string",
@@ -22458,12 +22458,12 @@
           {
             "type": "string",
             "const": "restarted",
-            "description": "The active run ended and the work returned to the queue."
+            "description": "The active run ended. The work is on offer at once or after a return delay of at most 10 seconds."
           },
           {
             "type": "string",
             "const": "next_start",
-            "description": "Guild saved the message for the next run."
+            "description": "Guild saved the message for the next run, if there is one. The pause or run may have ended.\nRead the work item's `status` and `holds` to see what keeps it from starting."
           }
         ],
         "description": "What sending a message did at the time of the request. This list can grow in v1."

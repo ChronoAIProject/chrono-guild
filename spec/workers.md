@@ -169,7 +169,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 - `work_item.offered` when one of your agents is in `candidates`
 - `ask.created` when `to` is one of your agents
 
-**W1.** A runtime must not start an agent because of any other event, except as W19 allows. A comment in particular never starts, wakes or steers an agent. Only a session that is open already may answer a comment, as [below](#comments-and-artifacts). Guidance reaches a turn that is running.
+**W1.** A runtime must not start an agent because of any other event, except as W19 allows. A comment in particular never starts, wakes or steers an agent. Only a session that is open already may answer a comment, as [below](#comments-and-artifacts). Guidance can reach a running turn. When [guidance with `restart`](#messages-while-working) leads to a new offer, `work_item.offered` is the event that can start the worker.
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
@@ -511,7 +511,7 @@ That agent calls `takeGuidance` as itself, with no run and no fence. A worker na
 | The requester has no run and there is no `creator_ref` | It is in that agent's next briefing, for any work item |
 | The work item is closed, or the requester is archived or is not an agent | `409 invalid_state`. Nothing is stored |
 
-A message that waits starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
+Without `restart`, a message that waits starts nobody, so it can wait a long time. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
 
 **Look at `recipient` first.** If it is missing, the message is for whoever works on the work item. If it is there and is not your agent, the message is not for you. Do not give it to anyone, and do not take it. Today it always names an agent. A later version of v1 can put a message to a person too, and `to` is then missing.
 
@@ -529,12 +529,12 @@ The `201` reply includes the message and, when known, its `effect`. Only this re
 
 | `effect` | What happened |
 | --- | --- |
-| `woken` | The time pause ended and the work returned to the queue |
+| `woken` | The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds |
 | `told` | A run that accepts guidance has the message pending. `takeGuidance` confirms receipt |
-| `restarted` | The active run ended and the work returned to the queue |
+| `restarted` | The active run ended. The work is on offer at once or after a return delay of at most 10 seconds |
 | `next_start` | Guild saved the message for the next run, if there is one |
 
-After `next_start`, read the work item to see what holds it. At the return limit it can be waiting for a decision. With [`on_failure` set to `end`](coordination.md#failures), ending a time pause without a saved continuation fails the work item.
+Even with `next_start`, the pause or run may have ended. Read the work item's `status` and `holds` to see what keeps it from starting. A queued item can have a future start date, an open blocker or a busy assignee. At the return limit it can be waiting for a decision. With [`on_failure` set to `end`](coordination.md#failures), ending a time pause without a saved continuation fails the work item.
 
 Treat a missing or unfamiliar `effect` as unknown. Older servers omit it. Guild also omits it for a requester without a run that accepts guidance, since the message can reach the creator's place at once.
 

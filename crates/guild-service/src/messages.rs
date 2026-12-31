@@ -135,13 +135,13 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.named_item().await?;
 	let held = cx.held_by(&who, &doc).await?;
 	let holds = held.as_ref().map(|held| &held.item);
+	let above = holds.is_some_and(|held| Some(&held.id) == doc.item.parent_id.as_ref());
 	let leads = wanted.to == Recipient::Worker && cx.leads(&who, &doc.item).await?;
 	let allowed = match (wanted.to, &who) {
 		_ if leads => true,
 		(Recipient::Requester, _) => holds.is_some_and(|held| held.id == doc.item.id),
 		(Recipient::Worker, Who::Member(member)) => member.role >= Role::Admin || member.id == doc.item.originator,
 		(Recipient::Worker, Who::Agent(..)) => {
-			let above = holds.is_some_and(|held| Some(&held.id) == doc.item.parent_id.as_ref());
 			let beside = holds.is_some_and(|held| {
 				held.id != doc.item.id && held.parent_id.is_some() && held.parent_id == doc.item.parent_id
 			});
@@ -157,9 +157,8 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		&& wanted.to == Recipient::Worker
 		&& doc.item.status == Status::Waiting
 		&& matches!(doc.item.waiting_for, Some(WaitFor::Time { .. }));
-	if wakes {
-		cx.may_plan(&who, &doc).await?;
-	} else if wanted.restart && !(leads || member && wanted.to == Recipient::Worker) {
+	// For a time pause, this check and `allowed` together admit the same callers as `may_plan`.
+	if wanted.restart && !(leads || member && wanted.to == Recipient::Worker || wakes && above) {
 		return Err(forbidden("Only the originator, the leader or an admin may restart the work."));
 	}
 	if doc.item.status.is_terminal() {
@@ -214,8 +213,12 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.emit_message(&doc, &guidance, turn, EventBody::GuidanceSent).await?;
 	let effect = if let Some(change) = change {
 		boxed(|| cx.settle_all()).await?;
-		let queued = cx.item(&doc.item.id).await?.item.status == Status::Queued;
-		Some(if queued { change } else { GuidanceEffect::NextStart })
+		let item = cx.item(&doc.item.id).await?.item;
+		// The return delay sets the hold but leaves the item's own start time alone.
+		let on_offer = item.status == Status::Queued
+			&& matches!(item.holds.as_slice(), [] | [Hold::NotBefore])
+			&& item.not_before.is_none_or(|start| start <= cx.time());
+		Some(if on_offer { change } else { GuidanceEffect::NextStart })
 	} else if told {
 		Some(GuidanceEffect::Told)
 	} else {

@@ -897,13 +897,14 @@ pub struct Guidance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GuidanceEffect {
-	/// The time pause ended and the work returned to the queue.
+	/// The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds.
 	Woken,
 	/// A run that accepts guidance has the message pending.
 	Told,
-	/// The active run ended and the work returned to the queue.
+	/// The active run ended. The work is on offer at once or after a return delay of at most 10 seconds.
 	Restarted,
-	/// Guild saved the message for the next run.
+	/// Guild saved the message for the next run, if there is one. The pause or run may have ended.
+	/// Read the work item's `status` and `holds` to see what keeps it from starting.
 	NextStart,
 	/// Reads a value that is newer than this build. Guild never sends it.
 	#[serde(other)]

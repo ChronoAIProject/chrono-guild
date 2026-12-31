@@ -46,7 +46,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Repeated claim after the run ended * | It answers `stale_fence` and starts nothing |
 | Message in a running turn * | The creator of a root, the holder of a parent and a neighbour each reach a worker that holds a run on the other replica, and the worker answers. Both runs go on with the same fence |
 | Message to a busy requester * | It arrives in the run that the agent has on another work item |
-| Message with no run to take it | Without `creator_ref`, it starts nobody and is in the next briefing. It is there again if the worker dies before `takeGuidance` |
+| Message with no run to take it | Without `restart` or `creator_ref`, it starts nobody and is in the next briefing. It is there again if the worker dies before `takeGuidance` |
 | Message to a creator outside a run * | An agent with no run creates a root with `creator_ref`. The worker's message reaches its runtime at once, with the reference and no `run_id`. The agent takes it with no fence, and it is in no later briefing. Another agent of the same runtime cannot take it |
 | Creator that answers its person * | The root completes, fails, is canceled, is rejected and waits. Each event carries the reference. The example worker continues that conversation once for each event, also when the event arrives twice, and starts no other one |
 | Who sees `creator_ref` | Only the runtime that set it, in reads, lists, pushes and streams. A person, an admin and a runtime with `workspace_read` do not, and nobody does after the agent moved |
