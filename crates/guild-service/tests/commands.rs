@@ -43,7 +43,7 @@ fn asked_for_page(line: &Line) -> Outcome<Vec<String>> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
+async fn unavailable_contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
 	use guild_client::contract::error::{ErrorCode, Problem};
 	use reqwest::Method;
 
@@ -64,9 +64,9 @@ async fn contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
 		let approval = json!({"hash":"ab".repeat(32),"roles":{},"checks":{}});
 		let key = random();
 		let http = reqwest::Client::new();
-		let records = ["work_items", "events", "history", "audit", "replays"];
+		let records = ["contracts", "contract_versions", "work_items", "events", "history", "audit", "replays"];
 		let before = guild.snapshot(records).await?;
-		for (method, url, body) in [
+		let mut calls = vec![
 			(Method::GET, format!("{}/v1/built-in-contracts", guild.url), None),
 			(Method::GET, contracts.clone(), None),
 			(Method::POST, contracts, Some(source.clone())),
@@ -76,13 +76,19 @@ async fn contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
 			(Method::GET, format!("{versions}/1"), None),
 			(Method::PUT, format!("{versions}/1/approval"), Some(approval)),
 			(Method::DELETE, format!("{versions}/1/approval"), None),
+		];
+		if enabled {
+			calls.clear();
+		}
+		calls.extend([
 			(Method::POST, format!("{contract}/runs"), Some(json!({"needs":{}}))),
 			(Method::GET, run.clone(), None),
 			(Method::GET, format!("{run}/graph"), None),
 			(Method::GET, format!("{run}/history"), None),
 			(Method::GET, format!("{run}/verification"), None),
 			(Method::POST, format!("{run}/move"), Some(json!({"to_version":2}))),
-		] {
+		]);
+		for (method, url, body) in calls {
 			let mut request = http.request(method.clone(), &url).bearer_auth(token);
 			if method == Method::POST {
 				request = request.header("Idempotency-Key", &key);
@@ -109,9 +115,16 @@ async fn contract_calls_leave_no_work_history_audit_or_replay() -> Outcome {
 /// The work that happens most: it starts, an agent claims it, and the agent hands in its result.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_asks_the_database_only_as_often_as_it_must() -> Outcome {
+	for enabled in [false, true] {
+		count_writes(enabled).await?;
+	}
+	Ok(())
+}
+
+async fn count_writes(enabled: bool) -> Outcome {
 	let line = Line::listening(mongodb_port()).await?;
 	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
-	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url), ("GUILD_CONTRACTS", enabled.to_string())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
 	let (id, worker) = (&office.workspace.id, office.worker(0));

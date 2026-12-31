@@ -36,6 +36,8 @@ pub async fn watch_old_documents(app: Shared) {
 		report("search fields of agents", all::<AgentDoc>(&app, AGENTS_VERSION).await);
 		report("search fields of departments", all::<DepartmentDoc>(&app, DEPARTMENTS_VERSION).await);
 		report("search fields of projects", all::<ProjectDoc>(&app, PROJECTS_VERSION).await);
+		report("search fields of contracts", all::<ContractDoc>(&app, CONTRACTS_VERSION).await);
+		report("search fields of contract versions", all::<ContractVersionDoc>(&app, CONTRACT_VERSIONS_VERSION).await);
 		report("search fields of work items", all_items(&app).await);
 		report("search fields of asks", all::<AskDoc>(&app, ASKS_VERSION).await);
 		report("search fields of runtimes", all::<RuntimeDoc>(&app, RUNTIMES_VERSION).await);

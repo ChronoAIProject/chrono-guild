@@ -117,7 +117,7 @@ fn build_record_matches_outline() {
 	assert_eq!(vote.options, ["No", "Yes"]);
 	assert_eq!(vote.release.as_deref(), Some("Yes"));
 	let ask = &version.outline.steps[10];
-	assert_eq!(ask.options, ["Stop", "I continue by hand"]);
+	assert_eq!(ask.options, ["Nobody", "I take over"]);
 	assert_eq!(ask.release, None);
 	assert_eq!(version.hash, contract_builder::source_hash(&source));
 	assert_eq!(
@@ -265,7 +265,7 @@ impl Run {
 		let turn = decode_turn(&result.value).unwrap();
 		let (id, rounds, _) = decode_state(&turn.state).unwrap();
 		let state = &self.outline.states[id as usize - 1];
-		assert_eq!(state.name, phase);
+		assert_eq!(state.phase.as_ref().unwrap_or(&state.name), phase);
 		if !self.state.is_empty() {
 			let (old, _, _) = decode_state(&self.state).unwrap();
 			assert!(self.outline.states[old as usize - 1].next.iter().any(|edge| edge.to == id));

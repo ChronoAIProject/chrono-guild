@@ -5,12 +5,12 @@
     {"name": "ask_before_merge", "type": "yes_no", "required": true, "about": "Choose Yes to require a person to approve every merge. With No, only a passing safe check can skip the vote."}
   ],
   "roles": [
-    {"name": "planner", "about": "Plan the change and how to verify it against the goal."},
-    {"name": "builder", "about": "Build from the plan. Repair the latest result using the findings from this round."},
-    {"name": "reviewer", "about": "The first reviewer checks the change against the goal and plan. The second looks for ways it might fail.", "never": ["builder"]},
-    {"name": "approver", "about": "Decide whether this change can merge or how to continue when work stops.", "person": true},
-    {"name": "merger", "about": "Merge only the approved version and report the merged commit."},
-    {"name": "tester", "about": "Try the merged change on the test system and check it against the goal.", "never": ["builder", "merger"]}
+    {"name": "planner", "about": "Find the cause or clear up the goal. Say what to change and how to check that it worked. Change nothing yourself."},
+    {"name": "builder", "about": "Build the change from the plan. In a repair, deal with all findings of the round together and return the new commit. If a check or a review could not run and nothing needs a repair, return the same link and commit. The checks then start again."},
+    {"name": "reviewer", "about": "The first of the two reviewers checks the change against the goal and the plan. The second tries to break it. Name the file, the place and what goes wrong.", "never": ["builder"]},
+    {"name": "approver", "about": "Decide whether this version may be merged. If the run has to stop, say who takes over the rest.", "person": true},
+    {"name": "merger", "about": "Merge exactly the approved version and report the merged commit. If it can no longer be merged as it is, say so and change nothing."},
+    {"name": "tester", "about": "Use the merged change on the test system the way a person would. Say whether the goal is reached and name everything that does not work.", "never": ["builder", "merger"]}
   ],
   "limits": {"steps": 39, "at_once": 3, "days": 7},
   "steps": [
@@ -26,35 +26,35 @@
       {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the repaired change for review."},
       {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the new commit to check and review."}
     ]},
-    {"number": 7, "name": "Merge this change?", "kind": "decide", "role": "approver", "options": ["No", "Yes"], "release": "Yes"},
+    {"number": 7, "name": "Merge this change? No ends the run.", "kind": "decide", "role": "approver", "options": ["No", "Yes"], "release": "Yes"},
     {"number": 8, "name": "Merge", "kind": "work", "role": "merger", "gives": [
       {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the merged commit to try on the test system."}
     ]},
     {"number": 9, "name": "Check the merged commit on the test system", "kind": "check", "run": "deployed"},
     {"number": 10, "name": "Try it", "kind": "review", "role": "tester"},
-    {"number": 11, "name": "This run stops. What happens to the work?", "kind": "decide", "role": "approver", "options": ["Stop", "I continue by hand"]}
+    {"number": 11, "name": "The run stops here. Who takes over the rest?", "kind": "decide", "role": "approver", "options": ["Nobody", "I take over"]}
   ],
   "states": [
     {"number": 1, "name": "Planning", "steps": [1], "next": [{"to": 2}, {"to": 9, "when": "Planning failed"}]},
     {"number": 2, "name": "Building", "steps": [2], "next": [{"to": 3}, {"to": 9, "when": "Build failed"}]},
-    {"number": 3, "name": "Checking", "steps": [3, 5], "next": [
+    {"number": 3, "name": "Testing and reviewing", "phase": "Checking", "steps": [3, 5], "next": [
       {"to": 3, "when": "Waiting for tests or reviews"},
       {"to": 4, "when": "Tests passed, both reviewers approved and a vote is optional"},
       {"to": 5, "when": "Changes needed and a repair remains"},
       {"to": 6, "when": "Tests passed, both reviewers approved and a vote is required"},
       {"to": 9, "when": "Changes needed and no repair remains"}
     ]},
-    {"number": 4, "name": "Weighing", "steps": [4], "next": [{"to": 6, "when": "Safe check did not pass"}, {"to": 7, "when": "Safe check passed"}]},
+    {"number": 4, "name": "Checking whether a person must approve", "phase": "Weighing", "steps": [4], "next": [{"to": 6, "when": "Safe check did not pass"}, {"to": 7, "when": "Safe check passed"}]},
     {"number": 5, "name": "Repairing", "steps": [6], "next": [{"to": 3}, {"to": 9, "when": "Repair failed"}]},
-    {"number": 6, "name": "Deciding", "steps": [7], "next": [{"to": 7, "when": "Yes"}, {"to": 11, "when": "No or failed"}]},
+    {"number": 6, "name": "Waiting for approval", "phase": "Deciding", "steps": [7], "next": [{"to": 7, "when": "Yes"}, {"to": 11, "when": "No or failed"}]},
     {"number": 7, "name": "Merging", "steps": [8], "next": [{"to": 8}, {"to": 9, "when": "Merge failed"}]},
-    {"number": 8, "name": "Confirming", "steps": [9, 10], "next": [
+    {"number": 8, "name": "Trying it on the test system", "phase": "Confirming", "steps": [9, 10], "next": [
       {"to": 8, "when": "Deployment passed and a tester must try it"},
       {"to": 5, "when": "Deployment or the tester found a problem and a repair remains"},
       {"to": 9, "when": "Confirmation failed to run or no repair remains"},
       {"to": 10, "when": "Deployment passed and the tester approved"}
     ]},
-    {"number": 9, "name": "Asking", "steps": [11], "next": [{"to": 11}]},
+    {"number": 9, "name": "Waiting for a decision", "phase": "Asking", "steps": [11], "next": [{"to": 11}]},
     {"number": 10, "name": "Done", "steps": [], "next": []},
     {"number": 11, "name": "Stopped", "steps": [], "next": []}
   ],

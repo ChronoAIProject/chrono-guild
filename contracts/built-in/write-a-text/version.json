@@ -1,0 +1,575 @@
+{
+  "outline_sha256": "d3cbb1ab92a6bece10c4f69c7b5223aadc351a9712852c84c4024aafbe47b5a7",
+  "contract_sha256": "d094492ac88bd1cc9b9a14bdff109ed5fa8af4482ebbc6019cb20638ecf6edc4",
+  "number": 1,
+  "hash": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
+  "state": "built",
+  "outline": {
+    "name": "Write a text",
+    "needs": [
+      {
+        "name": "topic",
+        "type": "text",
+        "required": true,
+        "about": "What should the text say?"
+      },
+      {
+        "name": "audience",
+        "type": "text",
+        "required": false,
+        "about": "Who will read it?"
+      },
+      {
+        "name": "words",
+        "type": "number",
+        "required": false,
+        "about": "About how many words?"
+      },
+      {
+        "name": "facts",
+        "type": "text",
+        "required": false,
+        "about": "Facts and sources that must be right"
+      }
+    ],
+    "roles": [
+      {
+        "name": "writer",
+        "about": "Writes and revises the text"
+      },
+      {
+        "name": "reader",
+        "about": "Reads every version and checks the facts",
+        "never": [
+          "writer",
+          "approver"
+        ]
+      },
+      {
+        "name": "approver",
+        "about": "Approves the text",
+        "person": true
+      }
+    ],
+    "limits": {
+      "steps": 8,
+      "at_once": 1,
+      "days": 7
+    },
+    "steps": [
+      {
+        "number": 1,
+        "kind": "work",
+        "name": "Write a draft",
+        "role": "writer",
+        "gives": [
+          {
+            "name": "text",
+            "type": "text",
+            "required": true
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "kind": "review",
+        "name": "Read the draft",
+        "role": "reader"
+      },
+      {
+        "number": 3,
+        "kind": "work",
+        "name": "Revise the draft",
+        "role": "writer",
+        "gives": [
+          {
+            "name": "text",
+            "type": "text",
+            "required": true
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "kind": "decide",
+        "name": "Approve the text",
+        "role": "approver",
+        "options": [
+          "Approve",
+          "Stop"
+        ],
+        "release": "Approve"
+      },
+      {
+        "number": 5,
+        "kind": "decide",
+        "name": "Ask what to do",
+        "role": "approver",
+        "options": [
+          "Stop",
+          "I continue by hand"
+        ]
+      }
+    ],
+    "states": [
+      {
+        "number": 1,
+        "name": "Writing",
+        "phase": "Building",
+        "steps": [
+          1
+        ],
+        "next": [
+          {
+            "to": 2,
+            "when": "Draft ready"
+          },
+          {
+            "to": 7,
+            "when": "Writer could not finish the draft"
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "name": "Reviewing",
+        "phase": "Checking",
+        "steps": [
+          2
+        ],
+        "next": [
+          {
+            "to": 3,
+            "when": "First or second review did not pass"
+          },
+          {
+            "to": 4,
+            "when": "Reader approves"
+          },
+          {
+            "to": 5,
+            "when": "Third review did not pass"
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "name": "Revising",
+        "phase": "Repairing",
+        "steps": [
+          3
+        ],
+        "next": [
+          {
+            "to": 2,
+            "when": "Revision ready"
+          },
+          {
+            "to": 7,
+            "when": "Writer could not finish the revision"
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "name": "Awaiting approval",
+        "phase": "Deciding",
+        "steps": [
+          4
+        ],
+        "next": [
+          {
+            "to": 6,
+            "when": "Person approves"
+          },
+          {
+            "to": 7,
+            "when": "Approval refused or failed"
+          }
+        ]
+      },
+      {
+        "number": 5,
+        "name": "Asking what to do",
+        "phase": "Asking",
+        "steps": [
+          5
+        ],
+        "next": [
+          {
+            "to": 7,
+            "when": "Either answer or a failed decision"
+          }
+        ]
+      },
+      {
+        "number": 6,
+        "name": "Done",
+        "steps": [],
+        "next": []
+      },
+      {
+        "number": 7,
+        "name": "Stopped",
+        "steps": [],
+        "next": []
+      }
+    ],
+    "commands": []
+  },
+  "promises": [
+    {
+      "id": "outline",
+      "text": "Every change of phase follows the outline, even on the final turn. Each step is allowed at that point, goes to the named role and refers only to earlier answers.",
+      "proven": true
+    },
+    {
+      "id": "start_order",
+      "text": "The run asks for a first draft exactly once, at the start.",
+      "proven": true
+    },
+    {
+      "id": "fresh_gate",
+      "text": "Every finished draft gets its own review. Earlier approvals do not carry over.",
+      "proven": true
+    },
+    {
+      "id": "repairs",
+      "text": "Each revision request links to the draft and its review outcome. The writer can revise twice.",
+      "proven": true
+    },
+    {
+      "id": "on_red",
+      "text": "If the reader approves, the draft goes to the approver. Otherwise the run requests a revision or, if none remain, asks a person what to do. A refusal or any answer to that last question ends the run without a result.",
+      "proven": true
+    },
+    {
+      "id": "independent_reviews",
+      "text": "A successful run needs approval from a reader who did not write or revise any draft.",
+      "proven": true
+    },
+    {
+      "id": "person_said_yes",
+      "text": "The last answer before the run returns a draft is a person choosing “Approve” for that draft.",
+      "proven": true
+    },
+    {
+      "id": "right_result",
+      "text": "A successful run returns the latest draft.",
+      "proven": true
+    },
+    {
+      "id": "frontier",
+      "text": "Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts.",
+      "proven": true
+    },
+    {
+      "id": "progress",
+      "text": "Each answer brings the run closer to its end. There are at most seven answers and eight orders, including the final order.",
+      "proven": true
+    }
+  ],
+  "proven": true,
+  "build": {
+    "source_sha256": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
+    "logic_sha256": "76e918c09b9a3810fbeab305eb15fe9d63bf3e6cd36c111c5c11b9ad118bd2ce",
+    "module_sha256": "2b7a1134a8d04dd6f12d06567d61b6eef8220b8e14185a71048a34b15bb0dd6e",
+    "compiler": "rustc 1.100.1",
+    "verus": "0.2026.12.20.7c69201",
+    "library": "0.1.0+20cce2d6b4fda3dbfa9706437d7075c96ede2512815ae178075b2ddffdcaf0dd",
+    "built_by": {
+      "type": "system"
+    },
+    "built_at": "2026-12-31T17:18:26.227965Z"
+  },
+  "examples": [
+    {
+      "example": "all_good",
+      "needs": {
+        "audience": "Example",
+        "facts": "Example",
+        "topic": "Example",
+        "words": 1
+      },
+      "graph": {
+        "contract": {
+          "version": 1,
+          "hash": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
+          "name": "Write a text"
+        },
+        "example": "all_good",
+        "partial": false,
+        "nodes": [
+          {
+            "id": "0",
+            "number": 0,
+            "kind": "start",
+            "name": "Start",
+            "wave": 0,
+            "state": "planned"
+          },
+          {
+            "id": "1",
+            "number": 1,
+            "step": 1,
+            "kind": "work",
+            "name": "Write a draft",
+            "wave": 1,
+            "ordered_in": 1,
+            "state": "planned",
+            "outcome": "done",
+            "role": "writer"
+          },
+          {
+            "id": "2",
+            "number": 2,
+            "step": 2,
+            "kind": "review",
+            "name": "Read the draft",
+            "wave": 2,
+            "ordered_in": 2,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reader",
+            "subject": {
+              "of": "1"
+            }
+          },
+          {
+            "id": "3",
+            "number": 3,
+            "step": 4,
+            "kind": "decide",
+            "name": "Approve the text",
+            "wave": 3,
+            "ordered_in": 4,
+            "state": "planned",
+            "outcome": "chosen",
+            "role": "approver",
+            "options": [
+              "Approve",
+              "Stop"
+            ],
+            "subject": {
+              "of": "1"
+            }
+          },
+          {
+            "id": "4",
+            "number": 4,
+            "kind": "end",
+            "name": "Done",
+            "wave": 4,
+            "ordered_in": 6,
+            "state": "planned",
+            "outcome": "done",
+            "subject": {
+              "of": "1"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "0",
+            "to": "1",
+            "kind": "order"
+          },
+          {
+            "from": "1",
+            "to": "2",
+            "kind": "result"
+          },
+          {
+            "from": "1",
+            "to": "3",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "3",
+            "kind": "order"
+          },
+          {
+            "from": "1",
+            "to": "4",
+            "kind": "result"
+          },
+          {
+            "from": "3",
+            "to": "4",
+            "kind": "order"
+          }
+        ]
+      }
+    },
+    {
+      "example": "changes_once",
+      "needs": {
+        "audience": "Example",
+        "facts": "Example",
+        "topic": "Example",
+        "words": 1
+      },
+      "graph": {
+        "contract": {
+          "version": 1,
+          "hash": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
+          "name": "Write a text"
+        },
+        "example": "changes_once",
+        "partial": false,
+        "nodes": [
+          {
+            "id": "0",
+            "number": 0,
+            "kind": "start",
+            "name": "Start",
+            "wave": 0,
+            "state": "planned"
+          },
+          {
+            "id": "1",
+            "number": 1,
+            "step": 1,
+            "kind": "work",
+            "name": "Write a draft",
+            "wave": 1,
+            "ordered_in": 1,
+            "state": "planned",
+            "outcome": "done",
+            "role": "writer"
+          },
+          {
+            "id": "2",
+            "number": 2,
+            "step": 2,
+            "kind": "review",
+            "name": "Read the draft",
+            "wave": 2,
+            "ordered_in": 2,
+            "state": "planned",
+            "outcome": "changes",
+            "role": "reader",
+            "subject": {
+              "of": "1"
+            }
+          },
+          {
+            "id": "3",
+            "number": 3,
+            "step": 3,
+            "kind": "work",
+            "name": "Revise the draft",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "done",
+            "role": "writer"
+          },
+          {
+            "id": "4",
+            "number": 4,
+            "step": 2,
+            "kind": "review",
+            "name": "Read the draft",
+            "wave": 4,
+            "ordered_in": 2,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reader",
+            "subject": {
+              "of": "3"
+            }
+          },
+          {
+            "id": "5",
+            "number": 5,
+            "step": 4,
+            "kind": "decide",
+            "name": "Approve the text",
+            "wave": 5,
+            "ordered_in": 4,
+            "state": "planned",
+            "outcome": "chosen",
+            "role": "approver",
+            "options": [
+              "Approve",
+              "Stop"
+            ],
+            "subject": {
+              "of": "3"
+            }
+          },
+          {
+            "id": "6",
+            "number": 6,
+            "kind": "end",
+            "name": "Done",
+            "wave": 6,
+            "ordered_in": 6,
+            "state": "planned",
+            "outcome": "done",
+            "subject": {
+              "of": "3"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "0",
+            "to": "1",
+            "kind": "order"
+          },
+          {
+            "from": "1",
+            "to": "2",
+            "kind": "result"
+          },
+          {
+            "from": "1",
+            "to": "3",
+            "kind": "after"
+          },
+          {
+            "from": "2",
+            "to": "3",
+            "kind": "after"
+          },
+          {
+            "from": "3",
+            "to": "4",
+            "kind": "result"
+          },
+          {
+            "from": "3",
+            "to": "5",
+            "kind": "result"
+          },
+          {
+            "from": "4",
+            "to": "5",
+            "kind": "order"
+          },
+          {
+            "from": "3",
+            "to": "6",
+            "kind": "result"
+          },
+          {
+            "from": "5",
+            "to": "6",
+            "kind": "order"
+          }
+        ]
+      }
+    }
+  ],
+  "source": {
+    "outline": "{\n  \"name\": \"Write a text\",\n  \"needs\": [\n    {\"name\":\"topic\", \"type\":\"text\", \"required\":true, \"about\":\"What should the text say?\"},\n    {\"name\":\"audience\", \"type\":\"text\", \"required\":false, \"about\":\"Who will read it?\"},\n    {\"name\":\"words\", \"type\":\"number\", \"required\":false, \"about\":\"About how many words?\"},\n    {\"name\":\"facts\", \"type\":\"text\", \"required\":false, \"about\":\"Facts and sources that must be right\"}\n  ],\n  \"roles\": [\n    {\"name\":\"writer\", \"about\":\"Writes and revises the text\"},\n    {\"name\":\"reader\", \"about\":\"Reads every version and checks the facts\", \"never\":[\"writer\",\"approver\"]},\n    {\"name\":\"approver\", \"about\":\"Approves the text\", \"person\":true}\n  ],\n  \"limits\": {\"steps\":8, \"at_once\":1, \"days\":7},\n  \"steps\": [\n    {\"number\":1, \"name\":\"Write a draft\", \"kind\":\"work\", \"role\":\"writer\",\n     \"gives\":[{\"name\":\"text\", \"type\":\"text\", \"required\":true}]},\n    {\"number\":2, \"name\":\"Read the draft\", \"kind\":\"review\", \"role\":\"reader\"},\n    {\"number\":3, \"name\":\"Revise the draft\", \"kind\":\"work\", \"role\":\"writer\",\n     \"gives\":[{\"name\":\"text\", \"type\":\"text\", \"required\":true}]},\n    {\"number\":4, \"name\":\"Approve the text\", \"kind\":\"decide\", \"role\":\"approver\",\n     \"options\":[\"Approve\", \"Stop\"], \"release\":\"Approve\"},\n    {\"number\":5, \"name\":\"Ask what to do\", \"kind\":\"decide\", \"role\":\"approver\",\n     \"options\":[\"Stop\", \"I continue by hand\"]}\n  ],\n  \"states\": [\n    {\"number\":1, \"name\":\"Writing\", \"phase\":\"Building\", \"steps\":[1], \"next\":[\n      {\"to\":2, \"when\":\"Draft ready\"},\n      {\"to\":7, \"when\":\"Writer could not finish the draft\"}]},\n    {\"number\":2, \"name\":\"Reviewing\", \"phase\":\"Checking\", \"steps\":[2], \"next\":[\n      {\"to\":3, \"when\":\"First or second review did not pass\"},\n      {\"to\":4, \"when\":\"Reader approves\"},\n      {\"to\":5, \"when\":\"Third review did not pass\"}]},\n    {\"number\":3, \"name\":\"Revising\", \"phase\":\"Repairing\", \"steps\":[3], \"next\":[\n      {\"to\":2, \"when\":\"Revision ready\"},\n      {\"to\":7, \"when\":\"Writer could not finish the revision\"}]},\n    {\"number\":4, \"name\":\"Awaiting approval\", \"phase\":\"Deciding\", \"steps\":[4], \"next\":[\n      {\"to\":6, \"when\":\"Person approves\"},\n      {\"to\":7, \"when\":\"Approval refused or failed\"}]},\n    {\"number\":5, \"name\":\"Asking what to do\", \"phase\":\"Asking\", \"steps\":[5], \"next\":[\n      {\"to\":7, \"when\":\"Either answer or a failed decision\"}]},\n    {\"number\":6, \"name\":\"Done\", \"steps\":[], \"next\":[]},\n    {\"number\":7, \"name\":\"Stopped\", \"steps\":[], \"next\":[]}\n  ],\n  \"commands\": []\n}\n",
+    "rust": "use crate::kit::*;\nuse crate::outline::*;\nuse crate::trace::*;\n#[cfg(verus_only)]\nuse vstd::prelude::*;\n\n#[cfg_attr(verus_only, verus_spec(out =>\n    ensures out.state == (State { phase, rounds }), out.orders@ == seq![order]\n))]\nfn issue(phase: Phase, rounds: Rounds, order: Order) -> Turn<State> {\n\tlet mut orders = Vec::new();\n\torders.push(order);\n\tTurn { state: State { phase, rounds }, orders }\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n    ensures initial(n, out)\n))]\npub fn start(n: Needs) -> Turn<State> {\n\tissue(Phase::Building, rounds(2), Order::Work { step: Step(1), role: Role(1), after: Vec::new() })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n    ensures reacts(n, s, e, out)\n))]\npub fn next(n: Needs, s: State, e: Event) -> Turn<State> {\n\tlet z = s.rounds;\n\tmatch s.phase {\n\t\tPhase::Building | Phase::Repairing => {\n\t\t\tif let What::Worked { .. } = e.what {\n\t\t\t\tif e.issued < 4_294_967_295 {\n\t\t\t\t\tlet b = Batch { of: e.order, test: None, first: OrderNo(e.issued + 1), second: None };\n\t\t\t\t\tlet review = Order::Review { step: Step(2), role: Role(2), of: e.order };\n\t\t\t\t\treturn issue(Phase::Checking(begin(b)), z, review);\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t\tPhase::Checking(g) => {\n\t\t\tlet x = record(g, &e);\n\t\t\tif !settled(x) {\n\t\t\t\treturn Turn { state: State { phase: Phase::Checking(x), rounds: z }, orders: Vec::new() };\n\t\t\t}\n\t\t\tlet of = x.b.of;\n\t\t\tif opens(x) {\n\t\t\t\treturn issue(Phase::Deciding(of), z, Order::Decide { step: Step(4), role: Role(3), of });\n\t\t\t}\n\t\t\tif let Some(more) = try_round(z) {\n\t\t\t\tlet mut after = Vec::new();\n\t\t\t\tafter.push(of);\n\t\t\t\tafter.push(x.b.first);\n\t\t\t\t#[cfg(verus_only)]\n\t\t\t\tproof! { assert(after@ =~= seq![of, x.b.first]); }\n\t\t\t\treturn issue(Phase::Repairing, more, Order::Work { step: Step(3), role: Role(1), after });\n\t\t\t}\n\t\t\treturn issue(Phase::Asking, z, Order::Decide { step: Step(5), role: Role(3), of });\n\t\t}\n\t\tPhase::Deciding(q) => {\n\t\t\tif let What::Decided { choice: 1, .. } = e.what {\n\t\t\t\treturn issue(Phase::Done, z, Order::End { outcome: Outcome::Done, of: Some(q) });\n\t\t\t}\n\t\t}\n\t\t_ => (),\n\t}\n\t// Both answers to the last question, refusal and failed work stop here.\n\tissue(Phase::Stopped, z, Order::End { outcome: Outcome::Stopped, of: None })\n}\n\n#[cfg(verus_only)]\nverus! {\npub open spec fn writing(t: Turn<State>, step: Step, after: Seq<OrderNo>) -> bool {\n\t&&& t.orders@.len() == 1\n\t&&& t.orders@[0] matches Order::Work { step: w, role, after: a }\n\t\t&& w == step && role == Role(1) && a@ == after\n}\n\npub open spec fn initial(n: Needs, t: Turn<State>) -> bool {\n\t&&& t.state.phase is Building\n\t&&& t.state.rounds == (Rounds { used: 0, limit: 2 })\n\t&&& writing(t, Step(1), seq![])\n}\n\npub open spec fn reacts(n: Needs, s: State, e: Event, t: Turn<State>) -> bool {\n\tlet p = t.state.phase;\n\tlet z = t.state.rounds;\n\tlet a = t.orders@;\n\tmatch s.phase {\n\t\told if (old is Building || old is Repairing) && e.what is Worked && e.issued < 4_294_967_295 => {\n\t\t\tlet b = Batch { of: e.order, test: None, first: OrderNo((e.issued + 1) as u32), second: None };\n\t\t\t&&& z == s.rounds && p == Phase::Checking(blank(b))\n\t\t\t&&& a == seq![Order::Review { step: Step(2), role: Role(2), of: e.order }]\n\t\t}\n\t\tPhase::Checking(g) => {\n\t\t\tlet x = put(g, e);\n\t\t\tlet of = x.b.of;\n\t\t\tif !complete(x) {\n\t\t\t\tz == s.rounds && p == Phase::Checking(x) && a.len() == 0\n\t\t\t} else if ready(x) {\n\t\t\t\tz == s.rounds && p == Phase::Deciding(of) && a == seq![question(ids().vote, of)]\n\t\t\t} else if let Some(more) = grant(s.rounds) {\n\t\t\t\tz == more && p is Repairing && writing(t, Step(3), seq![of, x.b.first])\n\t\t\t} else {\n\t\t\t\tz == s.rounds && p is Asking && a == seq![Order::Decide { step: Step(5), role: Role(3), of }]\n\t\t\t}\n\t\t}\n\t\tPhase::Deciding(q) if e.what matches What::Decided { choice: 1, .. } => {\n\t\t\t&&& z == s.rounds && p is Done\n\t\t\t&&& a == seq![Order::End { outcome: Outcome::Done, of: Some(q) }]\n\t\t}\n\t\t_ => {\n\t\t\t&&& z == s.rounds && p is Stopped\n\t\t\t&&& a == seq![Order::End { outcome: Outcome::Stopped, of: None }]\n\t\t}\n\t}\n}\n\n// One answer consumes the only outstanding order. Drafts and reviews\n// alternate, so their positions also give the number of revisions used.\nspec fn shape(t: Turn<State>, i: int) -> bool {\n\tlet a = t.orders@;\n\tlet z = t.state.rounds;\n\tlet phase_ok = match t.state.phase {\n\t\tphase if phase is Building || phase is Repairing => {\n\t\t\ti == 2 * z.used && (job(a[0], ids().make) || job(a[0], ids().fix))\n\t\t},\n\t\tPhase::Checking(g) => {\n\t\t\t&&& i == 2 * z.used + 1 && g.b.first.0 == i + 1\n\t\t\t&&& g.b.test is None && g.b.second is None && g.a is Pending\n\t\t\t&&& a == seq![Order::Review { step: Step(2), role: Role(2), of: g.b.of }]\n\t\t},\n\t\tPhase::Deciding(q) => a == seq![question(ids().vote, q)],\n\t\tPhase::Asking => a[0] is Decide,\n\t\tPhase::Done | Phase::Stopped => a[0] is End,\n\t\t_ => false,\n\t};\n\tphase_ok && a.len() == 1 && z.limit == 2 && z.used <= 2\n}\n\nproof fn serial(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures\n\t\tshape(r.t[i], i),\n\t\tsent(r.t, i).len() == i,\n\t\tsent(r.t, i + 1).len() == i + 1,\n\t\tsent(r.t, i + 1)[i] == r.t[i].orders@[0],\n\t\tforall|k: int| 0 <= k < i ==> (#[trigger] r.e[k]).order.0 == k + 1,\n\tdecreases i,\n{\n\tif i > 0 {\n\t\tlet j = i - 1;\n\t\tserial(r, j);\n\t\tevery_edge(model(), r, j);\n\t\tlet q = r.e[j].order.0 as int;\n\t\tif q < i {\n\t\t\tassert(r.e.take(j)[q - 1] == r.e[q - 1]);\n\t\t}\n\t\tassert(q == i);\n\t\tassert forall|k: int| 0 <= k < i implies (#[trigger] r.e[k]).order.0 == k + 1 by {\n\t\t\tif k < j { assert(r.e[k].order.0 == k + 1); }\n\t\t}\n\t\tif let Phase::Checking(g) = r.t[j].state.phase {\n\t\t\tassert(complete(put(g, r.e[j])));\n\t\t}\n\t}\n}\n\n// Recover the step, the answer to it and the actual transition at this index.\nproof fn transition(r: Trace, i: int)\n\trequires history(model(), r), (0 < i < r.t.len()),\n\tensures\n\t\tshape(r.t[i - 1], i - 1),\n\t\tr.e[i - 1].order.0 == i && r.e[i - 1].issued == i,\n\t\tfits(model(), r.h, r.t[i - 1].orders@[0], r.e[i - 1]),\n\t\treacts(r.n, r.t[i - 1].state, r.e[i - 1], r.t[i]),\n\t\tmade(ids(), r, i - 1) <==> r.e[i - 1].what is Worked,\n\t\tr.t[i - 1].state.phase matches Phase::Checking(g) ==> complete(put(g, r.e[i - 1])),\n{\n\tserial(r, i);\n\tserial(r, i - 1);\n\tevery_edge(model(), r, i - 1);\n}\n\n// A review immediately follows the work that supplied its subject.\nproof fn reading(r: Trace, i: int, g: Gate)\n\trequires history(model(), r), (0 <= i < r.t.len()), r.t[i].state.phase == Phase::Checking(g),\n\tensures\n\t\ti > 0, batch(ids(), r, i, g.b),\n\t\tlatest(ids(), r, i, g.b.of),\n\t\tg == blank(g.b),\n{\n\tif i > 0 { transition(r, i); }\n\tserial(r, i);\n\tassert(made(ids(), r, i - 1));\n}\n\n// The review and, if present, the vote cannot replace the draft.\nproof fn current(r: Trace, u: int, i: int, b: Batch)\n\trequires\n\t\thistory(model(), r), 0 < u < i < r.t.len(), batch(ids(), r, u, b),\n\t\tforall|k: int| u <= k < i ==> !#[trigger] made(ids(), r, k),\n\tensures live(ids(), r, i, b),\n{\n\tassert(made(ids(), r, u - 1));\n\tassert(latest(ids(), r, i, b.of));\n}\n\nproof fn fresh_fold(b: Batch, es: Seq<Event>)\n\trequires\n\t\tb.test is None, b.second is None,\n\t\tforall|k: int| 0 <= k < es.len() ==> (#[trigger] es[k]).order.0 < b.first.0,\n\tensures fold_gate(b, es) == blank(b),\n\tdecreases es.len(),\n{\n\tif es.len() > 0 {\n\t\tassert forall|k: int| 0 <= k < es.drop_last().len()\n\t\t\timplies (#[trigger] es.drop_last()[k]).order.0 < b.first.0 by {\n\t\t\tassert(es.drop_last()[k] == es[k]);\n\t\t}\n\t\tfresh_fold(b, es.drop_last());\n\t}\n}\n\nproof fn new_gate(r: Trace, i: int, g: Gate)\n\trequires history(model(), r), (0 <= i < r.t.len()), r.t[i].state.phase == Phase::Checking(g),\n\tensures g == fold_gate(g.b, r.e.take(i)),\n{\n\tserial(r, i);\n\treading(r, i, g);\n\tassert forall|k: int| 0 <= k < i implies (#[trigger] r.e.take(i)[k]).order.0 < g.b.first.0 by {\n\t\tassert(r.e.take(i)[k] == r.e[k]);\n\t}\n\tfresh_fold(g.b, r.e.take(i));\n}\n\n// The only answer since opening this review is the one that settles it.\nproof fn reviewed(r: Trace, i: int, g: Gate)\n\trequires history(model(), r), (0 < i < r.t.len()), r.t[i - 1].state.phase == Phase::Checking(g),\n\tensures\n\t\tbatch(ids(), r, i - 1, g.b),\n\t\tlive(ids(), r, i, g.b),\n\t\tg == fold_gate(g.b, r.e.take(i).drop_last()), !complete(g),\n\t\tfold_gate(g.b, r.e.take(i)) == put(g, r.e[i - 1]),\n\t\tready(put(g, r.e[i - 1])) ==> certified(g.b, r.e.take(i)),\n\t\t!ready(put(g, r.e[i - 1])) ==> red(ids(), r, i, g.b),\n{\n\ttransition(r, i);\n\treading(r, i - 1, g);\n\tcurrent(r, i - 1, i, g.b);\n\tnew_gate(r, i - 1, g);\n\tlet p = r.e.take(i);\n\tassert(p.drop_last() =~= r.e.take(i - 1));\n\tassert(fold_gate(g.b, p) == put(g, r.e[i - 1]));\n\tgate_law(g.b, p);\n}\n\n// A vote can only follow an approval of the subject of this review.\nproof fn voting(r: Trace, u: int, q: OrderNo)\n\trequires history(model(), r), 0 <= u < r.t.len(), r.t[u].state.phase == Phase::Deciding(q),\n\tensures\n\t\tu > 0,\n\t\tr.t[u - 1].state.phase matches Phase::Checking(g) && g.b.of == q\n\t\t\t&& batch(ids(), r, u - 1, g.b) && ready(put(g, r.e[u - 1]))\n\t\t\t&& certified(g.b, r.e.take(u)),\n\t\tgreen(ids(), r, u, q),\n{\n\tif u > 0 { transition(r, u); }\n\tif let Phase::Checking(g) = r.t[u - 1].state.phase {\n\t\treviewed(r, u, g);\n\t\tassert(live(ids(), r, u, g.b));\n\t}\n}\n\n// promise outline\npub proof fn outline(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_outline(model(), ids(), r, i),\n{\n\tserial(r, i);\n\tprogress(r, i);\n\tfrontier(r, i);\n\tstart_order(r, i);\n\tlet p = r.e.take(i);\n\tlet o = sent(r.t, i + 1);\n\tassert forall|q: int| #[trigger] pending(o, p, q) implies q == i + 1 by {\n\t\tif q <= i { assert(p[q - 1] == r.e[q - 1]); }\n\t}\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tserial(r, i - 1);\n\t\tassert(p[i - 1] == r.e[i - 1]);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\treading(r, i - 1, g);\n\t\t\tassert(p[i - 2] == r.e[i - 2]);\n\t\t}\n\t\tif let Order::End { outcome: Outcome::Done, .. } = r.t[i].orders@[0] {\n\t\t\tright_result(r, i);\n\t\t\tif let Phase::Deciding(q) = r.t[i - 1].state.phase {\n\t\t\t\tvoting(r, i - 1, q);\n\t\t\t\ttransition(r, i - 1);\n\t\t\t\tassert(p[i - 2] == r.e[i - 2]);\n\t\t\t\tassert(p[i - 3] == r.e[i - 3]);\n\t\t\t}\n\t\t}\n\t}\n}\n\n// promise start_order\npub proof fn start_order(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_start_order(model(), ids(), r, i),\n{\n\tif i > 0 { transition(r, i); }\n}\n\n// promise fresh_gate\npub proof fn fresh_gate(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_fresh_gate(model(), ids(), r, i),\n{\n\tif i > 0 { transition(r, i); }\n\tif let Phase::Checking(g) = r.t[i].state.phase {\n\t\treading(r, i, g);\n\t\tnew_gate(r, i, g);\n\t\tassert(batch(ids(), r, i, g.b));\n\t}\n}\n\n// promise repairs\npub proof fn repairs(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_repairs(model(), ids(), r, i),\n\tdecreases i,\n{\n\tserial(r, i);\n\tlet o = sent(r.t, i + 1);\n\tassert(o.drop_last() =~= sent(r.t, i));\n\tif i > 0 {\n\t\trepairs(r, i - 1);\n\t\ttransition(r, i);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\treviewed(r, i, g);\n\t\t}\n\t} else {\n\t\tassert(count(sent(r.t, i), ids().fix) == 0);\n\t}\n}\n\n// promise on_red\npub proof fn on_red(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_on_red(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tassert(r.e.take(i).last() == r.e[i - 1]);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\treviewed(r, i, g);\n\t\t}\n\t\t// A decision consumes the last unit of rank.\n\t\toutline(r, i);\n\t\tserial(r, i - 1);\n\t\tright_result(r, i);\n\t\tprogress(r, i);\n\t\tfrontier(r, i);\n\t}\n}\n\n// promise independent_reviews\npub proof fn independent_reviews(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_independent_reviews(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tright_result(r, i);\n\t\tlet u = i - 1;\n\t\tif let Phase::Deciding(q) = r.t[u].state.phase {\n\t\t\tvoting(r, u, q);\n\t\t\ttransition(r, u);\n\t\t\tif let Phase::Checking(g) = r.t[u - 1].state.phase {\n\t\t\t\tlet b = g.b;\n\t\t\t\tcurrent(r, u - 1, i, b);\n\t\t\t\tlet h = r.h;\n\t\t\t\tlet a = (h.actor)(b.first);\n\t\t\t\tlet v = ids().review.1;\n\t\t\t\tlet by = (h.number)(who(model(), h, v, a));\n\t\t\t\tlet review = What::Reviewed { of: q, approved: true, by };\n\t\t\t\tassert(r.e[u - 1].what == review);\n\t\t\t\tassert(r.e.take(i)[u - 1] == r.e[u - 1]);\n\t\t\t\tseen_iff(r.e.take(i), b.first, review);\n\t\t\t\tassert(seen(r.e.take(i)).contains((b.first, review)));\n\t\t\t\tassert(certified(b, r.e.take(i)));\n\t\t\t\tassert forall|j: int| 0 <= j < i && #[trigger] made(ids(), r, j)\n\t\t\t\t\timplies h.filled.contains(((h.actor)(r.e[j].order), Role(1))) by {\n\t\t\t\t\tevery_edge(model(), r, j);\n\t\t\t\t}\n\t\t\t\tassert(live(ids(), r, i, b));\n\t\t\t}\n\t\t}\n\t}\n}\n\n// promise person_said_yes\npub proof fn person_said_yes(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_person_said_yes(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tright_result(r, i);\n\t\tlet u = i - 1;\n\t\tif let Phase::Deciding(q) = r.t[u].state.phase {\n\t\t\tvoting(r, u, q);\n\t\t\tserial(r, u);\n\t\t\tassert(edge(model(), r, u));\n\t\t\tassert(decision_target(r.h, r.e.take(u), q, r.e[u].order));\n\t\t\tif release(ids(), r.t[i].orders@[0]) {\n\t\t\t\tassert(uses(ids(), r.t[i].orders@[0], q));\n\t\t\t}\n\t\t}\n\t}\n}\n\n// promise right_result\npub proof fn right_result(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_right_result(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tlet u = i - 1;\n\t\tif let Phase::Deciding(q) = r.t[u].state.phase {\n\t\t\tvoting(r, u, q);\n\t\t\ttransition(r, u);\n\t\t\tif let Phase::Checking(g) = r.t[u - 1].state.phase {\n\t\t\t\tcurrent(r, u - 1, i, g.b);\n\t\t\t}\n\t\t}\n\t}\n}\n\n// promise frontier\npub proof fn frontier(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_frontier(model(), ids(), r, i),\n{\n\tserial(r, i);\n\tlet o = sent(r.t, i + 1);\n\tlet p = r.e.take(i);\n\tassert forall|q: int| #[trigger] pending(o, p, q) implies q == i + 1 by {\n\t\tif q <= i { assert(p[q - 1] == r.e[q - 1]); }\n\t}\n\tif o[i] is End {\n\t\tif i > 0 { transition(r, i); }\n\t\tif i < r.e.len() { every_edge(model(), r, i); }\n\t} else {\n\t\tassert forall|k: int| 0 <= k < p.len() implies (#[trigger] p[k]).order.0 != i + 1 by {\n\t\t\tassert(p[k] == r.e[k]);\n\t\t}\n\t\tassert(pending(o, p, i + 1));\n\t}\n}\n\n// promise progress\npub proof fn progress(r: Trace, i: int)\n\trequires history(model(), r), (0 <= i < r.t.len()),\n\tensures claim_progress(model(), ids(), r, i),\n\tdecreases i,\n{\n\tserial(r, i);\n\tif i > 0 {\n\t\ttransition(r, i);\n\t\tprogress(r, i - 1);\n\t}\n}\n}\n"
+  },
+  "published_by": {
+    "type": "system"
+  },
+  "published_at": "2026-12-31T17:18:20.711405Z"
+}

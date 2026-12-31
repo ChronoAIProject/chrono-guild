@@ -524,6 +524,18 @@ impl<'a> Cx<'a> {
 		self.may_act(agent, connection).await
 	}
 
+	pub async fn effective_owner(&mut self, owner: AgentOwner) -> Result<AgentOwner, Fault> {
+		if owner == AgentOwner::Workspace
+			&& let Owner::Person(subject) = &self.workspace().workspace.owner
+		{
+			let key = within(&self.workspace_id(), subject);
+			if let Some(doc) = self.tx.get::<MemberDoc>(&key).await? {
+				return Ok(AgentOwner::Member(doc.member.id));
+			}
+		}
+		Ok(owner)
+	}
+
 	/// The subject in NyxID that answers for the agent.
 	pub async fn owner_subject(&mut self, owner: &AgentOwner) -> Result<Option<String>, Fault> {
 		Ok(match owner {

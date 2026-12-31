@@ -13,6 +13,7 @@ Start with [how work moves](spec/README.md). Pick the part you want to change.
 | Types, HTTP operations, events, and work states | [guild-contract](crates/guild-contract/src/) |
 | Workflow orders, frames, gates, and history proofs | [guild-contract-kit](crates/guild-contract-kit/src/) |
 | Check a contract and build its module | [contract-builder](crates/contract-builder/src/) |
+| Add or update a built-in contract | [contracts/built-in/](contracts/built-in/) and [the guide](docs/contract-builder.md#add-a-built-in-contract) |
 | Handlers, storage, background work, and the mock | [guild-service](crates/guild-service/src/) |
 | Shared counters, caches, and wake-ups | [guild-valkey](crates/guild-valkey/src/) |
 | Rust calls, delivery, and retries | [guild-client](crates/guild-client/src/) |

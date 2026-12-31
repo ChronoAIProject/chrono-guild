@@ -93,7 +93,7 @@
 					"SendParcel": {
 						"type": "object",
 						"properties": {
-							"note": { "type": "string", "maxLength": 100 },
+							"note": { "type": "string", "maxLength": 100, "x-max-bytes": 200 },
 							"to": { "type": "string", "pattern": "^to_" },
 							"copies": { "type": "integer", "format": "uint32" },
 							"priority": { "$ref": "#/components/schemas/Priority" },
@@ -286,7 +286,7 @@
 						"schemas": {
 							"SendParcel": {
 								"properties": {
-									"note": { "minLength": 1, "maxLength": 20 },
+									"note": { "minLength": 1, "maxLength": 20, "x-max-bytes": 40 },
 									"color": { "type": "string" },
 									"tags": { "items": { "maxLength": 5 }, "minItems": 1, "maxItems": 8 },
 									"extra": { "additionalProperties": { "type": "string" }, "propertyNames": { "maxLength": 8 }, "maxProperties": 8 }
@@ -303,6 +303,7 @@
 				"sendParcel, header `Idempotency-Key`: is required now",
 				"SendParcel.note: has a higher `minLength` now, 1",
 				"SendParcel.note: has a lower `maxLength` now, 20",
+				"SendParcel.note: has a lower `x-max-bytes` now, 40",
 				"SendParcel.tags: has a higher `minItems` now, 1",
 				"SendParcel.tags: has a lower `maxItems` now, 8",
 				"SendParcel.tags: has a lower `maxLength` now, 5",

@@ -11,6 +11,32 @@ const CONFIRM: &str = include_str!("../../../../contracts/builder/tests/confirm/
 
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
+fn readable_state_names_keep_the_proofs_and_examples() {
+	let mut o = outline::parse(CONFIRM).unwrap();
+	let original = outline::generate(&o);
+	for s in &mut o.states {
+		s.phase = Some(s.name.clone());
+		s.name = if s.name == "Building" { "Writing".into() } else { format!("Stage {}", s.number) };
+	}
+	let json = serde_json::to_string_pretty(&o).unwrap();
+	let rust = include_str!("../../../../contracts/builder/tests/confirm/contract.rs");
+	let dir = source_dir(&json, rust);
+	let (v, _) = built(build(dir.path()).unwrap());
+	assert_eq!(outline::generate(&v.outline), original);
+	assert_eq!(v.outline.states[1].name, "Writing");
+	assert!(v.proven && v.promises.len() == 12 && v.promises.iter().all(|p| p.proven));
+	assert_eq!(v.examples.len(), 2);
+	for example in &v.examples {
+		assert_eq!(example.graph.nodes[2].ordered_in, Some(2));
+		assert_eq!(example.graph.nodes.last().unwrap().name, "Stage 10");
+	}
+	o.states[1].steps.clear();
+	let p = outline::ids(&o, &mut promises(rust).unwrap()).unwrap_err();
+	assert!(p.text.contains("Writing") && !p.text.contains("Building"), "{p:?}");
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
 fn missing_safety_vote_transition_fails_the_outline_proof() {
 	// The examples always pass the safety check. A negative answer needs this edge.
 	let mut o = outline::parse(CONFIRM).unwrap();
@@ -241,6 +267,21 @@ fn parallel_gate_and_confirmation_in_the_engine() {
 	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/confirm")).unwrap());
 	assert!(v.proven && v.promises.len() == 12 && v.promises.iter().all(|p| p.proven));
 	assert_eq!(v.examples.len(), 2);
+	for e in &v.examples {
+		let nodes = &e.graph.nodes;
+		let mut steps = vec![1, 2, 3, 5, 5];
+		if e.example == ExampleKind::ChangesOnce {
+			steps.extend([6, 3, 5, 5]);
+		}
+		steps.extend([7, 8, 9, 10]);
+		assert_eq!(nodes.len(), steps.len() + 2);
+		assert_eq!(nodes[0].step, None);
+		assert_eq!(nodes.last().unwrap().step, None);
+		assert!(nodes.iter().all(|n| n.version.is_none()));
+		for (node, step) in nodes[1..].iter().zip(steps) {
+			assert_eq!(node.step, Some(step), "order {}", node.number);
+		}
+	}
 	inspect(&wasm);
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();

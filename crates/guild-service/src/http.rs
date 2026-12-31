@@ -56,7 +56,7 @@ use crate::{
 	views, waits, work, work_stats,
 };
 
-pub use crate::contracts::CALLS as UNAVAILABLE;
+pub use crate::contracts::RUN_CALLS as UNAVAILABLE;
 
 /// The contract and the commit of this build.
 pub static VERSION: LazyLock<String> = LazyLock::new(|| {
@@ -159,6 +159,15 @@ operations! {
 	"createAgent" => org::create_agent,
 	"archiveAgent" => org::archive_agent,
 	"restoreAgent" => org::restore_agent,
+	"listBuiltInContracts" => contracts::list_built_in_contracts,
+	"listContracts" => contracts::list_contracts,
+	"createContract" => contracts::create_contract,
+	"getContract" => contracts::get_contract,
+	"listContractVersions" => contracts::list_versions,
+	"publishContractVersion" => contracts::publish,
+	"getContractVersion" => contracts::get_version,
+	"approveContract" => contracts::approve,
+	"revokeContractApproval" => contracts::revoke,
 	"listWorkItems" => work::list_work_items,
 	"createWorkItem" => work::create_work_item,
 	"getWorkItem" => work::get_work_item,
@@ -269,7 +278,7 @@ pub fn router(app: Shared) -> Router {
 			Method::Delete => MethodFilter::DELETE,
 		};
 		// A normal write can store even a refusal for replay or audit.
-		if UNAVAILABLE.contains(&operation.id) {
+		if UNAVAILABLE.contains(&operation.id) || (!app.contracts && operation.tag == "Contracts") {
 			return router.route(operation.path, on(method, contracts::unavailable));
 		}
 		let serve = move |State(app): State<Shared>, path: RawPathParams, request: Request| async move {
@@ -855,6 +864,9 @@ async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 			_ => {}
 		}
 	}
+	if matches!(operation.id, "createContract" | "publishContractVersion") {
+		return contracts::author(cx).await.map(drop);
+	}
 	let least = match operation.access {
 		// It makes the caller a member, and tells no more than the workspace that they joined.
 		Access::Subject => return Ok(()),
@@ -914,6 +926,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		"runtime_id",
 		"department_id",
 		"project_id",
+		"contract_id",
 		"trigger_id",
 		"ask_id",
 		"work_item_id",

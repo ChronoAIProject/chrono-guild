@@ -12332,7 +12332,7 @@
           "Contracts"
         ],
         "summary": "Create a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12625,7 +12625,7 @@
           "Contracts"
         ],
         "summary": "Publish a version of a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -19661,6 +19661,27 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
+            "description": "The order number in the run.",
+            "maximum": 4294967295
+          },
+          "step": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "The step number in the outline.",
+            "maximum": 4294967295
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "The contract version that gave this order.",
             "maximum": 4294967295
           },
           "kind": {
@@ -27328,7 +27349,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ExpectedValue"
-            }
+            },
+            "maxItems": 30
           },
           "run": {
             "type": [
@@ -27374,6 +27396,14 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 100
+          },
+          "phase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The library block to use when its name differs from the state’s name.",
             "maxLength": 100
           },
           "steps": {
@@ -27448,6 +27478,14 @@
         "properties": {
           "source_sha256": {
             "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "logic_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "SHA-256 of the files the prover checked, including the library, generated tables and wrappers, and author’s file.",
             "pattern": "^[0-9a-f]{64}$"
           },
           "module_sha256": {
@@ -27655,6 +27693,27 @@
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
+            "description": "The order number in the run, or zero for the start.",
+            "maximum": 4294967295
+          },
+          "step": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "The step number in the outline. Absent at the start and end.",
+            "maximum": 4294967295
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "The version that gave this order, if different from the graph’s version.",
             "maximum": 4294967295
           },
           "kind": {
@@ -27940,11 +27999,22 @@
               "command": {
                 "type": "string"
               },
+              "argv_sha256": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{64}$"
+              },
               "exit_code": {
                 "type": "integer",
                 "format": "uint32",
                 "minimum": 0,
                 "maximum": 4294967295
+              },
+              "timed_out": {
+                "type": "boolean",
+                "description": "Only true if the agent stopped the command at its time limit. Exit code 124 alone does not imply a timeout."
               },
               "duration_ms": {
                 "type": "integer",
@@ -27956,6 +28026,15 @@
                 "type": "string",
                 "description": "Over the raw bytes of standard output and standard error in the order they arrived.",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "output_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0,
+                "maximum": 9007199254740991
               },
               "commit": {
                 "type": [
@@ -28261,7 +28340,7 @@
       },
       "CreateContract": {
         "type": "object",
-        "description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+        "description": "Send `built_in` alone or `outline` and `source` together. Guild refuses an empty object, either file alone, or any file with `built_in`. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
         "additionalProperties": false,
         "properties": {
           "built_in": {
@@ -28272,11 +28351,11 @@
           },
           "outline": {
             "type": "string",
-            "maxLength": 32768
+            "x-max-bytes": 32768
           },
           "source": {
             "type": "string",
-            "maxLength": 98304
+            "x-max-bytes": 98304
           }
         }
       },
@@ -28642,15 +28721,19 @@
         ]
       },
       "ChainKind": {
-        "type": "string",
-        "enum": [
-          "started",
-          "event",
-          "turn",
-          "moved",
-          "stopped",
-          "continued",
-          "ended"
+        "oneOf": [
+          {
+            "type": "string",
+            "enum": [
+              "started",
+              "event",
+              "turn",
+              "moved",
+              "stopped",
+              "continued",
+              "ended"
+            ]
+          }
         ],
         "description": "This list can grow in v1."
       },

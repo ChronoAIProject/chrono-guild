@@ -14,7 +14,7 @@ VERSION = r"1\.(\d+)\.(\d+)(?:-draft\.(\d+))?"
 CHANGES = "**What you must change**"
 
 LEAST = ("minLength", "minItems", "minimum")
-MOST = ("maxLength", "maxItems", "maxProperties", "maximum")
+MOST = ("maxLength", "maxItems", "maxProperties", "maximum", "x-max-bytes")
 SAME = ("format", "pattern")
 # What a number can be at most, if the contract does not say it.
 HIGHEST = {"uint32": 2**32 - 1}

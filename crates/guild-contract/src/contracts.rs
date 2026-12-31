@@ -92,6 +92,10 @@ pub struct Promise {
 pub struct BuildRecord {
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub source_sha256: String,
+	/// SHA-256 of the files the prover checked, including the library, generated tables and wrappers, and author’s file.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+	pub logic_sha256: Option<String>,
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub module_sha256: String,
 	#[schemars(length(max = 100))]
@@ -203,6 +207,7 @@ pub struct StepOutline {
 	#[schemars(length(min = 1, max = 64), regex(pattern = "^[a-z0-9_]+$"))]
 	pub role: Option<String>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 30))]
 	pub gives: Vec<ExpectedValue>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
@@ -218,15 +223,41 @@ pub struct StepOutline {
 
 growing_enum!(StepKind { Work, Check, Review, Decide });
 
+/// Library blocks that a state can select by phase or by name.
+pub const LIBRARY_PHASES: &[&str] = &[
+	"Planning",
+	"Building",
+	"Checking",
+	"Repairing",
+	"Deciding",
+	"Merging",
+	"Asking",
+	"Done",
+	"Stopped",
+	"Weighing",
+	"Confirming",
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StateOutline {
 	#[schemars(range(min = 1))]
 	pub number: u32,
 	#[schemars(length(max = 100))]
 	pub name: String,
+	/// The library block to use when its name differs from the state’s name.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 100))]
+	pub phase: Option<String>,
 	#[schemars(inner(range(min = 1)))]
 	pub steps: Vec<u32>,
 	pub next: Vec<Follow>,
+}
+
+impl StateOutline {
+	pub fn library_phase(&self) -> Option<&str> {
+		let phase = self.phase.as_deref().unwrap_or(&self.name);
+		LIBRARY_PHASES.contains(&phase).then_some(phase)
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -262,6 +293,9 @@ pub struct ApproveContract {
 	pub checks: BTreeMap<String, AgentId>,
 }
 
+pub const MAX_OUTLINE_BYTES: usize = 32 * 1024;
+pub const MAX_CONTRACT_BYTES: usize = 96 * 1024;
+
 /// Choose a built-in contract or send both files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -279,12 +313,12 @@ impl JsonSchema for CreateContract {
 	fn json_schema(_: &mut SchemaGenerator) -> Schema {
 		json_schema!({
 			"type": "object",
-			"description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+			"description": "Send `built_in` alone or `outline` and `source` together. Guild refuses an empty object, either file alone, or any file with `built_in`. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
 			"additionalProperties": false,
 			"properties": {
 				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" },
-				"outline": { "type": "string", "maxLength": 32_768 },
-				"source": { "type": "string", "maxLength": 98_304 }
+				"outline": { "type": "string", "x-max-bytes": MAX_OUTLINE_BYTES },
+				"source": { "type": "string", "x-max-bytes": MAX_CONTRACT_BYTES }
 			}
 		})
 	}
@@ -387,7 +421,16 @@ pub struct WorkItemContract {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkItemStep {
 	pub run_item_id: WorkItemId,
+	/// The order number in the run.
 	pub number: u32,
+	/// The step number in the outline.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
+	pub step: Option<u32>,
+	/// The contract version that gave this order.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
+	pub version: Option<u32>,
 	pub kind: StepKind,
 	#[schemars(length(max = 200))]
 	pub name: String,
@@ -435,7 +478,16 @@ pub struct GraphRun {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GraphNode {
 	pub id: String,
+	/// The order number in the run, or zero for the start.
 	pub number: u32,
+	/// The step number in the outline. Absent at the start and end.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
+	pub step: Option<u32>,
+	/// The version that gave this order, if different from the graph’s version.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
+	pub version: Option<u32>,
 	pub kind: NodeKind,
 	pub name: String,
 	pub wave: u32,
@@ -502,11 +554,19 @@ pub enum Evidence {
 	},
 	Check {
 		command: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+		argv_sha256: Option<String>,
 		exit_code: u32,
+		/// Only true if the agent stopped the command at its time limit. Exit code 124 alone does not imply a timeout.
+		#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+		timed_out: bool,
 		duration_ms: u64,
 		/// Over the raw bytes of standard output and standard error in the order they arrived.
 		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 		output_sha256: String,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		output_bytes: Option<u64>,
 		/// The full id of the commit that the command ended on. Absent if it ran outside a repository.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
@@ -567,7 +627,21 @@ pub struct ChainEntry {
 	pub erased: bool,
 }
 
-growing_enum!(ChainKind { Started, Event, Turn, Moved, Stopped, Continued, Ended });
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainKind {
+	Started,
+	Event,
+	Turn,
+	Moved,
+	Stopped,
+	Continued,
+	Ended,
+	/// The entry hash includes the exact text of the kind.
+	#[serde(untagged)]
+	#[schemars(skip, !untagged)]
+	Unknown(String),
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Verification {

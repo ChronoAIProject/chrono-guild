@@ -228,12 +228,14 @@ pub proof fn check_{id}(r: Trace, i: int)
 	let engine = Engine::new().map_err(io::Error::other)?;
 	let loaded = engine.load(&module).map_err(error)?;
 	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;
+	let identity = tools::identity(&files, &adapter);
 	v.build = Some(BuildRecord {
 		source_sha256: v.hash.clone(),
+		logic_sha256: Some(identity.logic_sha256),
 		module_sha256: hex::encode(loaded.sha256()),
 		compiler: format!("rustc {}", tools::RUST),
 		verus: tools::VERUS.into(),
-		library: tools::identity(&files, &adapter),
+		library: identity.library,
 		built_by: Actor::System,
 		built_at: Timestamp(jiff::Timestamp::now()),
 	});

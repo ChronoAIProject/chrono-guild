@@ -120,7 +120,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
-| `GUILD_CONTRACTS` | No | Off by default, including in the mock. All [contract calls](../spec/contracts.md) return `404 not_found` in this build, even when set to `true`. They store nothing |
+| `GUILD_CONTRACTS` | No | Off by default, including in the mock. Enable [contract storage and approval](../spec/contracts.md) only after every replica runs a build that supports them. The six run calls still return `404 not_found` |
 | `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys and wrong sign-ins on the web board](#limits) |
