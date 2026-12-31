@@ -81,7 +81,9 @@ fn describe(
 		let name = &item.step.as_ref().ok_or_else(invalid)?.name;
 		details.push_str(&format!("\n\nAbout the result of order {}, {name}.", subject.of));
 		if let Some(failure) = &item.failure {
-			details.push_str(&format!("\n\n{name} failed: {}", failure.message));
+			details.push_str(&format!("\n\n{name} failed:{}", goal::quote(&failure.message)));
+		} else if item.status == Status::Canceled {
+			details.push_str(&format!("\n\n{name} was canceled."));
 		}
 	}
 	if let Some(commit) = &subject.commit {

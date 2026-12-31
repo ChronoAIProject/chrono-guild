@@ -316,7 +316,7 @@ impl JsonSchema for CreateContract {
 			"description": "Send `built_in` alone or `outline` and `source` together. Guild refuses an empty object, either file alone, or any file with `built_in`. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
 			"additionalProperties": false,
 			"properties": {
-				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" },
+				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_][a-z0-9_-]*$" },
 				"outline": { "type": "string", "x-max-bytes": MAX_OUTLINE_BYTES },
 				"source": { "type": "string", "x-max-bytes": MAX_CONTRACT_BYTES }
 			}
