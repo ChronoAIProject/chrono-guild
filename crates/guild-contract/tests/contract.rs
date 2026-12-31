@@ -361,6 +361,11 @@ fn contract_requests_have_their_lower_bounds() {
 	assert_eq!(schema("MoveContractRun")["to_version"]["minimum"], 1);
 	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_-]+$");
 	assert_eq!(schema("CreateContract")["built_in"]["maxLength"], 64);
+	for (file, bytes) in [("outline", 32_768), ("source", 98_304)] {
+		let field = &schema("CreateContract")[file];
+		assert_eq!(field["x-max-bytes"], bytes);
+		assert!(field.get("maxLength").is_none());
+	}
 	for (name, field) in [("StepOutline", "options"), ("GraphNode", "options"), ("Need", "choices")] {
 		assert_eq!(schema(name)[field]["items"]["minLength"], 1, "{name}.{field}");
 	}
@@ -891,9 +896,11 @@ fn everything_that_a_caller_sends_has_a_highest_size() {
 		let fixed = ["enum", "const", "pattern"];
 		assert!(!is("integer") || has(&["maximum"]), "a number without `maximum`: {place}");
 		assert!(!is("array") || has(&["maxItems"]), "a list without `maxItems`: {place}");
-		let ends =
-			has(&["maxLength"]) || has(&fixed) || schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
-		assert!(!is("string") || ends, "a text without `maxLength`: {place}");
+		let ends = has(&["maxLength"])
+			|| schema["x-max-bytes"].as_u64().is_some_and(|n| n > 0)
+			|| has(&fixed)
+			|| schema["format"].as_str().is_some_and(|it| it.starts_with("date"));
+		assert!(!is("string") || ends, "a text without a size limit: {place}");
 		for (name, inner) in schema["properties"].as_object().into_iter().flatten() {
 			look(inner, root, &format!("{place}.{name}"), seen);
 		}
