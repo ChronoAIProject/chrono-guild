@@ -332,7 +332,7 @@ impl Worktree {
 		}
 	}
 
-	/// A check without an id uses the base. If the command does the checkout, only read the requested id.
+	/// Without a requested id, only the agent's repository can supply a base.
 	pub async fn target(
 		&self,
 		base: &str,
@@ -370,19 +370,32 @@ impl Worktree {
 			// A kept checkout. Do not overwrite local changes or delete build products.
 			let copy = self.registered(repository).await?.ok_or(WrongFolder)?;
 			copy.check()?;
-			let args =
-				["-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", "--no-overwrite-ignore", id];
+			let args = [
+				"-c",
+				"core.sparseCheckout=false",
+				"checkout",
+				"--quiet",
+				"--detach",
+				"--no-recurse-submodules",
+				"--no-overwrite-ignore",
+				id,
+			];
 			output(copy.command(&args), "checkout", &[]).await?;
 			// Git can carry local edits across a checkout. Never run a check on those edits.
-			let diff = copy.command(&["diff", "--quiet", "--no-ext-diff", "HEAD", "--"]);
+			let diff = copy.command(&["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"]);
 			output(diff, "diff", &[]).await.map_err(|_| "The checkout has local changes or cannot be read")?;
 			Some(copy)
 		} else {
 			let mut add =
 				command(repository, &["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach"]);
-			if kept && self.place(repository).await?.is_some() {
+			if kept && let Some(place) = self.place(repository).await? {
 				// Replace just this missing worktree registration. Keep the lock on the empty directory.
 				add.arg("--force");
+				if std::fs::read_to_string(place.join("locked"))
+					.is_ok_and(|reason| reason.trim_end_matches(['\r', '\n']) == "initializing")
+				{
+					add.arg("--force");
+				}
 			}
 			add.arg(&self.path).arg(id);
 			output(add, "worktree add", &[]).await?;
@@ -715,6 +728,26 @@ mod tests {
 		assert_eq!(run(&tree.path, &["rev-parse", "HEAD"]).await, id);
 		assert!(away.join("gitdir").is_file());
 		assert_eq!(worktrees(&place.repository).await.unwrap().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn an_empty_kept_folder_can_resume_an_interrupted_checkout() {
+		let place = Place::new().await;
+		let tree = Worktree::new(place.folder.join("kept"), Some(&place.repository), "test");
+		let id = run(&place.repository, &["rev-parse", "HEAD"]).await;
+		std::fs::create_dir(&tree.path).unwrap();
+		let copy = tree.checkout(Some(&id), true).await.unwrap().unwrap();
+		std::fs::remove_file(tree.path.join("README.md")).unwrap();
+		std::fs::remove_file(tree.path.join(".git")).unwrap();
+		std::fs::remove_file(copy.place.join("index")).unwrap();
+		let lock = copy.place.join("locked");
+		std::fs::write(&lock, "reserved\n").unwrap();
+		assert!(tree.checkout(Some(&id), true).await.is_err());
+		assert_eq!(std::fs::read_to_string(&lock).unwrap(), "reserved\n");
+		std::fs::write(&lock, "initializing\n").unwrap();
+		let copy = tree.checkout(Some(&id), true).await.unwrap().unwrap();
+		assert!(!copy.place.join("locked").exists());
+		assert_eq!(std::fs::read_to_string(tree.path.join("README.md")).unwrap(), "Hello\n");
 	}
 
 	#[tokio::test]

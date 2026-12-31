@@ -120,7 +120,12 @@ impl Check {
 			}
 		}
 		process.env("GIT_NO_REPLACE_OBJECTS", "1");
-		process.env(COMMAND_TAG, tag).env("CHECK_COMMIT", target.unwrap_or_default()).envs(self.variables);
+		process.env(COMMAND_TAG, tag).envs(self.variables);
+		if let Some(id) = target {
+			process.env("CHECK_COMMIT", id);
+		} else {
+			process.env_remove("CHECK_COMMIT");
+		}
 		process.args(&argv[1..]).stdin(Stdio::null());
 		process
 	}
@@ -172,11 +177,7 @@ impl Working<'_> {
 		};
 		let path = command.folder.as_ref().unwrap_or(&self.worktree.path);
 		let own_checkout = command.checkout == Checkout::Command;
-		let repository = self
-			.agent
-			.repository
-			.as_deref()
-			.or_else(|| (own_checkout && path.join(".git").exists()).then_some(path.as_path()));
+		let repository = self.agent.repository.as_deref();
 		if !own_checkout && check.commit.is_some() && repository.is_none() {
 			return self.fail_check("not_a_check", "A commit needs a repository.", false).await;
 		}

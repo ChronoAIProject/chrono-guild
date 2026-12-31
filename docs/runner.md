@@ -186,7 +186,7 @@ Give this agent a work item with an `input` like this one.
 
 - `run` names one of this agent’s commands. The runner ignores the title, goal, comments and messages. It passes every question, review and choice of worker to a person at once.
 - `with` is optional. Give up to 20 names that match `^[a-z][a-z0-9_]{0,63}$`. The command gets them in capitals as `CHECK_WITH_SUITE`, `CHECK_WITH_REPEAT` and `CHECK_WITH_VERBOSE`. A value is up to 1000 characters of text without a zero byte, a boolean written as `true` or `false`, or a number exactly as written in JSON. For example, `1e5` stays `1e5`. If a program cannot read long numbers, send them as text.
-- `commit` is optional. Give the full id in 40 or 64 lowercase hexadecimal digits. Without it the runner uses `base`. The program gets the requested id or the id of the base in `CHECK_COMMIT`, or an empty string if there is neither.
+- `commit` is optional. Give the full id in 40 or 64 lowercase hexadecimal digits. The program gets that id in `CHECK_COMMIT`. If you leave out `commit`, the runner reads `base` in the agent's `repository` and passes its id instead. Without either `commit` or `repository`, the runner leaves `CHECK_COMMIT` unset.
 
 Text from Guild never becomes part of the command line. Treat the variables and the files as untrusted. The runner removes its key, variables that name its settings file, `GUILD_` variables and old `CHECK_WITH_` variables from the environment. It sets `GIT_NO_REPLACE_OBJECTS=1` so Git reads the objects by their real ids.
 
@@ -194,17 +194,19 @@ Text from Guild never becomes part of the command line. Treat the variables and 
 
 The runner cannot end another user's processes. The launcher must end them itself, including any children, and enforce its own limit shorter than `timeout_seconds`. Make sure they have stopped before the next run uses the folder.
 
-If that user owns the checkout, Git refuses to read it for the runner. The report then has no `commit` until the machine owner adds that folder to `safe.directory` in the Git settings of the runner's account. Only add a folder you trust. If you asked for a particular commit, a report without it does not count.
+With `checkout = "command"`, if that user owns the checkout, Git refuses to read it for the runner. The report then has no `commit` until the machine owner adds that folder to `safe.directory` in the Git settings of the runner's account. Only add a folder you trust. If you asked for a particular commit, a report without it does not count.
 
 ### Keep a build folder
 
-By default each run gets a fresh folder. With `checkout = "runner"` (the default), the runner checks out the commit there without making a branch. It does not update submodules. If a requested commit is missing, it fetches the remote, then asks once for that exact id if it is still missing. Without a repository the fresh folder starts empty and you must leave out `commit`.
+By default each run gets a fresh folder. With `checkout = "runner"` (the default), the runner checks out the commit there without making a branch. If a requested commit is missing, it fetches the remote, then asks once for that exact id if it is still missing. Without a repository the fresh folder starts empty and you must leave out `commit`.
 
 Set `folder` to an existing directory to keep files from one run to the next. A relative path starts beside the settings file. The runner locks the folder for one run at a time, even if two commands give it different names.
 
 With `checkout = "runner"` and `folder`, set the agent's `repository`. Use an empty folder or a worktree the runner made there. This keeps the checkout of a kept folder in the agent's repository. If a build changes a tracked file, later checks in that folder are blocked until the working copy is clean again.
 
-If your build must keep its own checkout and cache, let the command bring the folder to `CHECK_COMMIT` itself.
+A check of a kept folder leaves submodules alone. The runner does not look inside submodules or update them. Your command must bring each submodule to the right commit itself.
+
+If your build must keep its own checkout and cache, let the command manage the checkout.
 
 ```toml
 [agents.commands.build]
@@ -213,7 +215,7 @@ folder = "./build"
 checkout = "command"
 ```
 
-With `checkout = "command"` the runner leaves the folder as it is. The program must fetch and check out the requested commit. In both modes the runner reads `HEAD` after the command ends and leaves an owner’s folder in place.
+With `checkout = "command"` the runner leaves the folder as it is and does not read its `HEAD` before starting the program. If `CHECK_COMMIT` is set, the program must fetch and check out that commit. In both modes the runner reads `HEAD` after the command ends and leaves an owner’s folder in place.
 
 ### Read a command report
 

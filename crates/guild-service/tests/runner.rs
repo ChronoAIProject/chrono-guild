@@ -740,6 +740,56 @@ run = ["true"]"#,
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn commands_start_without_a_target_in_another_users_folder() -> Outcome {
+	let mut setup = Setup::commands(
+		r#"[agents.commands.test]
+checkout = "command"
+folder = "repository"
+run = ["sh", "-ec", 'printf x >> starts; test -z "${CHECK_COMMIT+set}"']"#,
+	)
+	.await?;
+	setup.environment.push(("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()));
+	setup.environment.push(("CHECK_COMMIT", "inherited".into()));
+	setup.again(|s| without(&s, &["repository"])).await?;
+	let item = setup.give_check(json!({"run":"test"})).await?;
+	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Submitted);
+	let report = values(&setup.read(&item.id).await?);
+	assert_eq!(report["exit_code"], 0);
+	assert!(report.get("commit").is_none());
+	assert_eq!(setup.said(&item.id).await?, ["The runner could not read HEAD after the command ended."]);
+	assert_eq!(fs::read_to_string(setup.repository().join("starts"))?, "x");
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_start_without_a_target_and_make_the_first_commit() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let folder = setup.folder.join("build");
+	fs::create_dir(&folder)?;
+	git(&folder, &["init", "-q"]);
+	git(&folder, &["config", "user.name", "test"]);
+	git(&folder, &["config", "user.email", "test"]);
+	setup
+		.use_commands(
+			r#"[agents.commands.test]
+checkout = "command"
+folder = "build"
+run = ["sh", "-ec", 'printf x >> starts; test -z "${CHECK_COMMIT+set}"; git commit -q --allow-empty -m First']"#,
+		)
+		.await?;
+	setup.again(|s| without(&s, &["repository"])).await?;
+	let item = setup.give_check(json!({"run":"test"})).await?;
+	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Submitted);
+	let report = values(&setup.read(&item.id).await?);
+	assert_eq!(report["exit_code"], 0);
+	assert_eq!(report["commit"], git(&folder, &["rev-parse", "HEAD"]));
+	assert_eq!(fs::read_to_string(folder.join("starts"))?, "x");
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commands_keep_the_spelling_of_numbers() -> Outcome {
 	let setup = Setup::commands(
 		r#"[agents.commands.numbers]
@@ -877,6 +927,49 @@ run = ["sh", "-ec", 'test "$(git rev-parse HEAD)" = "$CHECK_COMMIT"; echo "$CHEC
 		assert_eq!(fs::read_to_string(folder.join("cache"))?, cache);
 		git(&repo, &["commit", "--allow-empty", "-m", "Next"]);
 	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_of_a_kept_folder_leaves_submodules_alone() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let repo = setup.repository();
+	let folder = setup.folder.join("build");
+	fs::create_dir(&folder)?;
+	let id = git(&repo, &["rev-parse", "HEAD"]);
+	git(&repo, &["clone", "-q", ".", "../source"]);
+	fs::write(repo.join(".gitmodules"), "[submodule \"inner\"]\npath = inner\nurl = ../source\n")?;
+	git(&repo, &["add", ".gitmodules"]);
+	git(&repo, &["update-index", "--add", "--cacheinfo", &format!("160000,{id},inner")]);
+	git(&repo, &["commit", "-qm", "Use inner"]);
+	git(&repo, &["config", "submodule.recurse", "true"]);
+	setup
+		.use_commands(
+			r#"[agents.commands.build]
+folder = "build"
+run = ["sh", "-ec", '''
+if test ! -d inner/.git; then
+  git clone -q "$OUTPUT/source" inner
+  echo 'README.md filter=mark' > inner/.git/info/attributes
+  git -C inner config filter.mark.clean 'touch ../mark; cat'
+  sleep 1
+  echo Other > inner/README.md
+fi
+printf x >> starts
+''']"#,
+		)
+		.await?;
+	for starts in ["x", "xx"] {
+		let item = setup.give_check(json!({"run":"build"})).await?;
+		let run = setup.first_end(&item.id).await?;
+		assert!(!folder.join("mark").exists());
+		assert_eq!(run.state, RunState::Submitted);
+		assert_eq!(values(&setup.read(&item.id).await?)["exit_code"], 0);
+		assert_eq!(fs::read_to_string(folder.join("starts"))?, starts);
+		assert_eq!(fs::read_to_string(folder.join("inner/README.md"))?, "Other\n");
+	}
+	git(&folder.join("inner"), &["add", "--renormalize", "README.md"]);
+	assert!(folder.join("mark").is_file());
 	setup.clean().await
 }
 
