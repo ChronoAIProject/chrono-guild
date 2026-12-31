@@ -1,48 +1,54 @@
 use program_engine::{
-	Engine,
+	CodeId, Data, Engine,
 	Entry::{self, Answer, Ask},
-	Error, Fault, Json, Language, Limits,
+	Error, Fault, Language, Limits,
 	Outcome::{Cut, Done, Failed, Waiting},
-	Program, Replay, Request, parse_json,
+	Program, Replay, Request,
 };
 use serde_json::json;
 use std::sync::LazyLock;
+
+macro_rules! data {
+	($($value:tt)*) => {
+		Data::new(&json!($($value)*)).unwrap()
+	};
+}
 
 const REVERSE: &str = "return Promise.all(['a','b'].map(async k=>request(k,await request(k,0))))";
 static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine::new().unwrap());
 
 fn js(source: &str) -> Program {
-	Program { language: Language::Js, source: source.into(), bindings: Json::Null, prelude: String::new() }
+	Program { language: Language::Js, source: source.into(), bindings: data!(null), prelude: String::new() }
 }
 fn ts(source: &str) -> Program {
 	Program { language: Language::Ts, ..js(source) }
 }
 
 fn replay(p: &Program, history: &[Entry]) -> Result<Replay, Error> {
-	ENGINE.replay(p, &Json::Null, history, Limits::CODE)
+	ENGINE.replay(p, &data!(null), history, Limits::CODE)
 }
 fn run(source: &str) -> Result<Replay, Error> {
 	replay(&js(source), &[])
 }
 
-fn req(n: u32, name: &str, args: Json) -> Request {
+fn req(n: u32, name: &str, args: Data) -> Request {
 	Request { n, name: name.into(), args }
 }
-fn ask(n: u32, name: &str, args: Json) -> Entry {
+fn ask(n: u32, name: &str, args: Data) -> Entry {
 	Ask(req(n, name, args))
 }
 fn ok(n: u32, v: i32) -> Entry {
-	Answer(n, Ok(json!(v)))
+	Answer(n, Ok(data!(v)))
 }
 
 fn history() -> Vec<Entry> {
 	vec![
-		ask(1, "a", json!(0)),
-		ask(2, "b", json!(0)),
+		ask(1, "a", data!(0)),
+		ask(2, "b", data!(0)),
 		ok(2, 20),
-		ask(3, "b", json!(20)),
+		ask(3, "b", data!(20)),
 		ok(1, 10),
-		ask(4, "a", json!(10)),
+		ask(4, "a", data!(10)),
 		ok(3, 30),
 		ok(4, 40),
 	]
@@ -53,26 +59,26 @@ fn reversed_answers_and_each_prefix() {
 	let recorded = history();
 	let p = js(REVERSE);
 	for (length, expected) in [
-		(0, vec![req(1, "a", json!(0)), req(2, "b", json!(0))]),
-		(1, vec![req(2, "b", json!(0))]),
+		(0, vec![req(1, "a", data!(0)), req(2, "b", data!(0))]),
+		(1, vec![req(2, "b", data!(0))]),
 		(2, vec![]),
-		(3, vec![req(3, "b", json!(20))]),
+		(3, vec![req(3, "b", data!(20))]),
 		(4, vec![]),
-		(5, vec![req(4, "a", json!(10))]),
+		(5, vec![req(4, "a", data!(10))]),
 		(6, vec![]),
 		(7, vec![]),
 	] {
 		assert_eq!(replay(&p, &recorded[..length]).unwrap().outcome, Waiting(expected));
 	}
-	assert_eq!(replay(&p, &recorded).unwrap().outcome, Done(json!([40, 30])));
+	assert_eq!(replay(&p, &recorded).unwrap().outcome, Done(data!([40, 30])));
 }
 
 #[test]
 fn record_the_new_request_before_giving_the_next_answer() {
 	let p = js("return Promise.all([request('a', 0), request('b', 0).then(n => request('b', n))])");
-	let mut h = vec![ask(1, "a", json!(0)), ask(2, "b", json!(0)), ok(2, 20)];
+	let mut h = vec![ask(1, "a", data!(0)), ask(2, "b", data!(0)), ok(2, 20)];
 	let r = replay(&p, &h).unwrap();
-	let third = req(3, "b", json!(20));
+	let third = req(3, "b", data!(20));
 	assert_eq!(r.outcome, Waiting(vec![third.clone()]));
 	assert_eq!(r.open, [1, 3]);
 	h.push(ok(1, 10));
@@ -82,12 +88,12 @@ fn record_the_new_request_before_giving_the_next_answer() {
 	assert_eq!(r.outcome, Waiting(vec![]));
 	assert_eq!(r.open, [3]);
 	h.push(ok(3, 30));
-	assert_eq!(replay(&p, &h).unwrap().outcome, Done(json!([10, 30])));
+	assert_eq!(replay(&p, &h).unwrap().outcome, Done(data!([10, 30])));
 }
 
 #[test]
 fn divergence_reports_the_first_difference_including_premature_answers() {
-	for replacement in [ask(3, "a", json!(20)), ask(2, "b", json!(20)), ask(3, "b", json!(21)), ok(1, 10)] {
+	for replacement in [ask(3, "a", data!(20)), ask(2, "b", data!(20)), ask(3, "b", data!(21)), ok(1, 10)] {
 		let mut h = history();
 		let actual = h[3].clone();
 		h[3] = replacement.clone();
@@ -98,7 +104,7 @@ fn divergence_reports_the_first_difference_including_premature_answers() {
 		);
 	}
 	for (length, extra) in
-		[(4, ok(2, 20)), (2, ok(0, 1)), (2, ok(u32::MAX, 0)), (8, ok(4, 40)), (8, ask(5, "x", json!({})))]
+		[(4, ok(2, 20)), (2, ok(0, 1)), (2, ok(u32::MAX, 0)), (8, ok(4, 40)), (8, ask(5, "x", data!({})))]
 	{
 		let mut h = history();
 		h.truncate(length);
@@ -113,12 +119,12 @@ fn divergence_reports_the_first_difference_including_premature_answers() {
 #[test]
 fn rejections_settle_promises_and_jobs_drain_between_answers() {
 	let p = js("return request('a',0).catch(e=>e.value).then(x=>x+1).then(x=>request('b',x))");
-	let h = [ask(1, "a", json!(0)), Answer(1, Err(json!({"value":7}))), ask(2, "b", json!(8)), ok(2, 9)];
-	assert_eq!(replay(&p, &h).unwrap().outcome, Done(json!(9)));
-	assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "b", json!(8))]));
+	let h = [ask(1, "a", data!(0)), Answer(1, Err(data!({"value":7}))), ask(2, "b", data!(8)), ok(2, 9)];
+	assert_eq!(replay(&p, &h).unwrap().outcome, Done(data!(9)));
+	assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "b", data!(8))]));
 	assert_eq!(
 		run("const p = Promise.reject(1); await Promise.resolve(); return p.catch(x=>x)").unwrap().outcome,
-		Done(json!(1))
+		Done(data!(1))
 	);
 	assert!(
 		matches!(run("Promise.reject('rejected'); 1").unwrap().outcome,Failed(Fault::Uncaught {message,..}) if message=="rejected")
@@ -133,17 +139,17 @@ fn rejections_settle_promises_and_jobs_drain_between_answers() {
 
 #[test]
 fn match_canonical_data_and_keep_ecmascript_order() {
-	let h = [ask(1, "x", json!({"b":0,"a":{"z":0.0000001,"n":1.0}})), ok(1, 2)];
+	let h = [ask(1, "x", data!({"b":0,"a":{"z":0.0000001,"n":1.0}})), ok(1, 2)];
 	let p = js("const a={a:{n:1,z:1e-7},b:-0}; const promise=request('x',a); a.b=2; return await promise");
-	assert_eq!(replay(&p, &h).unwrap().outcome, Done(json!(2)));
+	assert_eq!(replay(&p, &h).unwrap().outcome, Done(data!(2)));
 	let out = run("return ({b:1,9:2,3:3,a:4})").unwrap();
 	let Done(value) = out.outcome else { panic!() };
-	assert_eq!(value.as_object().unwrap().keys().collect::<Vec<_>>(), ["3", "9", "b", "a"]);
+	assert_eq!(value.to_json().as_object().unwrap().keys().collect::<Vec<_>>(), ["3", "9", "b", "a"]);
 	assert_eq!(
 		run("const x=new Map([['k',2]]); const y=new Set([3,3]); return [x.get('k'),...y,Number.isNaN(0/0)]")
 			.unwrap()
 			.outcome,
-		Done(json!([2, 3, true]))
+		Done(data!([2, 3, true]))
 	);
 }
 
@@ -151,7 +157,7 @@ fn match_canonical_data_and_keep_ecmascript_order() {
 fn refuse_non_json_and_duplicate_keys_at_both_boundaries() {
 	for raw in [r#"{"x":1,"\u0078":2}"#, r#"[{"a":0,"a":0}]"#, "1e999", "-9007199254740992", "null true", r#""\ud800""#]
 	{
-		assert_eq!(parse_json(raw.as_bytes()).unwrap_err(), Error::InvalidJson);
+		assert_eq!(Data::parse(raw.as_bytes()).unwrap_err(), Error::InvalidJson);
 	}
 	for source in [
 		"NaN",
@@ -166,29 +172,24 @@ fn refuse_non_json_and_duplicate_keys_at_both_boundaries() {
 		"({get x(){return 1}})",
 		r#""\ud800""#,
 		"new Map()",
-		r#"JSON.parse('{"a":1,"a":2}')"#,
-		"JSON.parse('1e999'); 0",
-		"JSON.parse('9007199254740992'); 1",
 	] {
 		assert_eq!(run(&format!("return {source}")).unwrap().outcome, Failed(Fault::InvalidResult));
 	}
-	let bad = json!(u64::MAX);
-	assert_eq!(ENGINE.replay(&js("1"), &bad, &[], Limits::CODE).unwrap_err(), Error::InvalidJson);
-	assert_eq!(replay(&js("1"), &[Answer(1, Err(bad))]).unwrap_err(), Error::InvalidJson);
-	assert_eq!(run("void 0").unwrap().outcome, Done(Json::Null));
+	assert_eq!(Data::new(&json!(u64::MAX)).unwrap_err(), Error::InvalidJson);
+	assert_eq!(run("void 0").unwrap().outcome, Done(data!(null)));
 }
 
 #[test]
 fn only_the_selected_tool_names_cross_as_data() {
 	let source = r#"return await tools["x');throw 1;//"]({hidden:typeof bindings, keys:Object.keys(tools)})"#;
 	let p = Program::with_tools(Language::Js, source, &["selected", "x');throw 1;//"]).unwrap();
-	assert_eq!(p.bindings, json!({"names":["selected","x');throw 1;//"]}));
+	assert_eq!(p.bindings, data!({"names":["selected","x');throw 1;//"]}));
 	let other = Program::with_tools(Language::Js, "return tools.read({})", &["read"]).unwrap();
 	assert_eq!(p.prelude, other.prelude);
 	let out = replay(&p, &[]).unwrap();
 	assert_eq!(
 		out.outcome,
-		Waiting(vec![req(1, "x');throw 1;//", json!({"hidden":"undefined","keys":["selected","x');throw 1;//"]}))])
+		Waiting(vec![req(1, "x');throw 1;//", data!({"hidden":"undefined","keys":["selected","x');throw 1;//"]}))])
 	);
 }
 
@@ -206,7 +207,7 @@ fn restricted_realm() {
 		  (async function*(){}).constructor,request.constructor,({}).constructor.constructor];
 		return names.every(n=>!(n in globalThis)) && methods.every(f=>f===undefined);
 	"#;
-	assert_eq!(run(checks).unwrap().outcome, Done(json!(true)));
+	assert_eq!(run(checks).unwrap().outcome, Done(data!(true)));
 	for (source, kind) in [
 		("Date()", "ReferenceError"),
 		("eval('1')", "ReferenceError"),
@@ -225,7 +226,7 @@ fn restricted_realm() {
 #[test]
 fn positions_and_messages_are_in_the_original_source() {
 	let e = run("(async()=>{throw Error('bad')})()").unwrap();
-	assert_eq!(e.steps, 14_562_555);
+	assert_eq!(e.steps, 4_193_634);
 	assert_eq!(e.outcome, Failed(Fault::Uncaught { message: "Error: bad".into(), line: 1, column: 12, answer: None }));
 	for p in [js("1;\r\nconst a = '😀'; missing()"), ts("1;\nconst a: '😀' = '😀'; missing()")] {
 		let prefix = p.source.split_once("missing").unwrap().0.lines().last().unwrap();
@@ -250,7 +251,10 @@ fn positions_and_messages_are_in_the_original_source() {
 	);
 	let mut p = js("boom()");
 	p.prelude = "1;\nfunction boom(){throw 'prelude'}".into();
-	assert_eq!(replay(&p, &[]).unwrap_err(), Error::Prelude { message: "prelude".into(), line: 2, column: 17 });
+	assert_eq!(
+		replay(&p, &[]).unwrap().outcome,
+		Failed(Fault::Uncaught { message: "prelude".into(), line: 1, column: 5, answer: None })
+	);
 	p.prelude = "1;\n2;\n3;".into();
 	assert!(matches!(replay(&p, &[]).unwrap().outcome, Failed(Fault::Uncaught { line: 1, column: 1, .. })));
 }
@@ -258,12 +262,12 @@ fn positions_and_messages_are_in_the_original_source() {
 #[test]
 fn erase_types_without_loading_modules() {
 	let p = ts("interface A { import: number } const o: A = {import: 4}; return o.import");
-	assert_eq!(replay(&p, &[]).unwrap().outcome, Done(json!(4)));
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Done(data!(4)));
 	assert_eq!(
-		replay(&ts("const n: number = await request('a',0); return n+1"), &[ask(1, "a", json!(0)), ok(1, 4)])
+		replay(&ts("const n: number = await request('a',0); return n+1"), &[ask(1, "a", data!(0)), ok(1, 4)])
 			.unwrap()
 			.outcome,
-		Done(json!(5))
+		Done(data!(5))
 	);
 	for source in ["enum X { A, B }; X.A", "import type {X} from 'm'; 1", "type X = import('m').X; 1", "import('m')"] {
 		assert!(matches!(replay(&ts(source), &[]).unwrap().outcome, Failed(Fault::Syntax { .. })));
@@ -276,8 +280,8 @@ fn erase_types_without_loading_modules() {
 fn redaction_and_separate_identities() {
 	let p = Program { prelude: "const x='private';".into(), ..js("throw 'private'") };
 	let err = replay(&p, &[]).unwrap();
-	let entry = ask(1, "private", json!("private"));
-	let result = Waiting(vec![req(1, "private", json!("private"))]);
+	let entry = ask(1, "private", data!("private"));
+	let result = Waiting(vec![req(1, "private", data!("private"))]);
 	let mismatch = Error::Mismatch { entry: 1, recorded: Some(Box::new(entry.clone())), actual: None };
 	let id = ENGINE.code_id(&p, Limits::CODE);
 	let text = format!("{id:?}{p:?}{err:?}{:?}{entry:?}{result:?}{mismatch}{mismatch:?}", err.outcome);
@@ -302,20 +306,13 @@ fn redaction_and_separate_identities() {
 		.collect();
 	assert_eq!(names, ["indexmap", "ryu-js", "serde_json", "quickjs", "realm"]);
 	let r = run("return 3").unwrap();
-	let changed = Replay { steps: r.steps + 1, ..r.clone() };
-	assert!(r.agrees_with(&id.engine, &r, &id.engine));
-	assert!(!r.agrees_with(&id.engine, &changed, &id.engine));
-	let mut previous = id.engine.clone();
-	previous.release = "previous".into();
-	assert!(r.agrees_with(&id.engine, &changed, &previous));
-	assert!(r.agrees_with(&id.engine, &changed, &other.engine));
-	assert!(!r.agrees_with(&id.engine, &run("return 4").unwrap(), &other.engine));
+	assert!(!r.agrees_with(&id, &r, &other));
 }
 
 const SEQUENTIAL: &str = "let total=0; for(let i=0;i<input;i++) total+=await request('x',i); return total";
 
 fn sequential(count: u32) -> Vec<Entry> {
-	(1..=count).flat_map(|n| [ask(n, "x", json!(n - 1)), ok(n, 1)]).collect()
+	(1..=count).flat_map(|n| [ask(n, "x", data!(n - 1)), ok(n, 1)]).collect()
 }
 
 #[test]
@@ -365,14 +362,14 @@ fn code_policy_can_only_be_lowered() {
 		(Limits { depth: 1, ..max }, Fault::Depth),
 		(Limits { memory: 65536, ..max }, Fault::Memory),
 	] {
-		assert_eq!(ENGINE.replay(&js("10"), &Json::Null, &[], limits).unwrap().outcome, Failed(fault));
+		assert_eq!(ENGINE.replay(&js("10"), &data!(null), &[], limits).unwrap().outcome, Failed(fault));
 	}
 	for (limits, error) in [
 		(Limits { input: 3, ..max }, Error::InputSize),
 		(Limits { program: 0, ..max }, Error::ProgramSize),
 		(Limits { depth: 0, ..max }, Error::Depth),
 	] {
-		assert_eq!(ENGINE.replay(&js("10"), &Json::Null, &[], limits).unwrap_err(), error);
+		assert_eq!(ENGINE.replay(&js("10"), &data!(null), &[], limits).unwrap_err(), error);
 	}
 	let mut p = js("1");
 	p.prelude = " ".repeat(64 * 1024 + 1);
@@ -380,14 +377,14 @@ fn code_policy_can_only_be_lowered() {
 	p.prelude = "for(;;){}".into();
 	assert!(matches!(replay(&p, &[]), Err(Error::Prelude { .. })));
 	assert_eq!(run(&" ".repeat(max.program as usize + 1)).unwrap_err(), Error::ProgramSize);
-	assert_eq!(run(&" ".repeat(max.program as usize)).unwrap().outcome, Done(Json::Null));
-	assert_eq!(ENGINE.replay(&js("1"), &json!("x".repeat(65535)), &[], max).unwrap_err(), Error::InputSize);
+	assert_eq!(run(&" ".repeat(max.program as usize)).unwrap().outcome, Done(data!(null)));
+	assert_eq!(ENGINE.replay(&js("1"), &data!("x".repeat(65535)), &[], max).unwrap_err(), Error::InputSize);
 	assert!(matches!(run("return 'x'.repeat(262143)").unwrap().outcome, Cut { full_bytes: 262145, .. }));
-	assert_eq!(run("return 'x'.repeat(262142)").unwrap().outcome, Done(json!("x".repeat(262142))));
+	assert_eq!(run("return 'x'.repeat(262142)").unwrap().outcome, Done(data!("x".repeat(262142))));
 	assert_eq!(run("request('x','a'.repeat(65535))").unwrap().outcome, Failed(Fault::InvalidRequest));
 	assert_eq!(replay(&js("1"), &vec![ok(1, 1); 1025]).unwrap_err(), Error::InputSize);
 	assert_eq!(
-		ENGINE.replay(&js(SEQUENTIAL), &json!(51), &sequential(50), max).unwrap().outcome,
+		ENGINE.replay(&js(SEQUENTIAL), &data!(51), &sequential(50), max).unwrap().outcome,
 		Failed(Fault::RequestLimit)
 	);
 }
@@ -397,19 +394,19 @@ fn a_full_answer_and_four_mebibytes_of_successes_and_rejections() {
 	let p = js("let size=0; for(let i=0;i<input;i++) size+=(await request('x',0).catch(e=>e)).length; return size");
 	let mut h = Vec::new();
 	for n in 1..=4 {
-		let data = json!("x".repeat((1 << 20) - 2));
-		h.extend([ask(n, "x", json!(0)), Answer(n, if n % 2 == 0 { Err(data) } else { Ok(data) })]);
+		let data = data!("x".repeat((1 << 20) - 2));
+		h.extend([ask(n, "x", data!(0)), Answer(n, if n % 2 == 0 { Err(data) } else { Ok(data) })]);
 	}
 	for n in [1, 4] {
-		let r = ENGINE.replay(&p, &json!(n), &h[..2 * n], Limits::CODE).unwrap();
-		assert_eq!(r.outcome, Done(json!(n * ((1 << 20) - 2))));
-		assert_eq!(r.steps, if n == 1 { 48_106_553 } else { 151_080_647 });
+		let r = ENGINE.replay(&p, &data!(n), &h[..2 * n], Limits::CODE).unwrap();
+		assert_eq!(r.outcome, Done(data!(n * ((1 << 20) - 2))));
+		assert_eq!(r.steps, if n == 1 { 36_891_541 } else { 135_087_350 });
 	}
-	h.extend([ask(5, "x", json!(0)), ok(5, 1)]);
-	assert_eq!(replay(&p, &h).unwrap_err(), Error::AnswerSize);
-	assert_eq!(replay(&p, &[Answer(1, Err(json!("x".repeat((1 << 20) - 1))))]).unwrap_err(), Error::AnswerSize);
+	h.extend([ask(5, "x", data!(0)), ok(5, 1)]);
+	assert_eq!(replay(&p, &h).unwrap_err(), Error::TotalAnswerSize);
+	assert_eq!(replay(&p, &[Answer(1, Err(data!("x".repeat((1 << 20) - 1))))]).unwrap_err(), Error::AnswerSize);
 	let small = Limits { answer: 3, ..Limits::CODE };
-	assert_eq!(ENGINE.replay(&p, &json!(1), &[Answer(1, Ok(Json::Null))], small).unwrap_err(), Error::AnswerSize);
+	assert_eq!(ENGINE.replay(&p, &data!(1), &[Answer(1, Ok(data!(null)))], small).unwrap_err(), Error::AnswerSize);
 }
 
 #[test]
@@ -425,17 +422,26 @@ fn depth_heap_and_fuel_fail_closed() {
 	for n in [64, 65] {
 		let source = format!("{}0{}", "[".repeat(n), "]".repeat(n));
 		let input = serde_json::from_str(&source).unwrap();
-		let parsed = parse_json(source.as_bytes());
-		let r = ENGINE.replay(&js("return input"), &input, &[], Limits::CODE);
+		let parsed = Data::parse(source.as_bytes());
 		if n == 64 {
-			assert_eq!(parsed.unwrap(), input);
-			assert_eq!(r.unwrap().outcome, Done(input));
+			let data = parsed.unwrap();
+			assert_eq!(data.to_json(), input);
+			let r = ENGINE.replay(&js("return input"), &data, &[], Limits::CODE).unwrap();
+			assert_eq!(r.outcome, Done(data));
+			let wrapped = format!(r#"{{"tool_error":{source}}}"#);
+			assert_eq!(Data::parse(wrapped.as_bytes()).unwrap_err(), Error::Depth);
+			let envelope = data!({"tool_error":source});
+			let h = [ask(1, "x", data!(0)), Answer(1, Err(envelope))];
+			assert_eq!(
+				replay(&js("return request('x',0).catch(e=>e.tool_error)"), &h).unwrap().outcome,
+				Done(data!(source))
+			);
 		} else {
 			assert_eq!(parsed.unwrap_err(), Error::Depth);
-			assert_eq!(r.unwrap_err(), Error::Depth);
+			assert_eq!(Data::new(&input).unwrap_err(), Error::Depth);
 		}
 	}
-	assert_eq!(run("return 1+2").unwrap().outcome, Done(json!(3)));
+	assert_eq!(run("return 1+2").unwrap().outcome, Done(data!(3)));
 }
 
 #[test]
@@ -448,9 +454,9 @@ fn instances_never_share_globals_jobs_or_buffers() {
 				let p = js(
 					"if('seen' in globalThis)throw 'stale'; globalThis.seen=input; return [await request('x',input),seen]",
 				);
-				let h = [ask(1, "x", json!(n)), ok(1, n + 1)];
+				let h = [ask(1, "x", data!(n)), ok(1, n + 1)];
 				ready.wait();
-				assert_eq!(ENGINE.replay(&p, &json!(n), &h, Limits::CODE).unwrap().outcome, Done(json!([n + 1, n])));
+				assert_eq!(ENGINE.replay(&p, &data!(n), &h, Limits::CODE).unwrap().outcome, Done(data!([n + 1, n])));
 			});
 		}
 	});
@@ -459,11 +465,11 @@ fn instances_never_share_globals_jobs_or_buffers() {
 #[test]
 fn code_fixtures_and_the_shared_meter() {
 	for (p, input, h, value, steps) in [
-		(js("return (async()=>1+2)()"), Json::Null, vec![], json!(3), 14_421_776),
-		(ts("const x: number = 3; return x"), Json::Null, vec![], json!(3), 14_249_779),
-		(js(REVERSE), Json::Null, history(), json!([40, 30]), 15_728_683),
-		(js(SEQUENTIAL), json!(10), sequential(10), json!(10), 18_306_775),
-		(js(SEQUENTIAL), json!(50), sequential(50), json!(50), 31_975_775),
+		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_584),
+		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_119_481),
+		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_157),
+		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_532_316),
+		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_821_956),
 	] {
 		let r = ENGINE.replay(&p, &input, &h, Limits::CODE).unwrap();
 		println!("fixture {:?} {} entries {} fuel", p.language, h.len(), r.steps);
@@ -494,11 +500,11 @@ fn stored_entries_reject_duplicate_keys_before_map_construction() {
 #[test]
 fn only_an_explicit_return_supplies_a_result() {
 	for body in ["1+2", "return", "return undefined", "if (true) { 5; }", "await 1"] {
-		assert_eq!(run(body).unwrap().outcome, Done(Json::Null));
+		assert_eq!(run(body).unwrap().outcome, Done(data!(null)));
 	}
 	assert_eq!(
 		run("var local = 1; return [this===undefined, arguments.length, 'local' in globalThis]").unwrap().outcome,
-		Done(json!([true, 0, false]))
+		Done(data!([true, 0, false]))
 	);
 	for body in ["request('a',0)", "request('a',0); return 3"] {
 		let r = run(body).unwrap();
@@ -506,8 +512,8 @@ fn only_an_explicit_return_supplies_a_result() {
 		assert_eq!((r.issued, r.open), (1, vec![1]));
 	}
 	let p = js("await request('a',0)");
-	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "a", json!(0))]));
-	assert_eq!(replay(&p, &[ask(1, "a", json!(0)), ok(1, 9)]).unwrap().outcome, Done(Json::Null));
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "a", data!(0))]));
+	assert_eq!(replay(&p, &[ask(1, "a", data!(0)), ok(1, 9)]).unwrap().outcome, Done(data!(null)));
 }
 
 #[test]
@@ -517,9 +523,9 @@ fn cut_counts_through_the_end_under_fuel() {
 	let p = js(r#"return {"a":"😀\n\t\u0000","b":[true,-0,1e-7]}"#);
 	let text = r#"{"a":"😀\n\t\u0000","b":[true,0,1e-7]}"#;
 	for i in [0, 1, 7, 8, 9, 10, 11, text.len() - 1, text.len()] {
-		let r = ENGINE.replay(&p, &Json::Null, &[], Limits { output: i as u64, ..Limits::CODE }).unwrap();
+		let r = ENGINE.replay(&p, &data!(null), &[], Limits { output: i as u64, ..Limits::CODE }).unwrap();
 		if i == text.len() {
-			assert_eq!(r.outcome, Done(parse_json(text.as_bytes()).unwrap()));
+			assert_eq!(r.outcome, Done(Data::parse(text.as_bytes()).unwrap()));
 		} else {
 			assert_eq!(
 				r.outcome,
@@ -528,14 +534,16 @@ fn cut_counts_through_the_end_under_fuel() {
 		}
 	}
 	let tiny = Limits { output: 1, ..Limits::CODE };
-	let result = |src: &str| ENGINE.replay(&js(src), &Json::Null, &[], tiny).unwrap();
+	let result = |src: &str| ENGINE.replay(&js(src), &data!(null), &[], tiny).unwrap();
 	assert_eq!(result("return ['too big',NaN]").outcome, Failed(Fault::InvalidResult));
 	assert_eq!(result("return ['too big',()=>0]").outcome, Failed(Fault::InvalidResult));
+	assert_eq!(result(r#"return ["too big","\ud800"]"#).outcome, Failed(Fault::InvalidResult));
+	assert_eq!(result("let v=1; for(let i=0;i<64;i++)v=[v];return [1,v]").outcome, Failed(Fault::Depth));
 	let big = result("return 'x'.repeat(300000)");
 	assert!(big.steps > result("return 'x'.repeat(300)").steps);
 	assert_eq!(
 		ENGINE
-			.replay(&js("return 'x'.repeat(300000)"), &Json::Null, &[], Limits { fuel: big.steps - 1, ..tiny })
+			.replay(&js("return 'x'.repeat(300000)"), &data!(null), &[], Limits { fuel: big.steps - 1, ..tiny })
 			.unwrap()
 			.outcome,
 		Failed(Fault::Steps)
@@ -562,18 +570,18 @@ fn bad_requests_never_reach_the_host() {
 #[test]
 fn escaped_answer_sizes_include_quotes_for_either_disposition() {
 	let p = js("return request('a',0).catch(e=>e)");
-	for answer in [Ok(json!("\n")), Err(json!("\n"))] {
-		let h = [ask(1, "a", json!(0)), Answer(1, answer)];
-		let size = |answer| ENGINE.replay(&p, &Json::Null, &h, Limits { answer, ..Limits::CODE });
+	for answer in [Ok(data!("\n")), Err(data!("\n"))] {
+		let h = [ask(1, "a", data!(0)), Answer(1, answer)];
+		let size = |answer| ENGINE.replay(&p, &data!(null), &h, Limits { answer, ..Limits::CODE });
 		assert_eq!(size(3).unwrap_err(), Error::AnswerSize);
-		assert_eq!(size(4).unwrap().outcome, Done(json!("\n")));
+		assert_eq!(size(4).unwrap().outcome, Done(data!("\n")));
 	}
 }
 
 #[test]
 fn uncaught_preserves_only_the_original_rejection() {
-	let same = json!({"code":"failed","message":"missing"});
-	let h = [ask(1, "x", json!(0)), Answer(1, Err(same.clone())), ask(2, "x", json!(0)), Answer(2, Err(same))];
+	let same = data!({"code":"failed","message":"missing"});
+	let h = [ask(1, "x", data!(0)), Answer(1, Err(same.clone())), ask(2, "x", data!(0)), Answer(2, Err(same))];
 	for (thrown, expected) in [("first", Some(1)), ("e", Some(2)), ("{...e}", None), ("new Error('other')", None)] {
 		let p = js(&format!(
 			"const first=await request('x',0).catch(e=>e); try{{await request('x',0)}}catch(e){{throw {thrown}}}"
@@ -589,6 +597,8 @@ fn uncaught_preserves_only_the_original_rejection() {
 #[test]
 fn syntax_positions_include_non_erasable_typescript() {
 	for (source, expected) in [
+		("1;\renum E { A }", 1),
+		("1;\r\nenum E { A }", 1),
 		("1;\n  enum E { A }", 3),
 		("1;\nclass C { constructor(public a: number) {} }", 23),
 		("1;\n  import('mod')", 3),
@@ -612,7 +622,7 @@ fn reports_pending_requests_even_when_another_job_fails() {
 	let done = replay(&js(REVERSE), &history()).unwrap();
 	assert_eq!((done.issued, done.open), (4, vec![]));
 	let p = js("console.log('start'); await request('a',0); console.log(2); request('b',1); while(true){}");
-	let r = replay(&p, &[ask(1, "a", json!(0)), ok(1, 5)]).unwrap();
+	let r = replay(&p, &[ask(1, "a", data!(0)), ok(1, 5)]).unwrap();
 	assert_eq!(r.outcome, Failed(Fault::Steps));
 	assert!(r.steps > 0 && r.steps <= Limits::CODE.fuel);
 	assert_eq!((r.issued, r.open), (2, vec![2]));
@@ -626,18 +636,21 @@ fn reports_pending_requests_even_when_another_job_fails() {
 #[test]
 fn replay_comparison_checks_every_reported_field() {
 	let p = js("console.log(1); return request('a',0)");
-	let id = ENGINE.code_id(&p, Limits::CODE).engine;
+	let id = ENGINE.code_id(&p, Limits::CODE);
 	let mut old = id.clone();
-	old.release = "old".into();
-	let r = replay(&p, &[ask(1, "a", json!(0))]).unwrap();
+	old.engine.release = "old".into();
+	let r = replay(&p, &[ask(1, "a", data!(0))]).unwrap();
 	assert_eq!(r.outcome, Waiting(vec![]));
 	let saved: Replay = serde_json::from_slice(&serde_json::to_vec(&r).unwrap()).unwrap();
 	assert!(r.agrees_with(&id, &saved, &id));
+	let changed = Replay { steps: r.steps + 1, ..r.clone() };
+	assert!(!r.agrees_with(&id, &changed, &id));
+	assert!(r.agrees_with(&id, &changed, &old));
 	for other in [
 		Replay { issued: 2, ..r.clone() },
 		Replay { open: vec![2], ..r.clone() },
 		Replay { log: vec![], ..r.clone() },
-		Replay { outcome: Done(Json::Null), ..r.clone() },
+		Replay { outcome: Done(data!(null)), ..r.clone() },
 	] {
 		assert!(!r.agrees_with(&id, &other, &old));
 	}
@@ -651,12 +664,12 @@ fn log_is_bounded_and_survives_replays_and_faults() {
 	);
 	let waiting = replay(&p, &[]).unwrap();
 	assert_eq!(waiting.log, [r#""a\nb" {"a":[true,1]} null"#, ""]);
-	let failed = replay(&p, &[ask(1, "x", json!(0)), ok(1, 5)]).unwrap();
+	let failed = replay(&p, &[ask(1, "x", data!(0)), ok(1, 5)]).unwrap();
 	assert_eq!(failed.log, [r#""a\nb" {"a":[true,1]} null"#, "", "3"]);
 	assert!(matches!(failed.outcome, Failed(Fault::Uncaught { .. })));
 	assert_eq!(
 		run("return [Object.getOwnPropertyNames(console), Object.getPrototypeOf(console)]").unwrap().outcome,
-		Done(json!([["log"], null]))
+		Done(data!([["log"], null]))
 	);
 	let lines = run("for(let i=0;i<16;i++)console.log(i)").unwrap().log;
 	assert_eq!(lines.len(), 16);
@@ -668,28 +681,28 @@ fn log_is_bounded_and_survives_replays_and_faults() {
 	assert_eq!(exact.log[0].len() + 1, 1024);
 	for arg in ["'x'.repeat(1022)", "NaN", "1n", "(()=>{let a={};a.a=a;return a})()", "({get a(){throw 1}})"] {
 		let r = run(&format!("console.log(1); console.log({arg}); console.log(3); return true")).unwrap();
-		assert_eq!(r.outcome, Done(json!(true)));
+		assert_eq!(r.outcome, Done(data!(true)));
 		assert_eq!(r.log, ["1", "[truncated]"]);
 	}
 	let three = js("console.log(1);console.log(2);console.log(3)");
 	for (log_lines, log_bytes, expected) in
 		[(2, 1024, vec!["1", "[truncated]"]), (16, 4, vec!["1", "2"]), (0, 1024, vec![])]
 	{
-		let r = ENGINE.replay(&three, &Json::Null, &[], Limits { log_lines, log_bytes, ..Limits::CODE }).unwrap();
+		let r = ENGINE.replay(&three, &data!(null), &[], Limits { log_lines, log_bytes, ..Limits::CODE }).unwrap();
 		assert_eq!(r.log, expected);
 	}
 	let p = js("console.log(1); console.log(2); console.log('long string')");
 	assert_eq!(
-		ENGINE.replay(&p, &Json::Null, &[], Limits { log_bytes: 14, ..Limits::CODE }).unwrap().log,
+		ENGINE.replay(&p, &data!(null), &[], Limits { log_bytes: 14, ..Limits::CODE }).unwrap().log,
 		["1", "[truncated]"]
 	);
 }
 
 #[test]
 fn bindings_are_frozen_and_removed_before_the_body() {
-	let bindings = json!([{"path":["task_board","list_items"],"name":"task-board__list_items"}]);
+	let bindings = data!([{"path":["task_board","list_items"],"name":"task-board__list_items"}]);
 	let prelude = r#"
-	const nyx = (() => {
+	const api = (() => {
 	  if (!Object.isFrozen(bindings[0].path)) throw Error("mutable bindings");
 	  const known = new Set(bindings.map(b=>b.name));
 	  const root = Object.create(null);
@@ -710,22 +723,24 @@ fn bindings_are_frozen_and_removed_before_the_body() {
 		bindings,
 		..js(r#"
 	if (typeof bindings !== 'undefined' || 'bindings' in globalThis || !Object.isFrozen(input.query)) throw Error('data');
-	return Promise.all([nyx.task_board.list_items(input.query), nyx.call("task-board__list_items",{})])
+	return Promise.all([api.task_board.list_items(input.query), api.call("task-board__list_items",{})])
 	"#)
 	};
-	let input = json!({"query":{"id":7}});
+	let input = data!({"query":{"id":7}});
 	let names = "task-board__list_items";
-	let asks = vec![req(1, names, input["query"].clone()), req(2, names, json!({}))];
+	let asks = vec![req(1, names, data!({"id":7})), req(2, names, data!({}))];
 	assert_eq!(ENGINE.replay(&p, &input, &[], Limits::CODE).unwrap().outcome, Waiting(asks));
 	for (source, msg) in
-		[("nyx.call('unknown-name',{})", "unknown-name"), ("nyx.task_board.list_items([])", "expected an object")]
+		[("api.call('unknown-name',{})", "unknown-name"), ("api.task_board.list_items([])", "expected an object")]
 	{
 		p.source = source.into();
-		assert!(matches!(replay(&p,&[]),Err(Error::Prelude{message,..}) if message.contains(msg)));
+		assert!(
+			matches!(replay(&p,&[]).unwrap().outcome,Failed(Fault::Uncaught{message,line:1,..}) if message.contains(msg))
+		);
 	}
-	p.bindings = json!("x".repeat(65535));
+	p.bindings = data!("x".repeat(65535));
 	assert_eq!(replay(&p, &[]).unwrap_err(), Error::InputSize);
-	p.bindings = json!("x".repeat(65534));
+	p.bindings = data!("x".repeat(65534));
 	p.prelude = String::new();
 	p.source = "return input".into();
 	assert_eq!(ENGINE.replay(&p, &input, &[], Limits::CODE).unwrap().outcome, Done(input));
@@ -734,10 +749,11 @@ fn bindings_are_frozen_and_removed_before_the_body() {
 #[test]
 fn faults_do_not_hide_unused_history() {
 	for p in [js("throw Error('oops')"), js("return NaN"), ts("enum X { A }")] {
+		assert!(matches!(replay(&p, &[ask(1, "x", data!(0))]), Err(Error::Mismatch { entry: 1, .. })));
 		assert!(matches!(replay(&p, &[ok(1, 5)]), Err(Error::Mismatch { entry: 1, .. })));
 	}
 	let p = js("await request('x',0); throw 'bad'");
-	let mut h = vec![ask(1, "x", json!(0)), ok(1, 5)];
+	let mut h = vec![ask(1, "x", data!(0)), ok(1, 5)];
 	assert!(matches!(replay(&p, &h).unwrap().outcome, Failed(Fault::Uncaught { .. })));
 	h.push(ok(1, 6));
 	assert!(matches!(replay(&p, &h), Err(Error::Mismatch { entry: 3, .. })));
@@ -764,28 +780,33 @@ fn broken_names_are_not_issued() {
 fn fifty_serial_answers_rebuild_all_prefixes() {
 	let p = js(SEQUENTIAL);
 	let h = sequential(50);
-	let start = std::time::Instant::now();
+	let mut total = 0;
 	for answered in 0..=50 {
-		let r = ENGINE.replay(&p, &json!(50), &h[..2 * answered], Limits::CODE).unwrap();
+		let r = ENGINE.replay(&p, &data!(50), &h[..2 * answered], Limits::CODE).unwrap();
+		total += r.steps;
 		if answered == 50 {
-			assert_eq!(r.outcome, Done(json!(50)));
+			assert_eq!(r.outcome, Done(data!(50)));
 			assert_eq!(r.issued, 50);
 			assert!(r.open.is_empty());
 		} else {
 			let next = answered as u32 + 1;
-			assert_eq!(r.outcome, Waiting(vec![req(next, "x", json!(answered))]));
+			assert_eq!(r.outcome, Waiting(vec![req(next, "x", data!(answered))]));
 			assert_eq!(r.open, [next]);
 			assert_eq!(r.issued, next);
 		}
 	}
-	println!("51 replays in {:?}", start.elapsed());
+	assert_eq!(total, 256_355_641);
 }
 
 #[test]
 fn every_issued_request_is_open_when_the_batch_exceeds_the_host_budget() {
-	let r = run("const name='x'.repeat(65536), value='a'.repeat(40000);
-		return Promise.all(Array.from({length:50}, () => request(name, value)))")
-	.unwrap();
+	let p = js("const name='x'.repeat(65536), value='a'.repeat(40000);
+		return Promise.all(Array.from({length:50}, () => request(name, value)))");
+	let r = replay(&p, &[]).unwrap();
+	let h: Vec<_> = (1..=39).map(|n| ask(n, &"x".repeat(65536), data!("a".repeat(40000)))).collect();
+	for size in [1, 39] {
+		assert!(matches!(replay(&p, &h[..size]), Err(Error::Mismatch { entry: 1, actual: None, .. })));
+	}
 	assert_eq!(r.outcome, Failed(Fault::InvalidRequest));
 	assert_eq!(r.issued, 50);
 	assert_eq!(r.open, (1..=50).collect::<Vec<_>>());
@@ -793,7 +814,7 @@ fn every_issued_request_is_open_when_the_batch_exceeds_the_host_budget() {
 
 #[test]
 fn a_rejected_tool_is_a_program_fault_at_the_call_site() {
-	let h = [ask(1, "read", json!(0)), Answer(1, Err(json!({"message":"missing"})))];
+	let h = [ask(1, "read", data!(0)), Answer(1, Err(data!({"message":"missing"})))];
 	for body in ["return tools.read(0)", "return await tools.read(0)"] {
 		let p = Program::with_tools(Language::Js, &format!("\n{body}"), &["read"]).unwrap();
 		let r = replay(&p, &h).unwrap();
@@ -803,11 +824,237 @@ fn a_rejected_tool_is_a_program_fault_at_the_call_site() {
 
 #[test]
 fn code_has_its_own_fuel_for_each_replay() {
-	let p = js("let s=0; for (let i=0;i<5000;i++) s+=i; return s");
+	let p = js("let i=0; while (i<500000) i++; return i");
 	let r = replay(&p, &[]).unwrap();
-	assert_eq!(r.outcome, Done(json!(12_497_500)));
+	assert_eq!(r.outcome, Done(data!(500_000)));
 	assert!(r.steps > Limits::CONTRACT.fuel);
 	assert_eq!(replay(&p, &[]).unwrap(), r);
 	let reduced = Limits { fuel: Limits::CONTRACT.fuel, ..Limits::CODE };
-	assert_eq!(ENGINE.replay(&p, &Json::Null, &[], reduced).unwrap().outcome, Failed(Fault::Steps));
+	assert_eq!(ENGINE.replay(&p, &data!(null), &[], reduced).unwrap().outcome, Failed(Fault::Steps));
+}
+
+#[test]
+fn simple_loops_are_metered_by_work_done() {
+	for n in [10_000, 100_000] {
+		let r = run(&format!("let i=0; while(i<{n}) i++; return i")).unwrap();
+		assert_eq!(r.outcome, Done(data!(n)));
+		if n == 10_000 {
+			assert!(r.steps < 20_000_000, "{} units", r.steps);
+		}
+	}
+	assert_eq!(run("for(;;){}").unwrap().outcome, Failed(Fault::Steps));
+}
+
+#[test]
+fn a_handled_helper_error_does_not_locate_the_next_rejection() {
+	let p = Program {
+		prelude: "function helper(){throw 'caught'}".into(),
+		..js("try { helper() } catch {}\nawait new Promise((_, reject) => reject('mine'))")
+	};
+	let r = replay(&p, &[]).unwrap();
+	assert_eq!(r.outcome, Failed(Fault::Uncaught { message: "mine".into(), line: 2, column: 40, answer: None }));
+}
+
+#[test]
+fn a_settled_executor_cannot_locate_a_later_rejection() {
+	let r = run("new Promise(resolve=>{resolve(1); throw 'caught'});\nawait new Promise((_,reject)=>reject('mine'))")
+		.unwrap();
+	assert_eq!(r.outcome, Failed(Fault::Uncaught { message: "mine".into(), line: 2, column: 37, answer: None }));
+}
+
+#[test]
+fn a_helper_failure_preserves_the_turn_after_an_answer() {
+	let p = Program {
+		prelude: "function helper(){throw Error('unknown')}".into(),
+		..js("console.log(await request('a',0));\nhelper()")
+	};
+	let r = replay(&p, &[ask(1, "a", data!(0)), ok(1, 7)]).unwrap();
+	assert!(matches!(r.outcome, Failed(Fault::Uncaught { line: 2, column: 7, answer: None, .. })));
+	assert_eq!((r.issued, r.open), (1, vec![]));
+	assert_eq!(r.log, ["7"]);
+	assert!(r.steps > 0);
+}
+
+#[test]
+fn helpers_keep_the_nearest_call_across_jobs() {
+	for prelude in [
+		"async function helper(){ await 0; throw 'later' }",
+		"function helper(){return Promise.resolve().then(()=>Promise.reject('later'))}",
+		"async function helper(){await 0; return new Promise((_, reject) => reject('later'))}",
+		"function helper(){ missing() }",
+	] {
+		let p = Program { prelude: prelude.into(), ..js("function nested(){\n  return helper()\n}\nreturn nested()") };
+		let r = replay(&p, &[]).unwrap();
+		let Failed(Fault::Uncaught { line, column, .. }) = r.outcome else { panic!() };
+		assert_eq!((line, column), (2, 3), "{prelude}");
+	}
+}
+
+#[test]
+fn resource_faults_in_helpers_belong_to_the_body() {
+	for (code, fault) in
+		[("new Uint8Array(60*1024*1024)", Fault::Memory), ("helper()", Fault::Depth), ("for(;;){}", Fault::Steps)]
+	{
+		let p = Program { prelude: format!("function helper(){{{code}}}"), ..js("helper()") };
+		let limits = Limits { fuel: 30_000_000, ..Limits::CODE };
+		assert_eq!(ENGINE.replay(&p, &data!(null), &[], limits).unwrap().outcome, Failed(fault));
+	}
+}
+
+#[test]
+fn invalid_json_in_the_body_throws_at_the_call() {
+	for (text, word) in [(r#"{"a":1,"a":2}"#, "duplicate"), ("1e999", "number"), ("9007199254740992", "number")] {
+		let call = format!("JSON.parse('{text}')");
+		let caught = run(&format!("try {{ {call} }} catch(e) {{ return e instanceof SyntaxError }}")).unwrap();
+		assert_eq!(caught.outcome, Done(data!(true)));
+		let Failed(Fault::Uncaught { message, line, column, .. }) = run(&format!("1;\n{call}")).unwrap().outcome else {
+			panic!()
+		};
+		assert!(message.starts_with("SyntaxError") && message.contains(word));
+		assert_eq!((line, column), (2, 11));
+	}
+}
+
+#[test]
+fn a_terminal_turn_consumes_none_of_its_requests() {
+	for src in [
+		"request('a',0); return 3",
+		"request('a',0)",
+		"request('a',0); throw 'boom'",
+		"Promise.reject('boom'); return request('a',0)",
+	] {
+		let h = [ask(1, "a", data!(0)), ok(1, 1)];
+		for size in [1, 2] {
+			assert!(
+				matches!(replay(&js(src), &h[..size]), Err(Error::Mismatch { entry: 1, actual: None, .. })),
+				"{src}"
+			);
+		}
+	}
+}
+
+#[test]
+fn the_first_unused_ask_can_follow_an_answer() {
+	let p = js("await request('x',0); request('a',0); throw 'boom'");
+	let h = [ask(1, "x", data!(0)), ok(1, 1), ask(2, "a", data!(0))];
+	assert!(matches!(replay(&p, &h), Err(Error::Mismatch { entry: 3, actual: None, .. })));
+	let r = replay(&p, &h[..2]).unwrap();
+	assert_eq!((r.issued, r.open), (2, vec![2]));
+}
+
+#[test]
+fn an_answered_request_need_not_be_awaited() {
+	let h = [ask(1, "a", data!({})), ask(2, "b", data!({})), ok(1, 2), ok(2, 3)];
+	for (src, want) in [
+		("request('a',{});return await request('b',{})", 3),
+		("const a=request('a',{});return (await request('b',{}))+(await a)", 5),
+	] {
+		let p = js(src);
+		assert_eq!(replay(&p, &h).unwrap().outcome, Done(data!(want)));
+		assert_eq!(replay(&p, &h[..3]).unwrap().open, [2]);
+		let first_b = replay(&p, &[h[0].clone(), h[1].clone(), ok(2, 3)]).unwrap();
+		assert_eq!(first_b.open, [1]);
+		assert_eq!(first_b.outcome, if want == 3 { Failed(Fault::Unsettled) } else { Waiting(vec![]) });
+	}
+}
+
+#[test]
+fn unused_asks_are_checked_on_every_fault() {
+	for (p, fault) in [
+		(js("for(;;){}"), Fault::Steps),
+		(js("new Uint8Array(60*1024*1024)"), Fault::Memory),
+		(js("function f(){f()} f()"), Fault::Depth),
+		(js("return new Promise(()=>{})"), Fault::Unsettled),
+		(js("for(let i=0;i<51;i++) request('x',0)"), Fault::RequestLimit),
+		(js("request('',0)"), Fault::InvalidRequest),
+		(js("return NaN"), Fault::InvalidResult),
+	] {
+		let limits = Limits { fuel: 50_000_000, ..Limits::CODE };
+		let check = |h: &[Entry]| ENGINE.replay(&p, &data!(null), h, limits);
+		assert_eq!(check(&[]).unwrap().outcome, Failed(fault));
+		assert!(matches!(check(&[ask(1, "x", data!(0))]), Err(Error::Mismatch { entry: 1, actual: None, .. })));
+	}
+}
+
+#[test]
+fn result_order_is_visible_even_inside_arrays() {
+	let p = js("return [{a:1,b:2}]");
+	let id = ENGINE.code_id(&p, Limits::CODE);
+	let r = replay(&p, &[]).unwrap();
+	let reordered = Replay { outcome: Done(data!([{"b":2,"a":1}])), ..r.clone() };
+	assert!(!r.agrees_with(&id, &reordered, &id));
+	let p = js("return request('x',[{a:1,b:2}])");
+	let id = ENGINE.code_id(&p, Limits::CODE);
+	let r = replay(&p, &[]).unwrap();
+	let reordered = Replay { outcome: Waiting(vec![req(1, "x", data!([{"b":2,"a":1}]))]), ..r.clone() };
+	assert!(!r.agrees_with(&id, &reordered, &id));
+	let same = Replay { outcome: Waiting(vec![req(1, "x", data!([{"a":1.0,"b":2}]))]), ..r.clone() };
+	assert!(r.agrees_with(&id, &same, &id));
+}
+
+#[test]
+fn compact_data_round_trips_as_ordered_json() {
+	let raw = br#" { "z" : [1.0, -0.0, 0.0000001], "a":"private\n" } "#;
+	let data = Data::parse(raw).unwrap();
+	let text = r#"{"z":[1,-0,1e-7],"a":"private\n"}"#;
+	assert_eq!(data.as_str(), text);
+	assert_eq!(data.len(), text.len());
+	assert_eq!(Data::new(&data.to_json()).unwrap(), data);
+	assert!(!format!("{data:?}").contains("private"));
+	let answer = Answer(1, Ok(data.clone()));
+	let encoded = serde_json::to_string(&answer).unwrap();
+	assert_eq!(encoded, format!(r#"{{"Answer":[1,{{"Ok":{text}}}]}}"#));
+	assert_eq!(serde_json::from_str::<Entry>(&encoded).unwrap(), answer);
+	assert_eq!(serde_json::from_str::<Data>(text).unwrap(), data);
+	assert!(serde_json::from_str::<Data>("9007199254740992").is_err());
+	assert_eq!(Data::parse(b"9007199254740992"), Err(Error::InvalidJson));
+	assert_eq!(Data::parse(b"9007199254740991").unwrap().len(), 16);
+	assert_eq!(Data::parse(b"1.0").unwrap(), data!(1));
+	assert_ne!(Data::parse(b"-0").unwrap(), data!(0));
+	let h = [ask(1, "x", Data::parse(br#"{"b":-0,"a":1.0}"#).unwrap()), ok(1, 4)];
+	assert_eq!(replay(&js("return request('x',{a:1,b:0})"), &h).unwrap().outcome, Done(data!(4)));
+}
+
+#[test]
+fn binding_identity_includes_nested_property_order() {
+	let mut p = js("return 1");
+	p.bindings = data!({"outer":{"a":1,"b":2}});
+	let id = ENGINE.code_id(&p, Limits::CODE);
+	let r = replay(&p, &[]).unwrap();
+	p.bindings = data!({"outer":{"b":2,"a":1}});
+	let changed = ENGINE.code_id(&p, Limits::CODE);
+	assert_ne!(id.bindings_sha256, changed.bindings_sha256);
+	assert!(!r.agrees_with(&id, &r, &changed));
+}
+
+#[test]
+fn compare_program_identity_and_each_fuel_limit() {
+	let p = js("return 1");
+	let id = ENGINE.code_id(&p, Limits::CODE);
+	let r = replay(&p, &[]).unwrap();
+	let changed = Replay { steps: r.steps + 1, ..r.clone() };
+	for change in [
+		|c: &mut CodeId| c.engine.abi.push('2'),
+		|c: &mut CodeId| c.engine.profile.push('2'),
+		|c: &mut CodeId| c.language = Language::Ts,
+		|c: &mut CodeId| c.source_sha256[0] ^= 1,
+		|c: &mut CodeId| c.prelude_sha256[0] ^= 1,
+		|c: &mut CodeId| c.bindings_sha256[0] ^= 1,
+	] {
+		let mut other = id.clone();
+		change(&mut other);
+		assert!(!r.agrees_with(&id, &r, &other));
+	}
+	for change in [
+		|c: &mut CodeId| c.engine.release.push('2'),
+		|c: &mut CodeId| c.engine.runtime.push('2'),
+		|c: &mut CodeId| c.engine.metering.push('2'),
+	] {
+		let mut other = id.clone();
+		change(&mut other);
+		assert!(r.agrees_with(&id, &changed, &other));
+		other.limits.fuel = r.steps;
+		assert!(!r.agrees_with(&id, &changed, &other));
+		assert!(!changed.agrees_with(&other, &r, &id));
+	}
 }

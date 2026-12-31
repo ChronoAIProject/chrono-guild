@@ -1,199 +1,193 @@
-//! The wire format keeps ECMAScript property order. Only request comparison
-//! uses RFC 8785 order and number formatting.
-use std::{cell::Cell, fmt, io};
+//! Compact data keeps property order. Only request matching sorts keys.
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use serde::{
-	Deserialize, Deserializer,
+	Deserialize, Deserializer, Serialize, Serializer,
 	de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
 };
+use serde_json::{Value, value::RawValue};
 
 use crate::Error;
 
-pub type Json = serde_json::Value;
 const MAX_INTEGER: f64 = 9_007_199_254_740_991.0;
 const DEPTH: usize = 64;
 
-/// Parse untrusted JSON before turning it into a map, which would lose
-/// duplicate keys. Bound raw message sizes at the transport as well.
-pub fn parse_json(bytes: &[u8]) -> Result<Json, Error> {
-	let mut parser = serde_json::Deserializer::from_slice(bytes);
-	let overflow = Cell::new(false);
-	let result = Strict { depth: 0, overflow: &overflow }.deserialize(&mut parser);
-	let value = result.map_err(|_| if overflow.get() { Error::Depth } else { Error::InvalidJson })?;
-	parser.end().map_err(|_| Error::InvalidJson)?;
-	Ok(value)
-}
+/// Compact JSON text in property order with ECMAScript numbers.
+/// Clones share storage. Equality includes property order and the sign of zero.
+#[derive(Clone, Eq, PartialEq)]
+pub struct Data(Arc<str>);
 
-// Apply the same checks when a host deserializes an entire history directly.
-pub(crate) fn data<'de, D: Deserializer<'de>>(parser: D) -> Result<Json, D::Error> {
-	Strict { depth: 0, overflow: &Cell::new(false) }.deserialize(parser)
-}
+impl Data {
+	/// Check and compact untrusted JSON in one pass. Duplicate keys, invalid
+	/// Unicode and numbers outside ±(2^53 - 1) give [Error::InvalidJson].
+	/// More than 64 nested containers gives [Error::Depth]. Bound the raw
+	/// transport size before calling this function.
+	pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+		let mut parser = serde_json::Deserializer::from_slice(bytes);
+		let data = Self::read(&mut parser).map_err(|(error, _)| error)?;
+		parser.end().map_err(|_| Error::InvalidJson)?;
+		Ok(data)
+	}
 
-pub(crate) fn answer<'de, D: Deserializer<'de>>(parser: D) -> Result<Result<Json, Json>, D::Error> {
-	#[derive(Deserialize)]
-	struct Payload(#[serde(deserialize_with = "data")] Json);
-	Ok(Result::<Payload, Payload>::deserialize(parser)?.map(|v| v.0).map_err(|v| v.0))
-}
+	/// Compact an existing value. A map has already lost any duplicate keys.
+	pub fn new(value: &Value) -> Result<Self, Error> {
+		Self::read(value).map_err(|(error, _)| error)
+	}
 
-#[derive(Clone, Copy)]
-struct Strict<'a> {
-	depth: usize,
-	overflow: &'a Cell<bool>,
-}
+	pub fn as_str(&self) -> &str {
+		&self.0
+	}
 
-impl<'a> Strict<'a> {
-	fn child<E: de::Error>(self) -> Result<Self, E> {
-		if self.depth == DEPTH {
-			self.overflow.set(true);
-			return Err(E::custom("nesting limit"));
+	/// Size in UTF-8 bytes, including JSON quotes and escapes.
+	#[expect(clippy::len_without_is_empty, reason = "JSON text is never empty")]
+	pub fn len(&self) -> usize {
+		self.0.len()
+	}
+
+	/// Expand into a tree only when the caller needs one.
+	pub fn to_json(&self) -> Value {
+		serde_json::from_str(&self.0).expect("validated JSON")
+	}
+
+	fn read<'de, D: Deserializer<'de>>(parser: D) -> Result<Self, (Error, D::Error)> {
+		let mut writer = Writer::default();
+		if let Err(e) = writer.deserialize(parser) {
+			return Err((if writer.depth > DEPTH { Error::Depth } else { Error::InvalidJson }, e));
 		}
-		Ok(Self { depth: self.depth + 1, ..self })
+		let text = std::str::from_utf8(&writer.bytes).expect("JSON writer emits UTF-8");
+		Ok(Self(Arc::from(text)))
+	}
+
+	fn canonical(&self) -> Vec<u8> {
+		let mut writer = Writer { canonical: true, ..Writer::default() };
+		writer.deserialize(&mut serde_json::Deserializer::from_str(&self.0)).expect("validated JSON");
+		writer.bytes
+	}
+
+	pub(crate) fn matches_args(&self, other: &Self) -> bool {
+		self == other || self.canonical() == other.canonical()
 	}
 }
 
-impl<'de> DeserializeSeed<'de> for Strict<'_> {
-	type Value = Json;
-	fn deserialize<D: de::Deserializer<'de>>(self, parser: D) -> Result<Json, D::Error> {
+impl fmt::Debug for Data {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.debug_struct("Data").finish_non_exhaustive()
+	}
+}
+
+impl Serialize for Data {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let raw: &RawValue = serde_json::from_str(&self.0).map_err(serde::ser::Error::custom)?;
+		raw.serialize(serializer)
+	}
+}
+
+impl<'de> Deserialize<'de> for Data {
+	fn deserialize<D: Deserializer<'de>>(parser: D) -> Result<Self, D::Error> {
+		Self::read(parser).map_err(|(_, error)| error)
+	}
+}
+
+#[derive(Default)]
+struct Writer {
+	bytes: Vec<u8>,
+	depth: usize,
+	canonical: bool,
+}
+
+impl Writer {
+	fn enter<E: de::Error>(&mut self, start: u8) -> Result<(), E> {
+		self.depth += 1;
+		if self.depth > DEPTH {
+			return Err(E::custom("nesting limit"));
+		}
+		self.bytes.push(start);
+		Ok(())
+	}
+}
+
+impl<'de> DeserializeSeed<'de> for &mut Writer {
+	type Value = ();
+	fn deserialize<D: Deserializer<'de>>(self, parser: D) -> Result<(), D::Error> {
 		parser.deserialize_any(self)
 	}
 }
 
-impl<'de> Visitor<'de> for Strict<'_> {
-	type Value = Json;
+impl<'de> Visitor<'de> for &mut Writer {
+	type Value = ();
 	fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		f.write_str("JSON data")
 	}
-	fn visit_unit<E>(self) -> Result<Json, E> {
-		Ok(Json::Null)
+	fn visit_unit<E>(self) -> Result<(), E> {
+		self.bytes.extend_from_slice(b"null");
+		Ok(())
 	}
-	fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
-		Ok(v.into())
+	fn visit_bool<E>(self, v: bool) -> Result<(), E> {
+		self.bytes.extend_from_slice(if v { b"true" } else { b"false" });
+		Ok(())
 	}
-	fn visit_str<E>(self, v: &str) -> Result<Json, E> {
-		Ok(v.into())
+	fn visit_str<E: de::Error>(self, v: &str) -> Result<(), E> {
+		serde_json::to_writer(&mut self.bytes, v).map_err(E::custom)
 	}
-	fn visit_i64<E: de::Error>(self, v: i64) -> Result<Json, E> {
-		check(v as f64).map_err(E::custom)?;
-		Ok(v.into())
+	fn visit_i64<E: de::Error>(self, v: i64) -> Result<(), E> {
+		self.visit_f64(v as f64)
 	}
-	fn visit_u64<E: de::Error>(self, v: u64) -> Result<Json, E> {
-		check(v as f64).map_err(E::custom)?;
-		Ok(v.into())
+	fn visit_u64<E: de::Error>(self, v: u64) -> Result<(), E> {
+		self.visit_f64(v as f64)
 	}
-	fn visit_f64<E: de::Error>(self, v: f64) -> Result<Json, E> {
-		check(v).map_err(E::custom)?;
-		Ok(v.into())
-	}
-	fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-		let child = self.child()?;
-		let mut items = Vec::new();
-		while let Some(v) = seq.next_element_seed(child)? {
-			items.push(v);
+	fn visit_f64<E: de::Error>(self, n: f64) -> Result<(), E> {
+		if !n.is_finite() || n.abs() > MAX_INTEGER {
+			return Err(E::custom("number outside safe range"));
 		}
-		Ok(Json::Array(items))
+		if !self.canonical && n == 0.0 && n.is_sign_negative() {
+			self.bytes.extend_from_slice(b"-0");
+		} else {
+			self.bytes.extend_from_slice(ryu_js::Buffer::new().format_finite(n).as_bytes());
+		}
+		Ok(())
 	}
-	fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-		let child = self.child()?;
-		let mut items = serde_json::Map::new();
+	fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+		self.enter(b'[')?;
+		while seq.next_element_seed(&mut *self)?.is_some() {
+			self.bytes.push(b',');
+		}
+		if self.bytes.last() == Some(&b',') {
+			self.bytes.pop();
+		}
+		self.bytes.push(b']');
+		self.depth -= 1;
+		Ok(())
+	}
+	fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+		self.enter(b'{')?;
+		let base = self.bytes.len();
+		let mut fields = HashMap::new();
 		while let Some(key) = map.next_key::<String>()? {
-			if items.contains_key(&key) {
+			if !fields.is_empty() {
+				self.bytes.push(b',');
+			}
+			let start = self.bytes.len() - base;
+			self.visit_str(&key)?;
+			self.bytes.push(b':');
+			map.next_value_seed(&mut *self)?;
+			if fields.insert(key, start..self.bytes.len() - base).is_some() {
 				return Err(de::Error::custom("duplicate key"));
 			}
-			items.insert(key, map.next_value_seed(child)?);
 		}
-		Ok(Json::Object(items))
-	}
-}
-
-fn check(n: f64) -> Result<(), Error> {
-	if n.abs() <= MAX_INTEGER { Ok(()) } else { Err(Error::InvalidJson) }
-}
-
-pub(crate) fn encode(value: &Json, limit: usize, too_large: Error, canonical: bool) -> Result<Vec<u8>, Error> {
-	let mut encoder = Encoder { bytes: Vec::new(), limit, too_large, canonical };
-	encoder.value(value, 0)?;
-	Ok(encoder.bytes)
-}
-
-struct Encoder {
-	bytes: Vec<u8>,
-	limit: usize,
-	too_large: Error,
-	canonical: bool,
-}
-
-impl io::Write for Encoder {
-	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-		self.push(buf).map_err(|_| io::ErrorKind::WriteZero)?;
-		Ok(buf.len())
-	}
-	fn flush(&mut self) -> io::Result<()> {
+		if self.canonical && fields.len() > 1 {
+			let mut fields: Vec<_> = fields.into_iter().collect();
+			fields.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
+			let values = self.bytes.split_off(base);
+			for (_, range) in fields {
+				if self.bytes.len() > base {
+					self.bytes.push(b',');
+				}
+				self.bytes.extend_from_slice(&values[range]);
+			}
+		}
+		self.bytes.push(b'}');
+		self.depth -= 1;
 		Ok(())
-	}
-}
-
-impl Encoder {
-	fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
-		if bytes.len() > self.limit - self.bytes.len() {
-			return Err(self.too_large.clone());
-		}
-		self.bytes.extend_from_slice(bytes);
-		Ok(())
-	}
-
-	fn string(&mut self, s: &str) -> Result<(), Error> {
-		if s.len() > self.limit - self.bytes.len() {
-			return Err(self.too_large.clone());
-		}
-		serde_json::to_writer(&mut *self, s).map_err(|_| self.too_large.clone())
-	}
-
-	fn value(&mut self, value: &Json, depth: usize) -> Result<(), Error> {
-		match value {
-			Json::Null => self.push(b"null"),
-			Json::Bool(b) => self.push(if *b { b"true" } else { b"false" }),
-			Json::String(s) => self.string(s),
-			Json::Number(n) => {
-				let n = n.as_f64().ok_or(Error::InvalidJson)?;
-				check(n)?;
-				if !self.canonical && n == 0.0 && n.is_sign_negative() {
-					return self.push(b"-0");
-				}
-				self.push(ryu_js::Buffer::new().format_finite(n).as_bytes())
-			}
-			_ if depth == DEPTH => Err(Error::Depth),
-			Json::Array(items) => {
-				self.push(b"[")?;
-				for (i, v) in items.iter().enumerate() {
-					if i != 0 {
-						self.push(b",")?;
-					}
-					self.value(v, depth + 1)?;
-				}
-				self.push(b"]")
-			}
-			Json::Object(items) => {
-				self.push(b"{")?;
-				// Bound both allocation and key comparisons before sorting.
-				let mut left = self.limit - self.bytes.len();
-				for k in items.keys() {
-					left = left.checked_sub(k.len() + 4).ok_or_else(|| self.too_large.clone())?;
-				}
-				let mut fields: Vec<_> = items.iter().collect();
-				if self.canonical {
-					fields.sort_unstable_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-				}
-				for (i, (k, v)) in fields.into_iter().enumerate() {
-					if i != 0 {
-						self.push(b",")?;
-					}
-					self.string(k)?;
-					self.push(b":")?;
-					self.value(v, depth + 1)?;
-				}
-				self.push(b"}")
-			}
-		}
 	}
 }
 
@@ -203,8 +197,7 @@ mod tests {
 
 	#[test]
 	fn canonical_keys_use_utf16_and_numbers_use_ecmascript_spelling() {
-		let data = parse_json(r#"{"":0.000001,"😀":1.2e-7,"a":[-0.0,1.0]}"#.as_bytes()).unwrap();
-		let bytes = encode(&data, 128, Error::OutputSize, true).unwrap();
-		assert_eq!(bytes, r#"{"a":[0,1],"😀":1.2e-7,"":0.000001}"#.as_bytes());
+		let data = Data::parse(r#"{"":0.000001,"😀":1.2e-7,"a":[-0.0,1.0]}"#.as_bytes()).unwrap();
+		assert_eq!(data.canonical(), r#"{"a":[0,1],"😀":1.2e-7,"":0.000001}"#.as_bytes());
 	}
 }

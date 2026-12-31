@@ -16,4 +16,5 @@ export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s\037%s\037%s' \
     "-Clink-arg=--max-memory=67108864" "-Clink-arg=-zstack-size=1048576")"
 cargo build --release --locked --target wasm32-unknown-unknown
 cp "$out/wasm32-unknown-unknown/release/strip.wasm" ../strip.wasm
+python3 ../meter.py ../strip.wasm ../strip.wasm
 chmod 644 ../strip.wasm

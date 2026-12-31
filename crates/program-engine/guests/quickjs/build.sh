@@ -27,4 +27,5 @@ export ZIG_GLOBAL_CACHE_DIR=$work/zig-cache
     -Wl,-z,stack-size=524288 -Wl,--max-memory=67108864 -Wl,--strip-all \
     -Wl,--export=buffer -Wl,--export=init -Wl,--export=evaluate -Wl,--export=answer -Wl,--export=poll \
     -o ../quickjs.wasm
+python3 ../meter.py ../quickjs.wasm ../quickjs.wasm
 chmod 644 ../quickjs.wasm

@@ -22,7 +22,7 @@ mod replay;
 #[cfg(feature = "code")]
 pub use {
 	code::CodeId,
-	json::{Json, parse_json},
+	json::Data,
 	replay::{Entry, Fault, Language, Outcome, Program, Replay, Request},
 };
 
@@ -115,6 +115,9 @@ pub enum Error {
 	#[cfg(feature = "code")]
 	#[error("answer too large")]
 	AnswerSize,
+	#[cfg(feature = "code")]
+	#[error("total answer size exceeded")]
+	TotalAnswerSize,
 	#[cfg(feature = "code")]
 	#[error("invalid JSON data")]
 	InvalidJson,

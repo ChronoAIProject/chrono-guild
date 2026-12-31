@@ -5,16 +5,16 @@ Ordinary builds use the two checked-in Wasm files. The contract API needs neithe
 The service has no dependency on this crate.
 
 ```rust
-use program_engine::{Engine, Entry, Json, Language, Limits, Outcome, Program};
+use program_engine::{Data, Engine, Entry, Language, Limits, Outcome, Program};
 let engine = Engine::new()?;
 let p = Program::with_tools(Language::Js, "return await tools.read(input)", &["read"])?;
-let input = Json::from(42);
+let input = Data::parse(b"42")?;
 let first = engine.replay(&p, &input, &[], Limits::CODE)?;
 let Outcome::Waiting(asks) = first.outcome else { unreachable!() };
 assert_eq!(asks[0].name, "read");
-let history = [Entry::Ask(asks[0].clone()), Entry::Answer(1, Ok(Json::from(7)))];
+let history = [Entry::Ask(asks[0].clone()), Entry::Answer(1, Ok(Data::parse(b"7")?))];
 let last = engine.replay(&p, &input, &history, Limits::CODE)?;
-assert_eq!(last.outcome, Outcome::Done(Json::from(7)));
+assert_eq!(last.outcome, Outcome::Done(Data::parse(b"7")?));
 ```
 
 ## Record one answer at a time
@@ -22,8 +22,8 @@ assert_eq!(last.outcome, Outcome::Done(Json::from(7)));
 The host chooses and records the order of answers. Append one answer or rejection,
 replay from the beginning until idle, then record all new requests in order before
 appending another answer. Check authority for each request, including a direct
-`request(name, args)`. Record requests before dispatch and never dispatch a recorded
-request again.
+`request(name, args)`. Record requests before dispatch. On recovery, send a
+recorded request only if the host's journal proves it was never sent.
 
 ```js
 return Promise.all([request('a', 0), request('b', 0).then(n => request('b', n))])
@@ -41,13 +41,19 @@ Even if both answers arrive together, record request 3 before the answer to 1.
 recorded all open requests. A mismatch identifies the first differing history
 entry, counting from one.
 
-Save the original program, `engine.code_id(&p, limits)` and each `Replay`.
-**The host must save and compare the input and bindings separately, preserving
-JSON property order.** The code identity hashes the source and fixed prelude.
-Each replay reports its outcome, fuel spent (`steps`), number of requests issued,
-all unanswered numbers in request order (`open`) and the log, even on failure.
-Use `Replay::agrees_with` to compare these fields. It compares fuel only for
-matching engine identities. Contracts compare fuel whenever the meter matches.
+Save the original program, the ordered input and `engine.code_id(&p, limits)`.
+**Save each replay with the history length before appending its new requests.**
+On recovery, replay that exact prefix with the saved limits. Compare the input
+separately and call `current.agrees_with(&current_id, &saved, &saved_id)`.
+The ABI, profile, language and hashes of source, prelude and ordered bindings
+must match. Each replay must fit its fuel limit. Compare fuel exactly when
+the engine identities match.
+
+Every replay reports the outcome, fuel spent (`steps`), number of requests
+issued, all unanswered numbers in request order (`open`) and the log. A turn
+that ends, including one that exceeds a limit, hands out no new requests.
+Its requests still count toward `issued` and `open`. Recording one in the
+history gives a mismatch at the first such entry.
 
 ## Source and data
 
@@ -57,6 +63,11 @@ A returned promise is awaited. A body that finishes with unanswered requests
 or cannot settle with no open requests gives `Failed(Fault::Unsettled)`.
 For example, a final bare `request('a', 0)` fails and gives the host nothing
 to dispatch. Dispatch only the requests in `Waiting`.
+
+The engine cannot know whether a promise will be used later. What counts
+is whether a request is still unanswered when the body finishes. For example,
+`request('a', {}); return await request('b', {})` succeeds if the host answers
+`a` and then `b`. Answering `b` first leaves `a` open and gives `Unsettled`.
 
 Only erasable TypeScript is supported. Modules, dynamic code generation, clocks,
 randomness, locale methods, weak references, shared memory and views that expose
@@ -71,10 +82,23 @@ floating-point bits are unavailable.
   exactly the names the host selects into `bindings.names`. No name becomes
   source text.
 
-Use `parse_json` on bounded untrusted JSON before converting it to a map.
-A map cannot represent duplicate keys. Result and request data must be finite
-JSON with safe integers. Ordinary object traversal keeps ECMAScript key order.
-Request comparison uses RFC 8785, including UTF-16 key order.
+Use `Data::parse(bytes)` on bounded JSON before converting it to a map.
+`Data::new(&value)` accepts an existing `serde_json::Value`, which has already
+lost any duplicate keys. `Data` stores compact JSON in property order. Clones
+share the text. Use `as_str()` for that text, `len()` for its UTF-8 byte count
+and `to_json()` to expand it into a tree. Histories contain ordinary JSON
+values. Equality compares the compact text, including property order.
+When a request differs from its history entry, the engine compares the
+arguments in RFC 8785 form, including UTF-16 key order.
+
+A duplicate key, invalid JSON or a number outside ±(2^53 − 1) gives
+`Error::InvalidJson`. More than 64 nested objects and arrays gives
+`Error::Depth`. Count the whole answer, including any rejection envelope.
+If service text falls outside this domain, use the original text as a JSON
+string in place of the parsed value. Build the complete envelope again and
+check its depth and byte count before recording it. In a program,
+`JSON.parse` throws a catchable `SyntaxError` on duplicate keys or numbers
+outside the range.
 
 ## Results and faults
 
@@ -88,8 +112,12 @@ Program faults, including resource exhaustion, give `Failed(Fault)`.
 lines and UTF-16 columns in the original source. For an uncaught rejection,
 `answer` identifies the request whose rejection value was thrown. A new error
 object has no match. Equal primitive rejections are indistinguishable, so the
-lowest matching request number wins. Host errors such as bad history, oversized
-input, prelude failures and broken modules return `Err`. Keep host allocation
+lowest matching request number wins. A helper that throws or rejects while
+the program runs gives a program fault at the nearest call in the program.
+
+A history mismatch, invalid host data or limits, failure while loading the
+prelude, a broken module or a host allocation failure returns `Err`.
+**Charge the full replay fuel limit for every `Err`.** Keep host allocation
 failures out of history.
 
 The only console method is `console.log`. Each call writes one line of compact
@@ -124,17 +152,16 @@ the whole run, including waits and continuations. For example, with a total
 budget of 10 billion units, reserve up to 2 billion before each replay and
 charge the amount actually spent.
 
-With this guest and no prelude, a simple loop such as
-`let s=0; for (let i=0;i<5000;i++) s+=i; return s` fits about 9,400 iterations
-when the loop bound is raised. The interpreter charges fuel for each
-instruction it executes. A different loop body can change that count.
+With this guest and no prelude, `let i=0; while(i<10000) i++; return i`
+takes fewer than 20 million units. Changing the loop body changes the cost.
 
 The host must set a transport byte limit before reading or deserializing a history.
 Replay checks the entry cap and the two separate 4 MiB budgets after decoding.
 Answers and rejections count as the compact JSON the program receives, including
 quotes and escapes. Requests count the UTF-8 name and compact JSON arguments.
-Decoded requests live in host memory outside the 64 MiB instance. Up to 4 MiB
-of request data per replay can occupy more space in decoded form.
+Use `Data::len()` before appending. An answer over the individual limit gives
+`Error::AnswerSize`. An aggregate over 4 MiB gives `Error::TotalAnswerSize`.
+The compact history lives in host memory outside the 64 MiB instance.
 
 Use the same bounded blocking pool as for [contracts](../../../docs/decisions/0014-program-engine.md).
 Each replay starts with a new store. The engine shares only compiled modules.
@@ -145,7 +172,7 @@ gives no guarantee that processing fits the fuel budget.
 ## Rebuild
 
 The release builder for both guests is x86-64 Linux with the repository Rust
-toolchain, curl, tar with xz, patch and shasum. Run from the repository root.
+toolchain, Python 3.9 or later, curl, tar with xz, patch and shasum. Run from the repository root.
 On arm64 macOS the check rebuilds QuickJS and verifies the same stripped guest
 by hash. Native Rust builds on different hosts can order Wasm functions differently.
 Both platforms run the same Wasm bytes and must agree on the fuel counts.
@@ -164,6 +191,10 @@ and moves data through a bounded buffer. [The realm](quickjs/realm.js) loads fir
 The [stripper](typescript/build.sh) has its own [lockfile](typescript/Cargo.lock).
 Its adapter reads SWC node kinds to reject imports, and strips types at fixed UTF-16 width.
 The host gives the unspent fuel to QuickJS after dropping the stripper.
+
+Both builds finish with [accurate metering](meter.py). It gives dispatch
+cases separate fuel charges. Run `python3 scripts/test_meter.py` with Node
+installed to compare a small module before and after this step.
 
 When updating either guest, review the [notices](NOTICES.txt), [hashes](SHA256SUMS)
 and [fixture counts](../tests/code_replay.rs). Distribute the notices with binaries

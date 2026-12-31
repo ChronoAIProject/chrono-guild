@@ -7,9 +7,8 @@ use sha2::{Digest, Sha256};
 use wasmi::{Instance, Memory, Store, WasmParams, WasmResults};
 
 use crate::{
-	Engine, EngineId, Error, Fault, Language, Limits, Outcome, Program, Replay, limits,
+	Data, Engine, EngineId, Error, Fault, Language, Limits, Outcome, Program, Replay, limits,
 	module::{check_sections, store_error, translation_error, trap},
-	parse_json,
 };
 
 const INTERPRETER: &[u8] = include_bytes!("../guests/quickjs.wasm");
@@ -33,12 +32,14 @@ pub struct CodeId {
 	pub realm_sha256: [u8; 32],
 	pub prelude_sha256: [u8; 32],
 	pub source_sha256: [u8; 32],
+	#[serde(default)]
+	pub bindings_sha256: [u8; 32],
 }
 
 impl Engine {
 	/// Store this with the first entry. The host must separately save and
-	/// compare the original input and bindings, including JSON property order.
-	/// Pass the engine field to [Replay::agrees_with].
+	/// compare the original input, including JSON property order. Pass the
+	/// complete identity to [Replay::agrees_with].
 	pub fn code_id(&self, p: &Program, limits: Limits) -> CodeId {
 		let mut engine = self.identity();
 		engine.profile = "code-v1".into();
@@ -66,6 +67,7 @@ impl Engine {
 			realm_sha256: realm.into(),
 			prelude_sha256: Sha256::digest(&p.prelude).into(),
 			source_sha256: Sha256::digest(&p.source).into(),
+			bindings_sha256: Sha256::digest(p.bindings.as_str()).into(),
 		}
 	}
 }
@@ -156,7 +158,7 @@ fn strip(guest: &mut Guest, source: &str) -> Result<Result<String, Fault>, Error
 }
 
 fn lines(source: &str) -> impl Iterator<Item = &str> {
-	source.split(['\n', '\u{2028}', '\u{2029}']).flat_map(|s| s.strip_suffix('\r').unwrap_or(s).split('\r'))
+	source.split("\r\n").flat_map(|s| s.split(['\r', '\n', '\u{2028}', '\u{2029}']))
 }
 
 fn message(bytes: &[u8]) -> String {
@@ -195,8 +197,7 @@ fn early(fault: Fault, steps: u64) -> Replay {
 pub(crate) fn execute(
 	guests: &Guests,
 	program: &Program,
-	input: &[u8],
-	bindings: &[u8],
+	input: &Data,
 	mut limits: Limits,
 	run: impl FnOnce(&mut Interpreter) -> Result<Outcome, Error>,
 ) -> Result<Replay, Error> {
@@ -225,7 +226,8 @@ pub(crate) fn execute(
 		return Ok(early(resource_fault(e)?, fuel - guest.remaining()?));
 	}
 	let mut js = Interpreter { guest, source, prelude: &program.prelude, open: Vec::new(), polled: 0 };
-	let result = js.start(input, bindings, limits).and_then(|()| run(&mut js));
+	let result =
+		js.start(input.as_str().as_bytes(), program.bindings.as_str().as_bytes(), limits).and_then(|()| run(&mut js));
 	let outcome = match result {
 		Ok(outcome) => outcome,
 		Err(Error::Trap) => Outcome::Failed(js.diagnostic()?),
@@ -350,7 +352,7 @@ impl Interpreter<'_> {
 			};
 			Outcome::Cut { prefix: prefix.into(), full_bytes }
 		} else {
-			match parse_json(bytes) {
+			match Data::parse(bytes) {
 				Ok(json) => Outcome::Done(json),
 				Err(_) => Outcome::Failed(Fault::InvalidResult),
 			}

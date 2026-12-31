@@ -16,10 +16,11 @@ static struct {
 _Static_assert(offsetof(typeof(frame), data) == 1060, "host buffer layout");
 typedef struct {
     int line, column;
-    JSAtom file;
 } Location;
-static Location location;
-static Location caller(JSContext *ctx, int request_site);
+// A job keeps its registration site separately from the exception it
+// propagates. Catching the exception clears only the latter.
+static Location location, job_site;
+static Location caller(JSContext *ctx);
 
 static _Noreturn void fail(int status) {
     frame.status = status;
@@ -31,28 +32,25 @@ static _Noreturn void fail(int status) {
 #include "quickjs.c"
 
 // Resolve the bytecode position without consulting a script's error.stack.
-static JSAtom prelude_file;
-static Location caller(JSContext *ctx, int request_site) {
+static JSAtom user_file;
+static int in_prelude;
+static Location caller(JSContext *ctx) {
     for (JSStackFrame *sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
         if (!js_class_has_bytecode(p->class_id)) continue;
         JSFunctionBytecode *b = p->u.func.function_bytecode;
-        if (!b->has_debug) continue;
-        // A rejected answer belongs to the call in user.js, even when
-        // the prelude provides several layers of tool helpers.
-        if (request_site && b->debug.filename == prelude_file) continue;
-        Location pos = { .file = b->debug.filename };
+        if (!b->has_debug || (!in_prelude && b->debug.filename != user_file)) continue;
+        Location pos;
         pos.line = find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1, &pos.column);
         return pos;
     }
-    return request_site ? (Location){1, 1, 0} : location;
+    return job_site;
 }
 
 static JSRuntime *runtime;
 static JSContext *context;
 static JSValue main_result;
 static uint32_t output_limit, request_limit;
-static int in_prelude;
 static struct {
     JSValue callbacks[2], rejection;
     int rejected;
@@ -249,7 +247,7 @@ static JSValue request(JSContext *ctx, JSValueConst self, int argc, JSValueConst
         string_rope_get_len(argv[0]) > request_limit)
         fail(INVALID_REQUEST);
     unsigned i = frame.issued;
-    pending[i].origin = caller(ctx, 1);
+    pending[i].origin = caller(ctx);
     pending[i].name = JS_ToCStringLen(ctx, &pending[i].name_len, argv[0]);
     if (!pending[i].name || pending[i].name_len > request_limit)
         fail(INVALID_REQUEST);
@@ -282,7 +280,8 @@ static void rejected(JSContext *ctx, JSValueConst promise, JSValueConst reason,
     if (!handled) {
         Rejection *item = js_malloc(ctx, sizeof(*item));
         if (!item) fail(MEMORY);
-        item->origin = location;
+        JSPromiseData *data = JS_GetOpaque(promise, JS_CLASS_PROMISE);
+        item->origin = data->rejection;
         item->promise = JS_DupValue(ctx, promise);
         item->next = unhandled;
         unhandled = item;
@@ -322,7 +321,7 @@ static _Noreturn void exception(JSValue reason, int kind) {
     if (len > 500) len = 500;
     memcpy(frame.data, message, len);
     frame.name_len = len;
-    fail(in_prelude || origin.file == prelude_file ? PRELUDE : kind);
+    fail(in_prelude ? PRELUDE : kind);
 }
 
 static void drain(void) {
@@ -361,7 +360,7 @@ void init(uint32_t len, uint32_t heap, uint32_t output, uint32_t args,
         fail(MEMORY);
     output_limit = output;
     request_limit = args;
-    prelude_file = JS_NewAtom(context, "prelude.js");
+    user_file = JS_NewAtom(context, "user.js");
     JSValue global = JS_GetGlobalObject(context);
     JS_DefinePropertyValueStr(context, global, "request", JS_NewCFunction(context, request, "request", 2), 0);
     JS_DefinePropertyValueStr(context, global, "input", parse(len), 0);
@@ -388,7 +387,8 @@ void evaluate(int part, uint32_t len) {
     JS_FreeValue(context, global);
     in_prelude = part != 2;
     const char *file = part == 0 ? "realm.js" : in_prelude ? "prelude.js" : "user.js";
-    location = (Location){1, 1, 0};
+    job_site = (Location){1, 1};
+    location = (Location){0};
     frame.data[len] = 0;
     int flags = JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT;
     if (!in_prelude) flags |= JS_EVAL_FLAG_ASYNC;
@@ -398,7 +398,10 @@ void evaluate(int part, uint32_t len) {
     if (JS_IsException(value)) exception(value, UNCAUGHT);
     drain();
     if (in_prelude) {
-        if (unhandled) exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
+        if (unhandled) {
+            location = unhandled->origin;
+            exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
+        }
         if (JS_PromiseState(context, value) == JS_PROMISE_PENDING)
             exception(JS_ThrowTypeError(context, "prelude did not settle"), PRELUDE);
         JS_FreeValue(context, value);
@@ -410,11 +413,12 @@ void evaluate(int part, uint32_t len) {
 void answer(uint32_t number, int reject, uint32_t len) {
     unsigned i = number - 1;
     answered++;
+    location = (Location){0};
+    job_site = pending[i].origin;
     JSValue result = parse(len);
     if (reject) {
         pending[i].rejection = JS_DupValue(context, result);
         pending[i].rejected = 1;
-        location = pending[i].origin;
     }
     JSValue done = JS_Call(context, pending[i].callbacks[reject], JS_UNDEFINED, 1, &result);
     JS_FreeValue(context, result);
@@ -428,7 +432,13 @@ void answer(uint32_t number, int reject, uint32_t len) {
 // A nonzero name length denotes a request. -1 means idle and -2 means
 // the body finished while requests were still outstanding.
 int poll(void) {
-    if (emitted < frame.issued) {
+    if (unhandled) {
+        location = unhandled->origin;
+        exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
+    }
+    int state = JS_PromiseState(context, main_result);
+    if (state == JS_PROMISE_PENDING) {
+        if (emitted == frame.issued) return -1;
         unsigned i = emitted++;
         frame.name_len = pending[i].name_len;
         memcpy(frame.data, pending[i].name, frame.name_len);
@@ -437,13 +447,6 @@ int poll(void) {
         js_free(context, pending[i].arguments);
         return frame.name_len + pending[i].len;
     }
-    if (unhandled) {
-        location = unhandled->origin;
-        exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
-    }
-    int state = JS_PromiseState(context, main_result);
-    if (state == JS_PROMISE_PENDING)
-        return -1;
     JSValue result = state < 0 ? main_result : JS_PromiseResult(context, main_result);
     if (state == JS_PROMISE_REJECTED)
         exception(result, UNCAUGHT);
