@@ -212,6 +212,29 @@ fn generated_tables_are_bounded() {
 }
 
 #[test]
+fn proof_lists_stop_at_the_257th_clause() {
+	let wide = |body: &str| {
+		let spec = format!("spec fn wide(n: int) -> bool {{\n{body}}}");
+		RUST.replacen("verus! {", &format!("verus! {{\n{spec}"), 1)
+	};
+	for op in ["&&&", "|||"] {
+		let clause = format!("{op} n >0\n");
+		let full = clause.repeat(256);
+		syntax::parse(&wide(&format!("{{ {full} }} && {{ {full} }}"))).unwrap();
+		for count in [257, 6500] {
+			let rust = wide(&clause.repeat(count));
+			assert!(rust.len() <= source::MAX_RUST);
+			let p = syntax_problem(&rust);
+			assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 267, 1), "{p:?}");
+			assert!(p.text.contains("256") && p.text.contains("clauses"), "{p:?}");
+			let artifact = changed(&rust);
+			assert!(artifact.module.is_none());
+			assert_eq!(artifact.version.problems, [p]);
+		}
+	}
+}
+
+#[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn largest_expressions_reach_both_compilers() {
 	let mut o = outline::parse(JSON).unwrap();
@@ -318,6 +341,14 @@ fn separated_clauses_and_items_have_independent_limits() {
 	for clause in ["&&& 0 < i < n ", "||| i < n "] {
 		assert_eq!(measure(&clause.repeat(200)), measure(clause));
 	}
+	let tail = "&&& t.orders@[0].step == Step(1) && r.e[0].order == q\n";
+	for (suffix, extra) in [("", 1), (" && true", 0), (" ==> true", 0)] {
+		let clauses = format!("&&& s.phase matches Phase::Checking(g){suffix}\n{}", tail.repeat(9));
+		assert_eq!(measure(&clauses), measure(tail) + extra);
+		let spec = format!("spec fn flat(s: State, t: Turn<State>, r: Trace, q: OrderNo) -> bool {{\n{clauses}}}");
+		syntax::parse(&format!("{RUST}\n#[cfg(verus_only)]\nverus! {{\n{spec}\n}}")).unwrap();
+	}
+	assert_eq!(measure("&&& #[trigger] a[i]"), measure("&&& a[i]") + 2);
 	for body in ["if i < n { f(); } ", "0 => { f(); } "] {
 		assert_eq!(measure(&format!("{{ {} }}", body.repeat(200))), measure(&format!("{{ {body} }}")));
 	}

@@ -126,7 +126,10 @@ impl Tools {
 	}
 
 	pub(super) fn prove(&self, root: &Path, names: &Functions) -> Result<()> {
-		let report = run(Command::new(&self.verus).current_dir(root).args(PROOF))?;
+		let report = run(Command::new(&self.verus).current_dir(root).args(PROOF), "verifier")?;
+		if report.trim_ascii().is_empty() {
+			return Err(stopped("verifier"));
+		}
 		// Check the same report against both the parsed author functions and
 		// the repository's independent inventory of the whole logical crate.
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
@@ -159,9 +162,12 @@ impl Tools {
 
 	fn compile(&self, dir: &Path) -> Result<Vec<u8>> {
 		for args in [LOGIC, ADAPTER] {
-			run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(args))?;
+			run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(args), "compiler")?;
 		}
-		Ok(fs::read(dir.join("adapter.wasm"))?)
+		match fs::read(dir.join("adapter.wasm")) {
+			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(stopped("compiler")),
+			result => Ok(result?),
+		}
 	}
 
 	pub fn module(&self, files: &[(&str, &str)], adapter: &str, names: &Functions) -> Result<Vec<u8>> {
@@ -199,7 +205,11 @@ fn identical(a: Vec<u8>, b: Vec<u8>) -> io::Result<Vec<u8>> {
 	Ok(a)
 }
 
-fn run(cmd: &mut Command) -> Result<Vec<u8>> {
+fn stopped(tool: &str) -> crate::BuildError {
+	problem(PROGRAM, 1, 1, format!("the {tool} stopped without reporting a result")).into()
+}
+
+fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 	let Output { status, stdout, stderr } = cmd.output()?;
 	if status.success() {
 		return Ok(stdout);
@@ -226,7 +236,10 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
 		}
 	}
 	let reason = message.unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_owned());
-	Err(io::Error::other(format!("compiler failed with {status}: {}", excerpt(&reason))).into())
+	if status.code().is_none() || reason.is_empty() {
+		return Err(stopped(tool));
+	}
+	Err(io::Error::other(format!("{tool} failed with {status}: {}", excerpt(&reason))).into())
 }
 
 #[cfg(test)]
@@ -342,11 +355,30 @@ esac"#,
 
 	#[cfg(unix)]
 	#[test]
+	fn interrupted_tools_report_a_source_problem() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		for body in ["echo 'fatal runtime error' >&2; kill -TERM $$", "exit 1", "exit 0"] {
+			let tool = script(root, "stop", body);
+			let tools = Tools { rustc: tool.clone(), verus: tool };
+			for (name, error) in [
+				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
+				("compiler", tools.compile(root).unwrap_err()),
+			] {
+				let crate::BuildError::Refused(p) = error else { panic!("{error:?}") };
+				assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 1, 1));
+				assert!(p.text.contains(name) && p.text.contains("stopped"), "{p:?}");
+			}
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
 	fn tool_errors_preserve_unlocated_diagnostics() {
 		let dir = tempfile::tempdir().unwrap();
 		for msg in ["No space left on device", r#"{"level":"error","message":"No space left on device","spans":[]}"#] {
 			let tool = script(dir.path(), "error", &format!("echo '{msg}' >&2; exit 1"));
-			let err = run(&mut Command::new(tool)).unwrap_err();
+			let err = run(&mut Command::new(tool), "compiler").unwrap_err();
 			assert!(matches!(err,crate::BuildError::Tool(e) if e.to_string().contains("No space left on device")));
 		}
 	}
@@ -360,7 +392,7 @@ esac"#,
 		let diagnostic =
 			serde_json::json!({"level":"error", "message":text,"spans":[{"file_name":text,"line_start":2}]});
 		let tool = script(root, "compiler", &format!("printf '%s\\n' '{diagnostic}' >&2; exit 1"));
-		let Err(crate::BuildError::Refused(p)) = run(&mut Command::new(tool)) else { panic!() };
+		let Err(crate::BuildError::Refused(p)) = run(&mut Command::new(tool), "compiler") else { panic!() };
 		for excerpt in [p.file, p.text] {
 			assert!(excerpt.chars().count() <= 80 && excerpt.contains(r"bad\n") && excerpt.contains(r"\u{1b}"));
 		}

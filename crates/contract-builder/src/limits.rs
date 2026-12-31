@@ -9,6 +9,7 @@ use crate::{Result, problem, source::OUTLINE, syntax::at};
 
 const DEPTH: usize = 64;
 pub(super) const CHAIN: usize = 160;
+pub(super) const CLAUSES: usize = 256;
 pub(super) const SPLIT: &str = "split this expression into shorter statements or match arms";
 
 // Only the decision options are substituted into a library sentence.
@@ -41,7 +42,7 @@ pub fn tables(o: &Outline, invalid: impl Fn(&str, &str) -> Problem) -> Result<()
 		("states", o.states.iter().map(|s| s.steps.len()).sum()),
 		("states", o.states.iter().map(|s| s.next.len()).sum()),
 	] {
-		if rows > 256 {
+		if rows > CLAUSES {
 			return Err(invalid(key, "use at most 256 rows per generated table, counting nested lists together"));
 		}
 	}
@@ -82,8 +83,9 @@ struct Chain {
 	in_type: bool,
 	bars: bool,
 	after_operand: bool,
-	// After `matches`, the following conjunction is part of its operand.
+	// A pattern followed directly by &&& opens a new list inside the match.
 	matches: bool,
+	nested_lists: usize,
 }
 
 impl Chain {
@@ -115,7 +117,12 @@ impl Chain {
 				}
 				self.bars = !self.bars && !after_operand;
 			}
-			'=' | '.' => self.in_type = false,
+			'&' if after_operand && next('&') => self.matches = false,
+			'=' => {
+				self.matches = false;
+				self.in_type = false;
+			}
+			'.' => self.in_type = false,
 			_ => (),
 		}
 		0
@@ -191,12 +198,12 @@ fn measure(tokens: TokenStream, depth: usize, types: bool) -> Result<usize> {
 				if c == ';' || (c == ',' && chain.angles == 0 && !chain.bars) {
 					chain = Chain { in_type: types, ..Chain::default() };
 					start = i + 1;
-				} else if !chain.matches
-					&& (i == start || after_operand)
+				} else if (i == start || after_operand)
 					&& clause(&tokens[i..]) == Some(c)
 					&& clause(&tokens[start..]) == Some(c)
 				{
-					chain = Chain { width: 1, ..Chain::default() };
+					let nested_lists = chain.nested_lists + usize::from(chain.matches && c == '&');
+					chain = Chain { width: 1 + nested_lists, nested_lists, ..Chain::default() };
 					i += 2;
 				} else {
 					let declaration = types || signature || matches!(first, TokenTree::Ident(id) if id == "let");
@@ -232,7 +239,7 @@ fn measure(tokens: TokenStream, depth: usize, types: bool) -> Result<usize> {
 				| "while" | "for" | "forall" | "exists" | "choose" | "move" => chain.width += 1,
 				_ => {
 					// Adjacent words can be nested prefix expressions, e.g. become.
-					chain.width += usize::from(after_operand);
+					chain.width += usize::from(after_operand && matches!(&tokens[..i], [.., TokenTree::Ident(_)]));
 					chain.after_operand = true;
 				}
 			},

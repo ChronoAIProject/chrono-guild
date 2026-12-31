@@ -203,6 +203,7 @@ operators written as words and groups along a path. A brace group counts as five
 blocks also invoke the statement parser. Names and literals add nothing. Functions and
 comma-separated proof clauses have independent limits. Split long operator chains and
 method calls into local bindings. Use `match` for many alternatives to a chain of `else if`.
+In a list of up to 256 `&&&` or `|||` clauses, each counts separately and `&&&` right after a `matches` pattern adds one level.
 Each generated table takes at most 256 rows. Count all state-step pairs together, all transitions
 together and all role exclusions together.
 

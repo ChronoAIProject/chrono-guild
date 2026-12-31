@@ -316,7 +316,8 @@ impl Functions {
 fn on_parser_stack(parse: impl FnOnce() -> Result<Functions> + Send) -> BuildResult<Functions> {
 	std::thread::scope(|scope| {
 		let worker = std::thread::Builder::new().stack_size(MAX_RUST * 16 * 1024).spawn_scoped(scope, parse)?;
-		let result = worker.join().map_err(|_| std::io::Error::other("contract parser failed"))?;
+		let result =
+			worker.join().map_err(|_| problem(PROGRAM, 1, 1, "the parser stopped while reading the contract"))?;
 		Ok(result?)
 	})
 }
@@ -674,6 +675,16 @@ impl<'ast> Visit<'ast> for Check {
 	}
 
 	fn visit_expr(&mut self, e: &'ast Expr) {
+		// Verus lowers each flat list to a chain of binary operators.
+		let extra = match e {
+			Expr::BigAnd(list) => list.exprs.get(limits::CLAUSES).map(|c| c.tok.span()),
+			Expr::BigOr(list) => list.exprs.get(limits::CLAUSES).map(|c| c.tok.span()),
+			_ => None,
+		};
+		if let Some(span) = extra {
+			self.error.get_or_insert_with(|| at(span, "use at most 256 clauses in one &&& or ||| list"));
+			return;
+		}
 		match e {
 			Expr::Call(c) => match &*c.func {
 				Expr::Path(p) if p.qself.is_none() => {
