@@ -597,7 +597,7 @@ async fn failed_for_good(office: &Office, item: &WorkItem, held: &Held, state: R
 	assert_eq!(person.get_run(id, &held.run_id).await?.state, state);
 	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
 	let asks = person.list_asks(id, &query).await?.items;
-	assert!(!asks.iter().any(|ask| matches!(ask.body, AskBody::Decision { .. })));
+	assert!(!asks.iter().any(|ask| matches!(ask.body, AskBody::Decision { .. } | AskBody::Routing { .. })));
 	let refused = person.start_work_item(id, &item.id, &random()).await.unwrap_err();
 	assert_eq!(refused.code(), Some(ErrorCode::InvalidState));
 	assert!(refused.to_string().contains("on_failure"));
@@ -637,7 +637,7 @@ async fn on_failure_end_keeps_the_report_when_a_limit_ends_the_run() -> Outcome 
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
-	for state in [RunState::Revoked, RunState::Released, RunState::Failed] {
+	for state in [RunState::Paused, RunState::Revoked, RunState::Released, RunState::Failed] {
 		let root = create(&office, person, |task| task.limits.max_spend_micros_per_root = Some(100)).await?;
 		let child = create(&office, person, |task| {
 			task.parent_id = Some(root.id.clone());
@@ -647,6 +647,9 @@ async fn on_failure_end_keeps_the_report_when_a_limit_ends_the_run() -> Outcome 
 		let (run, _) = hold(&office, 0, &child).await?;
 		let usage = Some(Usage { spend_micros: 100, ..Default::default() });
 		match state {
+			RunState::Paused => {
+				worker.pause_run(&run, &Pause { usage, ..wait_for_access() }, &random()).await?;
+			}
 			RunState::Revoked => {
 				worker.heartbeat_run(&run, &Heartbeat { usage, ..Default::default() }).await?;
 			}
@@ -661,9 +664,85 @@ async fn on_failure_end_keeps_the_report_when_a_limit_ends_the_run() -> Outcome 
 			_ => unreachable!(),
 		}
 		failed_for_good(&office, &child, &run, state).await?;
+		if state != RunState::Failed {
+			let history = person.list_work_item_history(id, &child.id, &PageQuery::default()).await?;
+			assert!(history.items.last().unwrap().note.as_deref().unwrap().contains("spend_per_root"));
+		}
 		assert_eq!(person.get_run(id, &run.run_id).await?.usage.spend_micros, Some(100));
 		assert_eq!(person.get_work_item(id, root.id.as_str()).await?.holds, [Hold::Limit], "{state:?}");
 	}
+	guild.clean().await
+}
+
+fn wait_for_access() -> Pause {
+	let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
+	Pause { until, continuation: Some("next page".into()), usage: None }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_records_the_limit_that_stopped_the_holder() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	for limit in ["returns", "children"] {
+		let item = create(&office, person, |task| {
+			task.on_failure = Some(OnFailure::End);
+			task.limits.max_children = Some(1);
+			task.limits.max_returns = Some(1);
+		})
+		.await?;
+		let (run, planner) = hold(&office, 0, &item).await?;
+		if limit == "children" {
+			let child = CreateWorkItem { parent_id: Some(item.id.clone()), ..office.task(0) };
+			planner.create_work_item(id, &child, &random()).await?;
+			assert_eq!(code(planner.create_work_item(id, &child, &random()).await), Some(ErrorCode::LimitReached));
+			failed_for_good(&office, &item, &run, RunState::Revoked).await?;
+		} else {
+			let worker = office.worker(0);
+			worker.pause_run(&run, &wait_for_access(), &random()).await?;
+			let back = Resume { run_id: Some(run.run_id.clone()), note: String::new() };
+			worker.resume_work_item(id, &item.id, &back, &random()).await?;
+			failed_for_good(&office, &item, &run, RunState::Paused).await?;
+		}
+		let history = person.list_work_item_history(id, &item.id, &PageQuery::default()).await?;
+		assert!(history.items.last().unwrap().note.as_deref().is_some_and(|note| note.contains(limit)));
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_cannot_start_over_without_a_saved_continuation() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 1).await?;
+	let item = create(&office, &office.person, |task| task.on_failure = Some(OnFailure::End)).await?;
+	let (run, _) = hold(&office, 0, &item).await?;
+	let pause = Pause { until: WaitFor::Children { or_failed: false }, continuation: None, usage: None };
+	office.worker(0).pause_run(&run, &pause, &random()).await?;
+	failed_for_good(&office, &item, &run, RunState::Paused).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_keeps_the_parent_holder_from_replacing_a_paused_child() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let parent = office.assign(1).await?;
+	let (_, planner) = hold(&office, 1, &parent).await?;
+	let child = create(&office, &planner, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.on_failure = Some(OnFailure::End);
+	})
+	.await?;
+	let (run, _) = hold(&office, 0, &child).await?;
+	office.worker(0).pause_run(&run, &wait_for_access(), &random()).await?;
+	let give = Assign { assignee: parent.assignee, note: String::new() };
+	for caller in [&planner, person] {
+		assert_eq!(code(caller.assign_work_item(id, &child.id, &give, &random()).await), Some(ErrorCode::InvalidState));
+	}
+	assert_eq!(person.get_work_item(id, child.id.as_str()).await?.waiting_for, Some(wait_for_access().until));
+	person.remove_connection(id, &office.runtime_id).await?;
+	failed_for_good(&office, &child, &run, RunState::Paused).await?;
 	guild.clean().await
 }
 
@@ -763,7 +842,7 @@ async fn on_failure_end_applies_from_the_first_claim_even_after_a_pause() -> Out
 	assert_eq!((back.blocker_failed, back.on_failure), (BlockerFailed::Ask, OnFailure::Ask));
 	let item = update(&back, BlockerFailed::Cancel, OnFailure::End).await?;
 	let (run, _) = hold(&office, 0, &item).await?;
-	let pause = Pause { until: WaitFor::Children { or_failed: false }, continuation: None, usage: None };
+	let pause = Pause { until: WaitFor::Children { or_failed: false }, ..wait_for_access() };
 	let paused = worker.pause_run(&run, &pause, &random()).await?;
 	assert_eq!(code(update(&paused, BlockerFailed::Ask, OnFailure::Ask).await), Some(ErrorCode::InvalidState));
 	let unchanged = person.get_work_item(id, item.id.as_str()).await?;
@@ -783,28 +862,36 @@ async fn on_failure_end_applies_from_the_first_claim_even_after_a_pause() -> Out
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn on_failure_end_does_not_count_a_decline_or_an_unclaimed_offer() -> Outcome {
+async fn on_failure_end_excuses_a_decline_or_an_unclaimed_offer_only_before_the_first_claim() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
-	for decline in [true, false] {
+	for decline in [false, true] {
 		let item = create(&office, person, |task| {
 			task.on_failure = Some(OnFailure::End);
 			task.limits.max_unclaimed_seconds = Some(60);
 		})
 		.await?;
-		let waiting = if decline {
-			let no = Decline { reason: "No time".into() };
-			office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?
-		} else {
+		let unanswered = async |offer: &WorkItem| -> Outcome<WorkItem> {
+			if decline {
+				let no = Decline { reason: "No time".into() };
+				return Ok(office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?);
+			}
 			guild.edit("work_items", &format!("{id}/{}", item.id), |doc| doc["offered_since_ms"] = 1.into()).await?;
-			let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
-			person.update_work_item(id, &item.id, item.revision, &urgent, &random()).await?
+			let priority = if offer.fence.is_none() { Priority::Urgent } else { Priority::Normal };
+			let change = UpdateWorkItem { priority: Some(priority), ..Default::default() };
+			Ok(person.update_work_item(id, &item.id, offer.revision, &change, &random()).await?)
 		};
+		let waiting = unanswered(&item).await?;
 		assert!(decision(&waiting) && waiting.fence.is_none());
 		let give = Assign { assignee: item.assignee.clone(), note: String::new() };
 		person.assign_work_item(id, &item.id, &give, &random()).await?;
-		hold(&office, 0, &item).await?;
+		let (run, _) = hold(&office, 0, &item).await?;
+		let pause = Pause { until: WaitFor::Children { or_failed: false }, ..wait_for_access() };
+		let offer = office.worker(0).pause_run(&run, &pause, &random()).await?;
+		assert_eq!(unanswered(&offer).await?.status, Status::Failed);
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		assert_eq!(person.list_asks(id, &query).await?.items.len(), 1);
 	}
 	guild.clean().await
 }

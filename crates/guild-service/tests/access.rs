@@ -145,6 +145,55 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_fails_paused_work_when_its_holder_is_lost() -> Outcome {
+	for loss in ["access", "archive", "disconnect", "shelved", "scope"] {
+		let guild = Guild::start(1).await?;
+		let shared = Shared::open(&guild).await?;
+		let office = &shared.office;
+		let (id, runtime) = (&office.workspace.id, &office.runtime_id);
+		let team = shared.found("Research", vec![Party::Agent(shared.agent.id.clone())]).await?;
+		let task = CreateWorkItem {
+			department_id: Some(team.id),
+			assignee: Some(shared.itself()),
+			on_failure: Some(OnFailure::End),
+			..office.task(0)
+		};
+		let item = shared.bob.create_work_item(id, &task, &random()).await?;
+		let run = shared.claim(&item).await?;
+		let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
+		let pause = Pause { until, continuation: Some("next step".into()), usage: None };
+		assert_eq!(shared.worker.pause_run(&run, &pause, &random()).await?.status, Status::Waiting);
+		match loss {
+			"access" => {
+				shared.change("alice", AgentAccess::Owner).await?;
+			}
+			"disconnect" => office.person.remove_connection(id, runtime).await?,
+			"scope" => {
+				let scopes = PutConnection::new(vec![Scope::AgentsManage]);
+				office.person.put_connection(id, runtime, &scopes).await?;
+				let resume = Resume { run_id: None, note: String::new() };
+				shared.bob.resume_work_item(id, &item.id, &resume, &random()).await?;
+			}
+			_ => {
+				if loss == "shelved" {
+					let resume = Resume { run_id: None, note: String::new() };
+					shared.bob.resume_work_item(id, &item.id, &resume, &random()).await?;
+					shared.bob.shelve_work_item(id, &item.id, &random()).await?;
+				}
+				office.runtime.archive_agent(id, runtime, "shared").await?;
+			}
+		}
+		let closed = shared.read(&item).await?;
+		assert_eq!(closed.status, Status::Failed, "{loss}");
+		assert!(closed.waiting_for.is_none());
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		assert!(office.person.list_asks(id, &query).await?.items.is_empty());
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let shared = Shared::open(&guild).await?;

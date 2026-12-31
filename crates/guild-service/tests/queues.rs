@@ -523,3 +523,67 @@ async fn a_failed_blocker_cancels_its_dependents_in_batches() -> Outcome {
 	check_records(&waiting.guild).await?;
 	waiting.guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_of_cancellations_shares_one_batch_per_transaction() -> Outcome {
+	for (length, size) in [(MANY, 0), (60, 60_000)] {
+		let waiting = Waiting::new(1, 0, 0, None).await?;
+		let Waiting { office, guild, blockers, .. } = &waiting;
+		let (id, person) = (&office.workspace.id, &office.person);
+		let mut last = blockers[0].clone();
+		let mut task = CreateWorkItem {
+			blocker_failed: Some(BlockerFailed::Cancel),
+			input: (size > 0).then(|| json!("x".repeat(size))),
+			..office.task(1)
+		};
+		let mut previous = BTreeMap::new();
+		for _ in 0..length {
+			task.blocked_by = vec![last.id];
+			let dependent = person.create_work_item(id, &task, &random()).await?;
+			previous.insert(dependent.id.clone(), last.key);
+			last = dependent;
+		}
+		let run = waiting.hold(0).await?;
+		let failure = Failure { code: "no_result".into(), message: "No result".into() };
+		waiting.line.hold(NEXT_PART);
+		office.worker(0).fail_run(&run, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+		let items = guild.data().await?.collection::<Document>("work_items");
+		let canceled = async || items.count_documents(doc! { "i.status": "canceled" }).await;
+		let first = canceled().await?;
+		if size == 0 {
+			assert_eq!(first, 100);
+		} else {
+			assert!(
+				(1..=(2_u64 << 20).div_ceil(size as u64)).contains(&first),
+				"{first} large items in the first transaction"
+			);
+		}
+		assert_eq!(person.get_work_item(id, last.id.as_str()).await?.holds, [Hold::Blocked]);
+		waiting.line.hold(Stall::Nothing);
+		until("the whole chain closed", 60, async || Ok((canceled().await? == length as u64).then_some(()))).await?;
+		waiting.all_heard().await?;
+		let actor = &office.agents[0].id;
+		let mut events = BTreeMap::new();
+		for doc in guild.all("events").await? {
+			let event: Event = serde_json::from_value(doc["event"].clone())?;
+			if let EventBody::WorkItemMoved(moved) = event.body
+				&& moved.cause == Cause::Cancel
+			{
+				assert_eq!(event.actorid.as_deref(), Some(actor.as_str()));
+				assert!(events.insert(moved.work_item.id, event.sequence).is_none());
+			}
+		}
+		for doc in guild.all("history").await? {
+			if doc["entry"]["change"]["cause"] == "cancel" {
+				let item: WorkItemId = serde_json::from_value(doc["work_item_id"].clone())?;
+				let entry: HistoryEntry = serde_json::from_value(doc["entry"].clone())?;
+				assert_eq!(entry.actor, Actor::Agent(actor.clone()));
+				assert_eq!(events.remove(&item), Some(entry.sequence));
+				assert!(entry.note.unwrap().contains(&previous.remove(&item).unwrap()));
+			}
+		}
+		assert!(previous.is_empty() && events.is_empty());
+		waiting.guild.clean().await?;
+	}
+	Ok(())
+}

@@ -202,6 +202,58 @@ impl House {
 	}
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_offers_a_pause_only_to_the_holder_even_for_an_open_department_or_role() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	for (role, holder, other) in [(None, 1, 2), (Some("Tester".into()), 4, 6)] {
+		let item = house
+			.create(|task| {
+				task.assignee = Some(Assignee::Department { id: main.id.clone(), role });
+				task.on_failure = Some(OnFailure::End);
+			})
+			.await?;
+		assert!(house.takers(&item).await?.contains(&other));
+		let held = Held::from(&house.claim(holder, &item).await?);
+		let worker = office.worker(holder);
+		let saved = Heartbeat { continuation: Some("next step".into()), ..Default::default() };
+		worker.heartbeat_run(&held, &saved).await?;
+		let pause = Pause { until: WaitFor::Children { or_failed: false }, continuation: None, usage: None };
+		worker.pause_run(&held, &pause, &random()).await?;
+		assert_eq!(house.takers(&item).await?, [holder]);
+		assert_eq!(code(house.claim(other, &item).await), Some(ErrorCode::NotClaimable));
+		let to = Some(Assignee::Agent(office.agents[other].id.clone()));
+		assert_eq!(code(house.assign(&office.worker(0), &item, to).await), Some(ErrorCode::InvalidState));
+		let back = house.claim(holder, &item).await?;
+		assert_eq!(back.continuation, saved.continuation);
+		worker.pause_run(&Held::from(&back), &pause, &random()).await?;
+		let no = Decline { reason: "Cannot finish".into() };
+		let end = worker.decline_work_item(&office.workspace.id, &item.id, &no, &random()).await?;
+		assert_eq!(end.status, Status::Failed);
+		assert!(house.asks(&item).await?.is_empty());
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_set_during_a_pause_keeps_the_worker_that_paused() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let item = house.give(main, "Tester").await?;
+	let held = Held::from(&house.claim(4, &item).await?);
+	let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
+	let pause = Pause { until, continuation: Some("next step".into()), usage: None };
+	let paused = office.worker(4).pause_run(&held, &pause, &random()).await?;
+	let change = UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() };
+	person.update_work_item(id, &item.id, paused.revision, &change, &random()).await?;
+	let resume = Resume { run_id: None, note: String::new() };
+	person.resume_work_item(id, &item.id, &resume, &random()).await?;
+	assert_eq!(house.takers(&item).await?, [4]);
+	assert_eq!(house.claim(4, &item).await?.continuation, pause.continuation);
+	house.guild.clean().await
+}
+
 /// An earlier client replaces the template after reading only the department id.
 #[tokio::test(flavor = "multi_thread")]
 async fn editing_a_trigger_keeps_the_role_of_the_same_department() -> Outcome {
