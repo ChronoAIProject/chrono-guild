@@ -536,7 +536,7 @@ fn phases(code: bool) -> (String, String) {
 			here.push(n);
 		}
 		let next = match name {
-			"Planning" => json!([{"to":2}]),
+			"Planning" => json!([{"to":2},{"to":9}]),
 			"Building" => json!([{"to":if code {9} else {7}}]),
 			_ => json!([]),
 		};
@@ -822,12 +822,13 @@ fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
 	);
 	let v = build(source_dir(&json, &rust).path()).unwrap().version;
 	assert_eq!(v.state, VersionState::Refused);
-	assert!(
-		v.problems[0].text.contains("draft false") && v.problems[0].text.contains("changed state"),
-		"{:?}",
-		v.problems
-	);
-	let (v, _) = built(build(source_dir(&permitted, &rust).path()).unwrap());
+	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
+	let (v, wasm) = built(build(source_dir(&permitted, &rust).path()).unwrap());
+	// Bypass the proof to exercise the example host's own transition check.
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
+	let err = examples::examples(&outline::parse(&json).unwrap(), &v.hash, &engine, &module).unwrap_err();
+	assert!(err.text.contains("draft false") && err.text.contains("changed state"), "{err:?}");
 	assert_eq!(v.examples.len(), 2);
 	assert!(v.examples.iter().all(|e| e.needs["draft"] == true));
 }

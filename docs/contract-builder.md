@@ -150,7 +150,11 @@ needs help. Prove the actual state, orders, roles, references and limits for eve
 Wait for every open order before issuing a decision. Send it alone and wait for its answer.
 A vote and Done name the latest successful work in answer order. A decision without
 a release may also name a failed order if no successful work followed it.
-List every state change, including a move to Stopped when the first work fails.
+The first turn may use any declared phase. For each later turn, including the final
+one, prove that the phase number stays the same or that `follows(previous, current)`
+holds. The builder generates `follows` from each state's `next` list. Updating gate
+marks in the same phase needs no entry. List every change, including a move to
+Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 

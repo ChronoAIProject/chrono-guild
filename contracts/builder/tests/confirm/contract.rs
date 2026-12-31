@@ -718,6 +718,7 @@ pub proof fn outline(r: Trace, i: int)
     // Split the large order table by the form of the turn.
     match t.state.phase {
         Phase::Checking(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },
+        Phase::Deciding(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },
         Phase::Repairing => { assert(claim_outline(model(), ids(), r, i)) by {}; },
         Phase::Asking => { assert(claim_outline(model(), ids(), r, i)) by {}; },
         _ => { assert(claim_outline(model(), ids(), r, i)) by {}; },

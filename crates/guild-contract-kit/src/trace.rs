@@ -25,6 +25,7 @@ pub struct Facts {
 
 pub struct Model {
 	pub phase_number: spec_fn(Phase) -> u32,
+	pub follows: spec_fn(u32, u32) -> bool,
 	pub in_state: spec_fn(u32, Step) -> bool,
 	pub declared: spec_fn(Step, u32, Role) -> bool,
 	pub limits: (u32, u32, u32),
@@ -536,7 +537,7 @@ pub open spec fn decision_refused(m: Model, r: Trace, i: int) -> bool {
 			&& choice == (m.release_choice)(step))))
 }
 
-// promise outline Each order has an allowed step and role and refers only to earlier answers.
+// promise outline Each turn after the first stays in the same phase or moves to a listed successor, even on the final turn. Each order has an allowed step and role and refers only to earlier answers.
 pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let t = r.t[i];
 	let phase = (m.phase_number)(t.state.phase);
@@ -552,6 +553,10 @@ pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
 		}
 	};
 	&&& phase > 0
+	&&& i > 0 ==> {
+		let previous = (m.phase_number)(r.t[i - 1].state.phase);
+		previous == phase || (m.follows)(previous, phase)
+	}
 	&&& valid_batch(allow, m.limits.0, m.limits.1, sent(r.t, i), r.e.take(i), t.orders@)
 	&&& decision_refused(m, r, i) ==> t.orders@ == seq![Order::End { outcome: Outcome::Stopped, of: None }]
 }

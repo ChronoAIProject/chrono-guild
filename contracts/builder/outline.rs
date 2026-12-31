@@ -21,6 +21,7 @@ verus! {
 pub open spec fn model() -> Model {
 	Model {
 		phase_number: |p: Phase| phase_number(p),
+		follows: |p: u32, q: u32| follows(p, q),
 		in_state: |p: u32, s: Step| in_state(p, s),
 		declared: |s: Step, k: u32, r: Role| declared(s, k, r),
 		limits: limits(),

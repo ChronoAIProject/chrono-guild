@@ -22,6 +22,7 @@ spec fn ids(code: bool) -> Ids {
 spec fn model() -> Model {
 	Model {
 		phase_number: |p: Phase| match p { Phase::Planning => 1u32, Phase::Building => 2u32, _ => 3u32 },
+		follows: |p: u32, q: u32| (p == 1 && q == 2) || (p == 2 && q == 3),
 		in_state: |p: u32, s: Step| p == s.0 && p <= 2,
 		declared: |s: Step, k: u32, r: Role| k == 1 && r == Role(1),
 		limits: (20u32, 3u32, 1u32),
@@ -448,12 +449,18 @@ proof fn safety_orders(x: Sample, flags: Vec<Val>, safe: Vec<Order>, parallel: V
 	let m = Model {
 		valid: |n: Needs| n.values@ == flags@,
 		command: |s: Step| s.0,
+		phase_number: |p: Phase| match p {
+			Phase::Weighing(_) => 4u32, Phase::Deciding(_) => 6u32, Phase::Merging(_) => 7u32,
+			_ => (model().phase_number)(p),
+		},
+		follows: |p: u32, q: u32| (model().follows)(p, q) || (p == 3 && q == 4) || (p == 4 && q == 7),
 		in_state: |p: u32, s: Step| true,
 		declared: |s: Step, k: u32, r: Role| match s.0 {
 			2 | 3 => k == 1 && r == Role(1),
 			4 => k == 1 && r == Role(4),
 			5 | 9 => k == 2 && r == Role(0),
 			6 => k == 3 && r == Role(2),
+			7 => k == 4 && r == Role(3),
 			_ => false,
 		},
 		..model()
@@ -484,9 +491,26 @@ proof fn safety_orders(x: Sample, flags: Vec<Val>, safe: Vec<Order>, parallel: V
 	assert(job(open.t[5].orders@[1], d.merge));
 	assert(!claim_person_where_needed(m, d, open, 5));
 
+	// The same negative safety answer needs Weighing -> Deciding.
+	let red = Event { what: What::Checked { of: q, passed: false }, ..check };
+	let vote = Trace {
+		t: t.push(turn(Phase::Deciding(q), 3, x.vote)),
+		e: base.e.take(4).push(red), ..open
+	};
+	assert forall|j: int| 0 <= j < 5 implies #[trigger] edge(m, vote, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+	}
+	assert(history(m, vote));
+	assert(vote.e.take(5)[0].order == q);
+	assert forall|k: int| #[trigger] pending(sent(vote.t, 6), vote.e.take(5), k) implies k == 6 by {
+		if k <= 5 { assert(vote.e.take(5)[k - 1].order.0 == k); }
+	}
+	assert(!claim_outline(m, d, vote, 5));
+	let listed = Model { follows: |p: u32, q: u32| (m.follows)(p, q) || (p == 4 && q == 6), ..m };
+	assert(claim_outline(listed, d, vote, 5));
+
 	// Safety on a repair cannot borrow the first version's green gate.
 	let v = OrderNo(6);
-	let red = Event { what: What::Checked { of: q, passed: false }, ..check };
 	let worked = Event { order: v, issued: 6, what: What::Worked { values: x.values } };
 	let passed = Event { order: OrderNo(7), issued: 7, what: What::Checked { of: v, passed: true } };
 	let skipped = Trace {

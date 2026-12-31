@@ -29,8 +29,10 @@ The proof tests include the seven-phase outline for text. Each contract must est
 advertised claims for its own start and transition rules. The library provides thirteen
 predicates and their sentences. A text contract omits the check before merge.
 
-The builder always proves the outline first. Its claim uses the same batch rule as the
-host, with permissions from the current state and the declared kind and role of each step.
+The builder always proves the outline first. After the first turn, its claim requires
+the same phase number or a successor listed by the previous state, even on the final
+turn. It uses the same batch rule as the host, with permissions from the current
+state and the declared kind and role of each step.
 For a prefix of model answers, Verus checks both directions of this batch rule.
 Only the outline proof guarantees that a refusal, a failed vote or any answer to a
 decision without a release option is followed by just `End(Stopped, None)`.

@@ -10,6 +10,29 @@ use program_engine::{Export, Module};
 const CONFIRM: &str = include_str!("../../../../contracts/builder/tests/confirm/outline.json");
 
 #[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn missing_safety_vote_transition_fails_the_outline_proof() {
+	// The examples always pass the safety check. A negative answer needs this edge.
+	let mut o = outline::parse(CONFIRM).unwrap();
+	let weighing = &mut o.states[3];
+	assert_eq!(weighing.name, "Weighing");
+	assert_eq!(weighing.next.remove(0).to, 6);
+	let rust = include_str!("../../../../contracts/builder/tests/confirm/contract.rs");
+	let dir = source_dir(&serde_json::to_string(&o).unwrap(), rust);
+	let artifact = build(dir.path()).unwrap();
+	let v = artifact.version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert!(artifact.module.is_none() && !v.promises[0].proven);
+	assert_eq!(v.promises[0].id, "outline");
+	// Verus can point to the assertion or the enclosing proof. The kit's
+	// safety_orders witness checks the two truth values directly.
+	let problem = &v.problems[0];
+	assert_eq!(problem.file, PROGRAM);
+	let line = rust.lines().nth(problem.line as usize - 1).unwrap();
+	assert!(line.contains("fn outline(") || line.contains("claim_outline("), "{problem:?}");
+}
+
+#[test]
 fn confirmation_claims_are_library_statements() {
 	for id in ["person_where_needed", "confirmed"] {
 		assert!(sentence(id).is_some(), "{id}");
