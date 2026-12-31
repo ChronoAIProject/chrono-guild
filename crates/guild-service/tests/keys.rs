@@ -87,6 +87,8 @@ async fn create_hook(person: &Client, workspace: &str) -> Outcome<(String, Strin
 		department_id: None,
 		project_id: None,
 		assignee: None,
+		blocker_failed: None,
+		on_failure: None,
 		review: Default::default(),
 		resources: vec![],
 		limits: Default::default(),

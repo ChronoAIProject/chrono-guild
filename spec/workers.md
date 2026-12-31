@@ -224,7 +224,7 @@ Heartbeats also carry progress and usage. Usage is the total for the run so far 
 
 ## Finish
 
-Exactly one of these ends a run from the worker's side.
+Exactly one of these ends a run from the worker's side. The table shows the default policy. With [`on_failure` set to `end`](coordination.md#failures), a release or failure closes the item as `failed`, even for a planned shutdown. A hand-off gets `invalid_state` and leaves the run active. A pause can still resume.
 
 | Call | When | The work item becomes |
 | --- | --- | --- |
@@ -333,14 +333,14 @@ Guild ends no run because of its length. Each heartbeat starts the lease again. 
 | A limit on spend in a period is reached | When more spend is reported for this run. Spend of other runs does not end it |
 | You create a child beyond a limit of the tree, such as `max_children` | At once, with `run_ended` in the refusal |
 
-After a limit, the work item waits for a person's decision. In the other cases the rules for [failures and returns](coordination.md#failures) hold. If NyxID no longer confirms the caller, Guild refuses the heartbeats, and the run ends with its lease.
+By default, reaching a limit leaves the work item waiting for a decision. With [`on_failure` set to `end`](coordination.md#failures), revocation, expiry and release all fail the work item, even at a limit. If NyxID no longer confirms the caller, Guild refuses the heartbeats, and the run ends with its lease.
 
 ### When a workspace is stopped
 
 A platform administrator can [stop all work](security.md#stop-a-workspace) in a workspace. You get `workspace.updated` with `stopped` in `fields`. If the stop began, `stopped` is also `true` in the event. An event can be old, so read `getWorkspace` before you act on it. While its answer has `stopped`:
 
-- **End the turns of your agents there.** Submit a result that is finished. For the rest, send a last heartbeat with the usage and the `continuation`. It ends the run, and a later run can go on from there. Do not wait for your next regular heartbeat, because the agent costs money until then
-- **Submit a finished result also if the run is already over.** A heartbeat that you sent before you heard of the stop can end the run. Guild still takes the result of that run while the stop lasts, because nobody else can have the work. The same holds for `failRun` with `retryable` as `false`. After the stop, both get `stale_fence`
+- **End the turns of your agents there.** Submit a result that is finished. For the rest, send a last heartbeat with the usage and the `continuation`. It ends the run. With the default policy a later run can continue. With `on_failure` set to `end` the item fails. Do not wait for your next regular heartbeat, because the agent costs money until then
+- **Submit a finished result also if the run is already over.** A heartbeat that you sent before you heard of the stop can end the run. Guild still takes the result of that run while the stop lasts, because nobody else can have the work. The same holds for `failRun` with `retryable` as `false`. After the stop, both get `stale_fence`. With `on_failure` set to `end`, both get `stale_fence` as soon as the run is revoked
 - **Stop agents that are answering an ask.** Do not pass the ask on. It stays with your agent
 - **Start nothing.** Offers and asks from before the stop can still arrive, and `listAsks` still shows open asks. An answer would be refused after you have paid for it
 - **Keep the agents registered.** `putAgent` is refused until the stop is over. `archiveAgent` works
@@ -501,7 +501,7 @@ A message that waits starts nobody, so it can wait for long. Its `state` stays `
 
 **Hear about work that you gave away.** The creating agent's runtime gets `work_item.moved` when the work completes, fails, waits or is handed over, and `work_item.updated` when only the assignee changes. If that agent has a turn that takes input, the runtime should tell it at once.
 
-Only the originator, the leader or an admin can set `restart`, which ends the run and offers the work item again with the message.
+Only the originator, the leader or an admin can set `restart`, which ends the run and offers the work item again with the message. With `on_failure` set to `end`, Guild refuses a restart of an active run.
 
 ### Continue a conversation
 

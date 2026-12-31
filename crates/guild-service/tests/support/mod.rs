@@ -1167,6 +1167,8 @@ impl Office {
 			creator_ref: None,
 			follows_id: None,
 			checks_id: None,
+			blocker_failed: None,
+			on_failure: None,
 			review: Default::default(),
 			due_at: None,
 			not_before: None,

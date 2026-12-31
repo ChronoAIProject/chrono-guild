@@ -179,6 +179,10 @@ pub struct WorkTemplate {
 	pub project_id: Option<ProjectId>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub assignee: Option<Assignee>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub blocker_failed: Option<BlockerFailed>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub on_failure: Option<OnFailure>,
 	#[serde(default)]
 	pub review: ReviewPolicy,
 	#[serde(default)]

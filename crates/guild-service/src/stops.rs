@@ -70,11 +70,16 @@ impl Cx<'_> {
 	/// Ends the run on this work. That is nobody's fault, so it counts as no attempt and no return.
 	pub async fn end_for_stop(&mut self, doc: &mut ItemDoc) -> Result<Costly<Run>, Fault> {
 		let ended = self.end_run(doc, RunState::Revoked, |_| {}).await?;
+		let note = Some("A platform administrator stopped the workspace.".into());
+		if doc.item.on_failure == OnFailure::End {
+			self.go(doc, Cause::PermanentFailure, note).await?;
+			return Ok(ended);
+		}
 		let mut run = self.run(&ended.id).await?;
 		run.ended_by_stop = self.workspace().workspace.stopped.as_ref().map(|stop| stop.at);
 		self.tx.put(&run).await?;
 		doc.ready_ms = 0;
-		self.go(doc, Cause::Restart, Some("A platform administrator stopped the workspace.".into())).await?;
+		self.go(doc, Cause::Restart, note).await?;
 		Ok(ended)
 	}
 

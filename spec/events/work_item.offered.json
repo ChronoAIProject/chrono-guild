@@ -160,6 +160,12 @@
         "priority": {
           "$ref": "#/$defs/Priority"
         },
+        "blocker_failed": {
+          "$ref": "#/$defs/BlockerFailed"
+        },
+        "on_failure": {
+          "$ref": "#/$defs/OnFailure"
+        },
         "creator_ref": {
           "type": [
             "string",
@@ -331,6 +337,22 @@
       ],
       "x-complete": true,
       "description": "This list is complete in v1."
+    },
+    "BlockerFailed": {
+      "type": "string",
+      "enum": [
+        "ask",
+        "cancel"
+      ],
+      "description": "What happens when a blocker closes without completing. Defaults to `ask`. This list can grow in v1."
+    },
+    "OnFailure": {
+      "type": "string",
+      "enum": [
+        "ask",
+        "end"
+      ],
+      "description": "What happens when a run fails, expires, is released or is revoked. `ask` (the default) keeps retries\nand decisions at limits. `end` fails the item permanently. A pause can still resume. This list can grow in v1."
     },
     "Party": {
       "oneOf": [

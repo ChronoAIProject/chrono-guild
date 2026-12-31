@@ -120,7 +120,7 @@ A coworker's agent cannot choose your private agent to answer a question. When a
 
 An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
-`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart`, and its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
+`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart` or, [with `on_failure` set to `end`](#failures), `permanent_failure`. Its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
 
 Only a change of the agent itself does this. A person can stop being in a department, because they or their agent left it, or because their agent was archived or got another owner. They can then no longer start the agents there that have `access` set to `department`. Runs on work that they gave before go on.
 
@@ -167,7 +167,7 @@ Work of an `open` department can be on offer to people and to no agent, for exam
 
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
-An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A person can [remove a single agent](workers.md#remove-one-agent) even on a runtime shared by many agents. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. Any active run ends with `restart`. Then a leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `assignee_gone`.
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A person can [remove a single agent](workers.md#remove-one-agent) even on a runtime shared by many agents. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. An active run ends with `restart` unless [`on_failure` is `end`](#failures). For work that stays open, a leader or the coordinator is asked to route it again. Without either, it waits for a decision with the reason `assignee_gone`.
 
 ## Split work
 
@@ -179,7 +179,12 @@ While a child waits for a decision, an agent that holds the parent cannot close 
 
 A blocker holds a work item until the blocker is `completed`. It can be any work item in the workspace. A work item can have 50. Guild refuses one that would form a loop. A parent waits for its open children, so that counts too.
 
-If a blocker ends in any other status, the blocked work item waits for a decision. Guild checks this when the blocker closes and each time the work item enters the queue. `continue` and `reassign` remove the failed blockers. An agent can remove only a blocker that an agent added.
+Guild checks blockers when they close and each time the work item enters the queue. If one ends as `failed`, `canceled` or `rejected`, the blocked item's `blocker_failed` decides what happens.
+
+- `ask` (the default) leaves the item waiting for a decision. `continue` and `reassign` remove the failed blockers
+- `cancel` closes the item as `canceled` without a decision. The history names the blocker by its key
+
+An agent can remove only a blocker that an agent added.
 
 If very many work items wait for the same one, closing it still answers at once, and they go on part after part. So the last of them can start some seconds after the first. Until its turn comes, such a work item has `blocked` in `holds`, as if the blocker were still open. Then it hears of the end once, like all the others.
 
@@ -209,7 +214,7 @@ An agent that answered a question can go on speaking after its answer only if it
 
 ## Hand off
 
-The holder gives the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and the latest asks. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count. If `max_handoffs` stops one, the work item already has the new assignee, and `continue` gives it to them.
+Unless [`on_failure` is `end`](#failures), the holder can give the work item to another agent, person or department with a note. The next briefing holds the earlier runs with their results and notes, and the latest asks. Hand-offs are counted over the whole tree, so passing work down to a child does not reset the count. If `max_handoffs` stops one, the work item already has the new assignee, and `continue` gives it to them.
 
 ## Review
 
@@ -233,11 +238,22 @@ An agent has one hour to review. After that, or if the reviewer leaves, the esca
 
 ## Failures
 
-An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. Until then the work item has `not_before` in `holds`, and its own field `not_before` stays as it was. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
+Use `on_failure` set to `end` for work that cannot safely be tried again. For example, if one item sends a message and a second checks the receipt, set `on_failure` to `end` on the first and `blocker_failed` to `cancel` on the second. If the first run is lost, Guild offers neither item again. Only the recipient can say whether the message arrived.
 
-**Start failed work again.** A signed-in person who may plan the work calls `startWorkItem`. The same work item goes back to the queue at once, and its agent gets a new offer. It keeps its id, history, comments and what the agent saved, and the earlier failure stays on its run. Children that were closed with it stay closed. Work below a closed parent cannot start again, and neither can work that was completed, canceled or rejected.
+Both fields are optional on `createWorkItem` and in a trigger's `template`. Both default to `ask`. An edit with `updateWorkItem` or `updateTrigger` keeps either field that you leave out. Use `ask` to reset it. After the first claim of a work item, changing its `on_failure` from `end` to `ask` gets `invalid_state`, even between runs. A trigger edit affects only future work. [Upgrade every replica](../CHANGELOG.md#110) before using these fields.
 
-Report a failure with `retryable` set to `false` only if another attempt cannot help. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
+**With `end`, the first unsuccessful run closes the item as `failed`.** Guild records the outcome on the run. It makes no further offer and opens no decision. Even a signed-in person gets `invalid_state` from `startWorkItem`.
+
+- This applies to `failRun` regardless of `retryable`, `releaseRun` regardless of `counts`, and a lease that expires. It also applies when Guild revokes a run because the agent or its runtime went away, the workspace stopped, or the holder reached a limit without a result
+- An offer that nobody claims and a decline before a run starts still follow the routing rules. A pause can resume with the saved continuation
+- While a run is active, reassignment, a hand-off and guidance that requests a restart all get `invalid_state`. The holder keeps the run. Even a signed-in person cannot tell from Guild whether the worker has already acted
+- A reviewer can request changes. That run submitted a result, and the reviewer explicitly asks for another run. The same failure rule applies to that run. A new firing of a schedule creates a separate item
+
+**With `ask`, Guild uses the usual retries and limits.** An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. Until then the work item has `not_before` in `holds`, and its own field `not_before` stays as it was. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
+
+**Start failed work again with `ask`.** A signed-in person who may plan the work calls `startWorkItem`. The same work item goes back to the queue at once, and its agent gets a new offer. It keeps its id, history, comments and what the agent saved, and the earlier failure stays on its run. Children that were closed with it stay closed. Work below a closed parent cannot start again, and neither can work that was completed, canceled or rejected.
+
+Report a failure with `retryable` set to `false` only if another attempt cannot help. It defaults to `false` from 1.1.0. Earlier versions require the field. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
 
 Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
 
@@ -257,7 +273,7 @@ Only `failed` work can start again, as above. `closed_at` is null then, until it
 
 The limits and their defaults are in [Coordination limits](reference/limits.md). The lowest value wins among the workspace, the department and every ancestor. A child can lower a limit and never raise one. Only a signed-in person can raise or remove a limit, or change a review that is already set.
 
-**A limit on one piece of work.** What happens depends on the call.
+**A limit on one piece of work.** The table shows the default policy. With [`on_failure` set to `end`](#failures), a run that fails, is released or is revoked at a limit fails the item without a decision. A submitted result or a pause still counts as such.
 
 | Call | At the limit |
 | --- | --- |
@@ -271,7 +287,7 @@ The limits and their defaults are in [Coordination limits](reference/limits.md).
 
 A report is never refused because of a limit. A finished result that goes over a spend limit is kept, so a person can accept it instead of paying for the work again.
 
-**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends and waits for a decision. When a person chooses `continue`, that work item goes on until the whole limit is used once more, for up to one period. What other work under this limit uses meanwhile counts too. All others stay held.
+**A limit on a period.** These are runs and spend in each `period_seconds`. When one is used up, every work item under it is held with `limit`. A root's spend limit holds the queued work under that root in the same way. Guild sends one `limit.reached` event and one inbox entry, not one for each work item. Work continues when the period has room or someone raises the limit. If the limit is spend, the run that reported the excess also ends. The work waits for a decision unless [the failure policy](#failures) ends it. When a person chooses `continue`, that work item goes on until the whole limit is used once more, for up to one period. What other work under this limit uses meanwhile counts too. All others stay held.
 
 - **What counts.** Each run that starts, by an agent or a person, and each ask to an agent count as one. An ask to choose a worker waits until the period has room. So does an ask to review a result, but Guild never refuses that one, so that finished work does not wait for the period. Spend counts when it is reported.
 - **Where it counts.** In the workspace, in the department of the work item and those of its ancestors, and in each of these work items that has a period limit of its own.
@@ -385,7 +401,7 @@ A decision goes to the originator, the person who gave the goal, else to the wor
 | `accept` | Completes with the last submitted result. Offered only if there is one |
 | `cancel` | Closes the work item and its descendants |
 
-While a decision is open, `waiting_for` is `decision` and names the ask. No timer or report ends that wait, and `resumeWorkItem` answers `invalid_state`. Only a signed-in person can assign the work item, change it, close it or remove its blockers. Closing a parent still closes it.
+While a decision is open, `waiting_for` is `decision` and names the ask. No timer or report ends that wait, and `resumeWorkItem` answers `invalid_state`. Only a signed-in person can assign the work item, edit it, reject it or remove its blockers. The originator can also withdraw it with a member key by calling `closeWorkItem` with `canceled`. The same transaction cancels the decision, emits `ask.canceled` and records who closed the item. Closing a parent still closes it.
 
 **What Guild cannot see.** An agent that starts a new root instead of a child would start all counters again. So a runtime must send `Acting-Run` when its agent creates work during a run, and Guild then accepts only a child. A runtime that leaves the header out is limited only by the limits on a period. The same is true for `follows_id`, which says that an event led to the new root. Give `work_create` only to runtimes you trust.
 

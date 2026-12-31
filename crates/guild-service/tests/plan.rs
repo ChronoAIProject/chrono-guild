@@ -528,6 +528,9 @@ async fn the_originator_can_withdraw_stopped_work_without_signing_in() -> Outcom
 	let Some(WaitFor::Decision { ask_id }) = &stopped.waiting_for else { return Err("no decision".into()) };
 	let cancel = Close { outcome: CloseAs::Canceled, reason: "No longer needed".into() };
 	let reject = Close { outcome: CloseAs::Rejected, reason: String::new() };
+	person.put_member(id, "admin", &PutMember::new("Admin", Role::Admin)).await?;
+	let admin = client(&guild.url, "dev-service-admin");
+	assert_eq!(code(admin.close_work_item(id, &child.id, &cancel, &random()).await), Some(ErrorCode::PersonRequired));
 	assert_eq!(code(holder.close_work_item(id, &child.id, &cancel, &random()).await), Some(ErrorCode::PersonRequired));
 	assert_eq!(code(member.close_work_item(id, &child.id, &reject, &random()).await), Some(ErrorCode::PersonRequired));
 	for choice in [Choice::Cancel, Choice::Continue, Choice::Accept, Choice::Reassign] {
@@ -583,5 +586,262 @@ async fn whoever_waits_hears_of_each_blocker() -> Outcome {
 		.collect();
 	let (one, two) = (vec![first.id.clone()], vec![second.id.clone()]);
 	assert_eq!(heard, [(one, vec![], 1), (two.clone(), vec![], 2), (vec![], vec![], 1), (vec![], two, 0)]);
+	guild.clean().await
+}
+
+async fn failed_for_good(office: &Office, item: &WorkItem, held: &Held, state: RunState) -> Outcome {
+	let (id, person) = (&office.workspace.id, &office.person);
+	let failed = person.get_work_item(id, item.id.as_str()).await?;
+	assert_eq!((failed.status, failed.on_failure), (Status::Failed, OnFailure::End));
+	assert!(failed.closed_at.is_some() && failed.run_id.is_none() && failed.waiting_for.is_none());
+	assert_eq!(person.get_run(id, &held.run_id).await?.state, state);
+	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let asks = person.list_asks(id, &query).await?.items;
+	assert!(!asks.iter().any(|ask| matches!(ask.body, AskBody::Decision { .. })));
+	let refused = person.start_work_item(id, &item.id, &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::InvalidState));
+	assert!(refused.to_string().contains("on_failure"));
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_stops_failures_and_both_kinds_of_release() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, worker) = (&office.workspace.id, office.worker(0));
+	for flag in [true, false] {
+		let task = CreateWorkItem { on_failure: Some(OnFailure::End), ..office.task(0) };
+		let item = office.person.create_work_item(id, &task, &random()).await?;
+		let (run, _) = hold(&office, 0, &item).await?;
+		let failure = Failure { code: "no_result".into(), message: "Interrupted".into() };
+		let report = Fail { failure: failure.clone(), retryable: flag, usage: None };
+		let failed = worker.fail_run(&run, &report, &random()).await?;
+		assert_eq!((failed.status, failed.failure), (Status::Failed, Some(failure)));
+		failed_for_good(&office, &item, &run, RunState::Failed).await?;
+
+		let item = office.person.create_work_item(id, &task, &random()).await?;
+		let (run, _) = hold(&office, 0, &item).await?;
+		let release = Release { reason: "Stopping".into(), counts: flag, continuation: None, usage: None };
+		assert_eq!(worker.release_run(&run, &release, &random()).await?.status, Status::Failed);
+		failed_for_good(&office, &item, &run, RunState::Released).await?;
+	}
+	let events = office.person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let offers = events.items.iter().filter(|event| matches!(event.body, EventBody::WorkItemOffered(_)));
+	assert_eq!(offers.count(), 4);
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_keeps_the_report_when_a_limit_ends_the_run() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	for state in [RunState::Revoked, RunState::Released, RunState::Failed] {
+		let root = create(&office, person, |task| task.limits.max_spend_micros_per_root = Some(100)).await?;
+		let child = create(&office, person, |task| {
+			task.parent_id = Some(root.id.clone());
+			task.on_failure = Some(OnFailure::End);
+		})
+		.await?;
+		let (run, _) = hold(&office, 0, &child).await?;
+		let usage = Some(Usage { spend_micros: 100, ..Default::default() });
+		match state {
+			RunState::Revoked => {
+				worker.heartbeat_run(&run, &Heartbeat { usage, ..Default::default() }).await?;
+			}
+			RunState::Released => {
+				let release = Release { reason: String::new(), counts: false, continuation: None, usage };
+				worker.release_run(&run, &release, &random()).await?;
+			}
+			RunState::Failed => {
+				let failure = Failure { code: "lost".into(), message: "No result".into() };
+				worker.fail_run(&run, &Fail { failure, retryable: true, usage }, &random()).await?;
+			}
+			_ => unreachable!(),
+		}
+		failed_for_good(&office, &child, &run, state).await?;
+		assert_eq!(person.get_run(id, &run.run_id).await?.usage.spend_micros, Some(100));
+		assert_eq!(person.get_work_item(id, root.id.as_str()).await?.holds, [Hold::Limit], "{state:?}");
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_survives_a_lost_lease_and_the_loss_of_an_agent_or_runtime() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let task = |n| CreateWorkItem { on_failure: Some(OnFailure::End), ..office.task(n) };
+	let item = person.create_work_item(id, &task(0), &random()).await?;
+	let (run, _) = hold(&office, 0, &item).await?;
+	let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+	guild
+		.edit_due(("runs", "i.lease"), &format!("{id}/{}", run.run_id), past, |doc| {
+			doc["run"]["lease_expires_at"] = past.to_string().into();
+		})
+		.await?;
+	until("the lease expires", 20, async || {
+		Ok((person.get_run(id, &run.run_id).await?.state == RunState::Expired).then_some(()))
+	})
+	.await?;
+	failed_for_good(&office, &item, &run, RunState::Expired).await?;
+
+	let parent = person.create_work_item(id, &task(0), &random()).await?;
+	let (run, _) = hold(&office, 0, &parent).await?;
+	let child = CreateWorkItem { parent_id: Some(parent.id.clone()), ..task(0) };
+	let child = person.create_work_item(id, &child, &random()).await?;
+	hold(&office, 0, &child).await?;
+	office.runtime.archive_agent(id, &office.runtime_id, "w0").await?;
+	failed_for_good(&office, &parent, &run, RunState::Revoked).await?;
+	assert_eq!(person.get_work_item(id, child.id.as_str()).await?.status, Status::Canceled);
+
+	let item = person.create_work_item(id, &task(1), &random()).await?;
+	let (run, _) = hold(&office, 1, &item).await?;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage]);
+	person.put_connection(id, &office.runtime_id, &scopes).await?;
+	failed_for_good(&office, &item, &run, RunState::Revoked).await?;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+	person.put_connection(id, &office.runtime_id, &scopes).await?;
+	let item = person.create_work_item(id, &task(1), &random()).await?;
+	let (run, _) = hold(&office, 1, &item).await?;
+	person.remove_connection(id, &office.runtime_id).await?;
+	failed_for_good(&office, &item, &run, RunState::Revoked).await?;
+	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_keeps_an_active_run_and_allows_a_pause_and_review() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let item = create(&office, person, |task| {
+		task.on_failure = Some(OnFailure::End);
+		task.review = ReviewPolicy::Reviewer { reviewer: Party::Agent(office.agents[1].id.clone()) };
+	})
+	.await?;
+	let (run, _) = hold(&office, 0, &item).await?;
+	let to = Assignee::Agent(office.agents[2].id.clone());
+	let give = Assign { assignee: Some(to.clone()), note: String::new() };
+	assert_eq!(code(person.assign_work_item(id, &item.id, &give, &random()).await), Some(ErrorCode::InvalidState));
+	let hand = HandOff { to, note: "Start over".into(), usage: None };
+	assert_eq!(code(worker.hand_off_run(&run, &hand, &random()).await), Some(ErrorCode::InvalidState));
+	let restart = SendGuidance { to: Recipient::Worker, text: "Start over".into(), restart: true };
+	assert_eq!(code(person.send_guidance(id, &item.id, &restart, &random()).await), Some(ErrorCode::InvalidState));
+	let until = WaitFor::Children { or_failed: false };
+	let pause = Pause { until, continuation: Some("next page".into()), usage: None };
+	assert_eq!(worker.pause_run(&run, &pause, &random()).await?.status, Status::Queued);
+	let back = worker.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+	assert_eq!(back.continuation.as_deref(), Some("next page"));
+	let reviewed = worker.submit_run(&Held::from(&back), &done(), &random()).await?;
+	assert_eq!(reviewed.status, Status::InReview);
+	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let ask = person.list_asks(id, &query).await?.items.remove(0);
+	let answer = Answer::Review { verdict: Verdict::RequestChanges, feedback: "Add the date".into() };
+	office.worker(1).answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	let (revision, _) = hold(&office, 0, &item).await?;
+	fail(&worker, &revision).await?;
+	failed_for_good(&office, &item, &revision, RunState::Failed).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_applies_from_the_first_claim_even_after_a_pause() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let item = office.assign(0).await?;
+	let update = async |item: &WorkItem, blocker_failed, on_failure| {
+		let wanted =
+			UpdateWorkItem { blocker_failed: Some(blocker_failed), on_failure: Some(on_failure), ..Default::default() };
+		person.update_work_item(id, &item.id, item.revision, &wanted, &random()).await
+	};
+	let changed = update(&item, BlockerFailed::Cancel, OnFailure::End).await?;
+	assert_eq!((changed.blocker_failed, changed.on_failure), (BlockerFailed::Cancel, OnFailure::End));
+	let back = update(&changed, BlockerFailed::Ask, OnFailure::Ask).await?;
+	assert_eq!((back.blocker_failed, back.on_failure), (BlockerFailed::Ask, OnFailure::Ask));
+	let item = update(&back, BlockerFailed::Cancel, OnFailure::End).await?;
+	let (run, _) = hold(&office, 0, &item).await?;
+	let pause = Pause { until: WaitFor::Children { or_failed: false }, continuation: None, usage: None };
+	let paused = worker.pause_run(&run, &pause, &random()).await?;
+	assert_eq!(code(update(&paused, BlockerFailed::Ask, OnFailure::Ask).await), Some(ErrorCode::InvalidState));
+	let unchanged = person.get_work_item(id, item.id.as_str()).await?;
+	assert_eq!((unchanged.blocker_failed, unchanged.on_failure), (BlockerFailed::Cancel, OnFailure::End));
+	let events = person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let last = events
+		.items
+		.iter()
+		.rev()
+		.find_map(|event| match &event.body {
+			EventBody::WorkItemOffered(offer) => Some(&offer.work_item),
+			_ => None,
+		})
+		.unwrap();
+	assert_eq!((last.blocker_failed, last.on_failure), (BlockerFailed::Cancel, OnFailure::End));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_does_not_count_a_decline_or_an_unclaimed_offer() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	for decline in [true, false] {
+		let item = create(&office, person, |task| {
+			task.on_failure = Some(OnFailure::End);
+			task.limits.max_unclaimed_seconds = Some(60);
+		})
+		.await?;
+		let waiting = if decline {
+			let no = Decline { reason: "No time".into() };
+			office.worker(0).decline_work_item(id, &item.id, &no, &random()).await?
+		} else {
+			guild.edit("work_items", &format!("{id}/{}", item.id), |doc| doc["offered_since_ms"] = 1.into()).await?;
+			let urgent = UpdateWorkItem { priority: Some(Priority::Urgent), ..Default::default() };
+			person.update_work_item(id, &item.id, item.revision, &urgent, &random()).await?
+		};
+		assert!(decision(&waiting) && waiting.fence.is_none());
+		let give = Assign { assignee: item.assignee.clone(), note: String::new() };
+		person.assign_work_item(id, &item.id, &give, &random()).await?;
+		hold(&office, 0, &item).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocker_failed_cancel_checks_the_blocker_on_close_and_on_entry_to_the_queue() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let after = |blocker: &WorkItem| CreateWorkItem {
+		blocker_failed: Some(BlockerFailed::Cancel),
+		blocked_by: vec![blocker.id.clone()],
+		..office.task(0)
+	};
+	let blocker = office.assign(0).await?;
+	let waiting = person.create_work_item(id, &after(&blocker), &random()).await?;
+	assert_eq!(waiting.holds, [Hold::Blocked]);
+	let (run, _) = hold(&office, 0, &blocker).await?;
+	office.worker(0).submit_run(&run, &done(), &random()).await?;
+	hold(&office, 0, &waiting).await?;
+
+	for outcome in [CloseAs::Rejected, CloseAs::Canceled] {
+		let blocker = office.assign(0).await?;
+		let task = after(&blocker);
+		let waiting = person.create_work_item(id, &task, &random()).await?;
+		let close = Close { outcome, reason: String::new() };
+		person.close_work_item(id, &blocker.id, &close, &random()).await?;
+		let queued = person.create_work_item(id, &task, &random()).await?;
+		assert_eq!(queued.status, Status::Canceled);
+		for item in [waiting, queued] {
+			let now = person.get_work_item(id, item.id.as_str()).await?;
+			assert_eq!(now.status, Status::Canceled);
+			let history = person.list_work_item_history(id, &item.id, &PageQuery::default()).await?;
+			let last = history.items.last().unwrap();
+			assert!(last.note.as_deref().unwrap().contains(&blocker.key));
+		}
+	}
+	assert!(person.list_asks(id, &AskQuery::default()).await?.items.is_empty());
 	guild.clean().await
 }

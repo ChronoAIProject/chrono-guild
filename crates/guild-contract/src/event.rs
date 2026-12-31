@@ -93,6 +93,10 @@ pub struct WorkState {
 	pub assignee: Option<Assignee>,
 	pub originator: MemberId,
 	pub priority: Priority,
+	#[serde(default, skip_serializing_if = "BlockerFailed::is_ask")]
+	pub blocker_failed: BlockerFailed,
+	#[serde(default, skip_serializing_if = "OnFailure::is_ask")]
+	pub on_failure: OnFailure,
 	/// What the creating agent's runtime set. Only that runtime sees it.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub creator_ref: Option<String>,

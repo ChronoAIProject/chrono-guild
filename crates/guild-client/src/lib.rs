@@ -716,6 +716,8 @@ impl Client {
 	}
 
 	/// An agent needs [`Client::during`] with the run of the parent.
+	/// Set `on_failure` to [`End`](contract::work::OnFailure::End) for work that cannot safely be retried.
+	/// Set `blocker_failed` to [`Cancel`](contract::work::BlockerFailed::Cancel) to withdraw a dependent item.
 	pub async fn create_work_item(&self, id: &WorkspaceId, body: &CreateWorkItem, key: &str) -> Reply<WorkItem> {
 		self.call("createWorkItem", &[id.as_str()]).body(body).key(key).json().await
 	}
@@ -836,6 +838,8 @@ impl Client {
 		self.call("listWorkItemHistory", &[id.as_str(), item.as_str()]).query(query).json().await
 	}
 
+	/// The originator can cancel work with a member key even while it waits for a decision.
+	/// This withdraws the ask. Answering it still requires a person.
 	pub async fn close_work_item(
 		&self,
 		id: &WorkspaceId,

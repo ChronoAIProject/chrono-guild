@@ -381,6 +381,12 @@ impl Cx<'_> {
 	}
 
 	pub async fn take_away(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		if item.item.status.is_terminal() {
+			return Ok(());
+		}
+		if item.item.run_id.is_some() && item.item.on_failure == OnFailure::End {
+			return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
+		}
 		let router = self.router_for(&item.item).await?;
 		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
@@ -401,6 +407,10 @@ impl Cx<'_> {
 
 	/// Ends a run on work that was given to a department, so someone else there can take it.
 	pub async fn interrupt(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		// Ending a parent may already have canceled this child in the same batch.
+		if item.item.status.is_terminal() {
+			return Ok(());
+		}
 		self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
 		self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await
 	}
@@ -1147,10 +1157,8 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let runtime = within(&cx.workspace_id(), &doc.connection.runtime_id);
 		let runs: Vec<RunDoc> = cx.tx.find(Query::default().is("active_runtime", runtime)).await?;
 		for run in runs {
-			let mut item = cx.item(&run.run.work_item_id).await?;
-			cx.end_run(&mut item, RunState::Revoked, |_| {}).await?;
-			let why = "The runtime may no longer work here.";
-			cx.again(&mut item, Cause::Restart, false, Some(why.into())).await?;
+			let item = cx.item(&run.run.work_item_id).await?;
+			cx.interrupt(item, "The runtime may no longer work here.").await?;
 		}
 	}
 	for agent in cx.runtime_agents(&doc.connection.runtime_id).await? {

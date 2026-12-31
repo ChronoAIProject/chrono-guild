@@ -58,6 +58,10 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.open_project(id, "/project_id").await?;
 	}
 	let old = &doc.item;
+	if old.fence.is_some() && old.on_failure == OnFailure::End && wanted.on_failure == Some(OnFailure::Ask) {
+		let why = "After the first claim, `on_failure` cannot change from `end` to `ask`.";
+		return Err(refuse(ErrorCode::InvalidState, why).is(old.status));
+	}
 	let clean = Clean::default().keeps([&old.title]).keeps(&old.labels).keeps_resources(&old.resources);
 	wanted.title.iter().try_for_each(|title| clean.name("/title", title))?;
 	clean.labels(wanted.labels.as_deref().unwrap_or_default())?;
@@ -67,7 +71,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let old = doc.item.limits.clone();
 	let item = &mut doc.item;
-	let fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review extensions);
+	let fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
 	fits(&item.extensions)?;
 	if raises(&old, &item.limits) {
 		cx.need_member(&who)?;
@@ -97,6 +101,10 @@ pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
 	if doc.item.status == Status::Failed {
+		if doc.item.on_failure == OnFailure::End {
+			let why = "Failed work with `on_failure` set to `end` cannot start again.";
+			return Err(refuse(ErrorCode::InvalidState, why).is(doc.item.status));
+		}
 		cx.need_member(&who)?;
 		if let Some(parent) = &doc.item.parent_id
 			&& cx.item(parent).await?.item.status.is_terminal()
@@ -190,6 +198,7 @@ pub async fn list_history(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, run, mut doc) = cx.held().await?;
 	let wanted: HandOff = cx.body()?;
+	crate::work::may_replace_run(&doc.item)?;
 	cx.may_give_as(&who, &doc, &wanted.to, "/to/id").await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
 	let tree = Query::default().is("root", doc.item.root_id.as_str());

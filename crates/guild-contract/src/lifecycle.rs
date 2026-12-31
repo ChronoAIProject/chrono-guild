@@ -136,7 +136,11 @@ const REVIEWER: &str = "The reviewer, by answering the review ask";
 /// to every status that is not terminal, so [`transitions`] adds them.
 const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Backlog, Cause::Start, PLANNER),
-	(Status::Failed, Cause::Start, "The originator, the department leader or an admin, as a signed-in person"),
+	(
+		Status::Failed,
+		Cause::Start,
+		"The originator, the department leader or an admin, as a signed-in person, unless `on_failure` is `end`",
+	),
 	(Status::Queued, Cause::Shelve, "The originator, the department leader or an admin"),
 	(Status::Queued, Cause::Claim, "The assignee, or a member of the assigned `open` department"),
 	(
@@ -159,7 +163,11 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Working, Cause::Release, HOLDER),
 	(Status::Working, Cause::LeaseExpired, GUILD),
 	(Status::Working, Cause::RetryableFailure, HOLDER),
-	(Status::Working, Cause::PermanentFailure, HOLDER),
+	(
+		Status::Working,
+		Cause::PermanentFailure,
+		"The holder with the current fence, or Guild when a run is lost with `on_failure` set to `end`",
+	),
 	(Status::Working, Cause::Reassign, PLANNER),
 	(Status::Working, Cause::Restart, "Whoever may send guidance, move the agent or remove it"),
 	(Status::Working, Cause::LimitReached, GUILD),
@@ -176,7 +184,14 @@ const WHO: &[(Status, Cause, &str)] = &[
 pub fn transitions() -> impl Iterator<Item = Transition> {
 	let closes = Status::ALL.into_iter().flat_map(|from| {
 		let who = if from == Status::Waiting { DECIDER } else { PLANNER };
-		[(from, Cause::Cancel, who), (from, Cause::Reject, who)]
+		let cancel = match from {
+			Status::Waiting => {
+				"The originator, also with a member key. Other planners need a signed-in person if a decision is open"
+			}
+			Status::Queued => "A planner, or Guild when a blocker fails and `blocker_failed` is `cancel`",
+			_ => who,
+		};
+		[(from, Cause::Cancel, cancel), (from, Cause::Reject, who)]
 	});
 	let rows = WHO.iter().copied().chain(closes);
 	rows.filter_map(|(from, cause, by)| next(from, cause).ok().map(|to| Transition { from, cause, to, by }))

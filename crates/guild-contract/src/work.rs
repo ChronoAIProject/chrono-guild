@@ -24,6 +24,43 @@ pub enum Priority {
 	Urgent,
 }
 
+/// What happens when a blocker closes without completing. Defaults to `ask`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockerFailed {
+	#[default]
+	Ask,
+	Cancel,
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+impl BlockerFailed {
+	pub(crate) fn is_ask(&self) -> bool {
+		*self == Self::Ask
+	}
+}
+
+/// What happens when a run fails, expires, is released or is revoked. `ask` (the default) keeps retries
+/// and decisions at limits. `end` fails the item permanently. A pause can still resume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OnFailure {
+	#[default]
+	Ask,
+	End,
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+impl OnFailure {
+	pub(crate) fn is_ask(&self) -> bool {
+		*self == Self::Ask
+	}
+}
+
 /// Who checks the result before the work item completes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -193,6 +230,10 @@ pub struct WorkItem {
 	pub root_id: WorkItemId,
 	pub depth: u32,
 	pub blocked_by: Vec<WorkItemId>,
+	#[serde(default, skip_serializing_if = "BlockerFailed::is_ask")]
+	pub blocker_failed: BlockerFailed,
+	#[serde(default, skip_serializing_if = "OnFailure::is_ask")]
+	pub on_failure: OnFailure,
 	pub assignee: Option<Assignee>,
 	/// The agents that take part in the conversation without holding the work item. They read it and comment on it
 	/// while it is open.
@@ -313,6 +354,10 @@ pub struct CreateWorkItem {
 	/// it. It never changes. Name it in `blocked_by` too, to begin when the result is there.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub checks_id: Option<WorkItemId>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub blocker_failed: Option<BlockerFailed>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub on_failure: Option<OnFailure>,
 	#[serde(default)]
 	pub review: ReviewPolicy,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -366,6 +411,11 @@ pub struct UpdateWorkItem {
 	pub due_at: Option<Option<Timestamp>>,
 	#[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
 	pub not_before: Option<Option<Timestamp>>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub blocker_failed: Option<BlockerFailed>,
+	/// After the first claim, `end` cannot change back to `ask`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub on_failure: Option<OnFailure>,
 	/// During `in_review` this replaces the reviewer and keeps the round. `none` is refused then.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub review: Option<ReviewPolicy>,
@@ -727,7 +777,9 @@ pub struct Release {
 #[serde(deny_unknown_fields)]
 pub struct Fail {
 	pub failure: Failure,
-	/// True queues another attempt after a growing delay, up to `max_attempts`.
+	/// With the default `on_failure`, true queues another attempt after a growing delay, up to `max_attempts`.
+	/// Defaults to false. Servers before 1.1.0 require this field.
+	#[serde(default)]
 	pub retryable: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub usage: Option<Usage>,
@@ -864,7 +916,8 @@ pub struct SendGuidance {
 	pub text: String,
 	#[serde(default)]
 	pub to: Recipient,
-	/// Ends the active run and offers the work item again with this guidance.
+	/// Ends the active run and offers the work item again with this guidance. Refused for an active run with
+	/// `on_failure` set to `end`.
 	#[serde(default)]
 	pub restart: bool,
 }

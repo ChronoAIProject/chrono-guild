@@ -58,7 +58,7 @@ A move that is not in this table answers `invalid_state`.
 | From | Cause | To | Who |
 | --- | --- | --- | --- |
 | `backlog` | `start` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
-| `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person |
+| `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person, unless `on_failure` is `end` |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
 | `queued` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. Also the assignee who declines, or Guild, when it goes back to the leader |
@@ -77,7 +77,7 @@ A move that is not in this table answers `invalid_state`.
 | `working` | `release` | `queued` | The holder, with the current fence |
 | `working` | `lease_expired` | `queued` | Guild |
 | `working` | `retryable_failure` | `queued` | The holder, with the current fence |
-| `working` | `permanent_failure` | `failed` | The holder, with the current fence |
+| `working` | `permanent_failure` | `failed` | The holder with the current fence, or Guild when a run is lost with `on_failure` set to `end` |
 | `working` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
 | `working` | `restart` | `queued` | Whoever may send guidance, move the agent or remove it |
 | `working` | `limit_reached` | `waiting` | Guild |
@@ -90,11 +90,11 @@ A move that is not in this table answers `invalid_state`.
 | `in_review` | `no_reviewer` | `waiting` | Guild |
 | `backlog` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
 | `backlog` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
-| `queued` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
+| `queued` | `cancel` | `canceled` | A planner, or Guild when a blocker fails and `blocker_failed` is `cancel` |
 | `queued` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
 | `working` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
 | `working` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |
-| `waiting` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
+| `waiting` | `cancel` | `canceled` | The originator, also with a member key. Other planners need a signed-in person if a decision is open |
 | `waiting` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
 | `in_review` | `cancel` | `canceled` | The originator, the department leader, an admin or the agent that holds the parent |
 | `in_review` | `reject` | `rejected` | The originator, the department leader, an admin or the agent that holds the parent |

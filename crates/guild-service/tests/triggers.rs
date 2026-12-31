@@ -63,6 +63,8 @@ fn template(office: &Office) -> WorkTemplate {
 		department_id: None,
 		project_id: None,
 		assignee: Some(Assignee::Agent(office.agents[0].id.clone())),
+		blocker_failed: None,
+		on_failure: None,
 		review: Default::default(),
 		resources: vec![],
 		limits: Default::default(),
@@ -757,5 +759,34 @@ async fn a_trigger_that_cannot_work_is_refused() -> Outcome {
 	full(make(at("0 0 * * *")).await, StopReason::TriggersPerWorkspace);
 	alice.delete_trigger(id, &made.id).await?;
 	make(at("0 0 * * *")).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_keeps_its_failure_policies_when_a_client_omits_them() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let (cron, at) = daily(60);
+	let mut wanted = schedule(&office, &cron, Missed::Skip, Overlap::Skip);
+	wanted.template.blocker_failed = Some(BlockerFailed::Cancel);
+	wanted.template.on_failure = Some(OnFailure::End);
+	let made = person.create_trigger(id, &wanted, &random()).await?.trigger;
+	let mut older = template(&office);
+	older.title = "New title".into();
+	let patch = UpdateTrigger { template: Some(older), ..change() };
+	let updated = person.update_trigger(id, &made.id, made.revision, &patch, &random()).await?;
+	due_since(&guild, &office, &made.id, at).await?;
+	let fired = after_firings(&office, &made.id, 1).await?;
+	let item = person.get_work_item(id, fired[0].1.as_ref().unwrap().as_str()).await?;
+	assert_eq!(item.title, updated.template.title);
+	assert_eq!((item.blocker_failed, item.on_failure), (BlockerFailed::Cancel, OnFailure::End));
+	let mut reset = updated.template;
+	reset.blocker_failed = Some(BlockerFailed::Ask);
+	reset.on_failure = Some(OnFailure::Ask);
+	let patch = UpdateTrigger { template: Some(reset), ..change() };
+	let now = person.get_trigger(id, &made.id).await?;
+	let edited = person.update_trigger(id, &made.id, now.revision, &patch, &random()).await?.template;
+	assert_eq!((edited.blocker_failed, edited.on_failure), (Some(BlockerFailed::Ask), Some(OnFailure::Ask)));
 	guild.clean().await
 }
