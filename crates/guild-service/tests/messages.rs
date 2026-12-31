@@ -9,7 +9,7 @@ use guild_client::{
 	Client, Error, Events, Held,
 	contract::{
 		ask::StopReason,
-		common::{Limits, PageQuery, Party, Timestamp},
+		common::{Actor, Limits, PageQuery, Party, Timestamp},
 		error::ErrorCode,
 		event::{Event, EventBody, GuidanceChanged},
 		ids::WorkItemId,
@@ -421,19 +421,33 @@ async fn a_restart_message_wakes_a_time_pause_once() -> Outcome {
 	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
 	let first = begin(&office, person, 0, None, &listening()).await?;
 	let item = &first.work_item.id;
-	let paused = worker.pause_run(&Held::from(&first), &time_pause(), &random()).await?;
+	let wait = Pause { continuation: Some("page 4".into()), ..time_pause() };
+	let paused = worker.pause_run(&Held::from(&first), &wait, &random()).await?;
 	assert_eq!(paused.status, Status::Waiting);
 	let edit = UpdateWorkItem { goal: Some("Check the new plan".into()), ..Default::default() };
+	assert_eq!(serde_json::json!(edit), serde_json::json!({"goal": "Check the new plan"}));
 	let edited = person.update_work_item(id, item, paused.revision, &edit, &random()).await?;
-	assert_eq!(edited.status, Status::Waiting);
+	assert_eq!((edited.status, edited.waiting_for), (Status::Waiting, Some(wait.until)));
+	let run = edited.paused_run_id.ok_or("missing paused run")?;
+	let old = person.get_run(id, &run).await?;
+	assert_eq!((&old.id, &old.work_item_id, &old.holder), (&first.run.id, item, &first.run.holder));
+	assert_eq!((old.state, old.accepts_guidance), (RunState::Paused, true));
+	assert!(old.ended_at.is_some());
 
 	let wanted = SendGuidance { restart: true, ..message("Use the latest goal", Recipient::Worker) };
 	let key = random();
 	let sent = person.send_guidance(id, item, &wanted, &key).await?;
+	assert_eq!(&sent.guidance.work_item_id, item);
+	assert_eq!(sent.guidance.from, Actor::Member(first.work_item.originator.clone()));
+	assert!(sent.guidance.recipient.is_none() && sent.guidance.to.is_none());
 	let back = person.get_work_item(id, item.as_str()).await?;
 	assert_eq!((back.status, sent.effect), (Status::Queued, Some(GuidanceEffect::Woken)));
+	assert_eq!(back.run_id, None);
 	assert_eq!((back.waiting_for, back.paused_run_id, back.holds, back.returns), (None, None, vec![], paused.returns));
+	assert_eq!(person.get_run(id, &run).await?, old);
 	let next = worker.claim_work_item(id, item, &listening(), &random()).await?;
+	assert_eq!(person.get_run(id, &run).await?, old);
+	assert_eq!(next.continuation, wait.continuation);
 	assert_eq!(next.work_item.goal, "Check the new plan");
 	assert_eq!(sent.guidance.text, wanted.text);
 	assert_eq!(next.guidance, std::slice::from_ref(&sent.guidance));
@@ -444,9 +458,9 @@ async fn a_restart_message_wakes_a_time_pause_once() -> Outcome {
 	assert_eq!((still.status, still.paused_run_id), (Status::Waiting, Some(next.run.id)));
 	assert_eq!(still.waiting_for, later.waiting_for);
 	let history = person.list_work_item_history(id, item, &PageQuery::default()).await?;
-	let resumes =
-		history.items.iter().filter(|entry| matches!(entry.change, HistoryChange::Moved { cause: Cause::Resume, .. }));
-	assert_eq!(resumes.count(), 1);
+	let resumed = HistoryChange::Moved { from: Status::Waiting, cause: Cause::Resume, to: Status::Queued };
+	let actors: Vec<_> = history.items.into_iter().filter(|e| e.change == resumed).map(|e| e.actor).collect();
+	assert_eq!(actors, [Actor::Member(first.work_item.originator)]);
 
 	let stored = guild.all("guidance").await?;
 	assert_eq!(stored.len(), 1);
@@ -502,9 +516,12 @@ async fn the_parent_holder_can_restart_only_a_time_pause() -> Outcome {
 
 	let other = &sibling.work_item.id;
 	let paused = office.worker(2).pause_run(&Held::from(&sibling), &time_pause(), &random()).await?;
+	let note = message("Later", Recipient::Worker);
+	assert_eq!(send(person, &office, other, &note).await?.effect, Some(GuidanceEffect::NextStart));
+	assert_eq!(person.get_work_item(id, other.as_str()).await?.waiting_for, paused.waiting_for);
 	assert_eq!(code(send(&above, &office, other, &restart).await), Some(ErrorCode::LimitReached));
 	assert_eq!(person.get_work_item(id, other.as_str()).await?.waiting_for, paused.waiting_for);
-	assert!(pending(person, &office, other).await?.is_empty());
+	assert_eq!(pending(person, &office, other).await?.len(), 1);
 	guild.clean().await
 }
 

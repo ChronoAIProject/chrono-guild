@@ -947,7 +947,7 @@ pub struct GuidanceQuery {
 	pub cursor: Option<String>,
 }
 
-/// Reaches an active run that accepts guidance. Otherwise it waits for the next briefing.
+/// Sends a message to the worker or the requester.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendGuidance {
@@ -955,8 +955,8 @@ pub struct SendGuidance {
 	pub text: String,
 	#[serde(default)]
 	pub to: Recipient,
-	/// Ends the active run and offers the work item again with this guidance. Refused for an active run with
-	/// `on_failure` set to `end`.
+	/// For `worker`, end the active run or a pause until a time. Other waits continue.
+	/// Guild refuses to restart an active run with `on_failure` set to `end`.
 	#[serde(default)]
 	pub restart: bool,
 }

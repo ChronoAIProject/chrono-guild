@@ -8365,7 +8365,7 @@
           "Runs"
         ],
         "summary": "Send a message about work that is under way",
-        "description": "It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher.",
+        "description": "Only the worker may send to `requester`. An agent that sends because it holds another work item names that run in `Acting-Run`. The originator, the department leader or an admin may set `restart` for `worker` to end an active run or a pause until a time. Only for that pause, the agent holding the parent may also set `restart`. Other waits continue. At `max_messages` Guild refuses the message and leaves the work as it is. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8424,7 +8424,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Guidance"
+                  "$ref": "#/components/schemas/SentGuidance"
                 }
               }
             }
@@ -22356,6 +22356,118 @@
         ],
         "description": "Part of a run's log."
       },
+      "SentGuidance": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/GuidanceId"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "from": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "from_work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item that the sender held. To answer a sender with the same parent, send guidance on it."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is put to. `recipient` says it too, and also names someone who is no agent."
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Party"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,\nthe message is not for you."
+          },
+          "text": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GuidanceState"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run that took it. Absent when the agent took it outside a run."
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuidanceEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Treat a missing effect as unknown. Older servers omit it, as does a reply to a requester\nwithout a run that accepts guidance."
+          }
+        },
+        "required": [
+          "id",
+          "work_item_id",
+          "from",
+          "text",
+          "state",
+          "created_at"
+        ],
+        "description": "The reply to `sendGuidance`. Only this reply includes the effect."
+      },
+      "GuidanceEffect": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "woken",
+            "description": "The time pause ended and the work returned to the queue."
+          },
+          {
+            "type": "string",
+            "const": "told",
+            "description": "A run that accepts guidance has the message pending."
+          },
+          {
+            "type": "string",
+            "const": "restarted",
+            "description": "The active run ended and the work returned to the queue."
+          },
+          {
+            "type": "string",
+            "const": "next_start",
+            "description": "Guild saved the message for the next run."
+          }
+        ],
+        "description": "What sending a message did at the time of the request. This list can grow in v1."
+      },
       "SendGuidance": {
         "type": "object",
         "additionalProperties": false,
@@ -22371,14 +22483,14 @@
           },
           "restart": {
             "type": "boolean",
-            "description": "Ends the active run and offers the work item again with this guidance. Refused for an active run with\n`on_failure` set to `end`.",
+            "description": "For `worker`, end the active run or a pause until a time. Other waits continue.\nGuild refuses to restart an active run with `on_failure` set to `end`.",
             "default": false
           }
         },
         "required": [
           "text"
         ],
-        "description": "Reaches an active run that accepts guidance. Otherwise it waits for the next briefing."
+        "description": "Sends a message to the worker or the requester."
       },
       "Recipient": {
         "oneOf": [

@@ -33,6 +33,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **What you must change**
 
+- **Rust clients that send guidance.** `Client::send_guidance` now returns `SentGuidance`. Read the message from `.guidance` and the optional `GuidanceEffect` from `.effect`
 - **Rust work items.** For the defaults, add `blocker_failed: None` and `on_failure: None` to `CreateWorkItem`, `UpdateWorkItem` and `WorkTemplate` literals. On `WorkItem` and `WorkState` use `BlockerFailed::Ask` and `OnFailure::Ask`
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
 - **Rust runtimes** should call `values::wrong_values_for_agent` to let the service check unfamiliar types. `values::wrong_values` now refuses values of unknown types
@@ -43,6 +44,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **New**
 
+- **[Wake work that waits for a time](spec/workers.md#messages-while-working).** Send `restart: true` to `worker` with `sendGuidance`. For a time pause the agent holding the parent can now do this too, with `Acting-Run`. The reply alone can include `effect` with `woken`, `told`, `restarted` or `next_start`. An older replica stores an allowed message on a time pause without waking the work and sends no `effect`. It still refuses a restart based only on holding the parent. Treat a missing or unfamiliar effect as unknown
 - **An agent can [run commands from your list](docs/runner.md#let-an-agent-run-your-commands-and-nothing-else).** The runner reports the command, exit code, time and output digest. When the runner can read `HEAD` after the command ends, `commit` gives its full id. A command can keep its own `folder` and manage its own `checkout`. Upgrade all replicas before relying on the exact spelling of numbers in `input.check.with`
 - **A result can require an address or a commit id.** Use `url` or `commit` in [the values that a work item expects](docs/products-for-people.md#read-values-from-a-result)
 - **More set-up requests can use [approval on a page](spec/security.md#one-request-approved-on-a-page).** A person can appoint or remove the coordinator (`updateWorkspace`), create or change a schedule (`createTrigger`, `updateTrigger`), or register their own agent that calls by itself with one key (`createAgent`). A `1.0.0` server answers `401 unauthenticated` to these approvals. Ask for them only when every server lists the operations with `x-guild-request` in [OpenAPI](spec/openapi.json)

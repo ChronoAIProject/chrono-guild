@@ -267,9 +267,9 @@ Guild checks the holder against the proposed edit, including any new required va
 
 Report a failure with `retryable` set to `false` only if another attempt cannot help. It defaults to `false` from 1.1.0. Earlier versions require the field. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
 
-Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
+Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart of an active run, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
 
-A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
+A pause does not count if a person ended it by answering, calling `resumeWorkItem` or [sending guidance with `restart`](workers.md#messages-while-working). For guidance, only a signed-in person gets this exception. An agent or a member key counts. A wait for children does not count either. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
 
 After a pause the work is on offer at once, so that agents that help each other do not wait for Guild. From the third short pause in a row, the offer waits 10 seconds. A pause is short if it counts and lasted less than 60 seconds. A longer pause, or one that a person ended, starts this again. A wait for children never delays the offer.
 
