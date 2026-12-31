@@ -108,12 +108,13 @@ jobs:
 
   proofs:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - run: scripts/verify.sh
+      - run: rustup target add wasm32-unknown-unknown
+      - run: scripts/verify.sh --contracts
 
   program-engine:
     runs-on: ${{ matrix.machine }}

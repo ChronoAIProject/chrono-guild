@@ -5,7 +5,10 @@ import re
 import sys
 from pathlib import Path
 
-root = Path("crates/guild-rules/src")
+# The builder runs this in a fresh directory containing only the logical crate.
+contract = sys.argv[2:] == ["--contract"]
+root = Path(".") if contract else Path("crates/guild-rules/src")
+crate = "contract_logic" if contract else "guild_rules"
 # Everything here gives a way around the proofs. A macro could hide a function from this check.
 SKIP = (
     r"\b(assume\w*|admit|axiom|external\w*|verifier|verus_verify|unimplemented|todo|cfg|cfg_attr|include\w*|path"
@@ -67,8 +70,8 @@ def functions(file, module):
     if not module:
         text = text.replace("#![cfg_attr(verus_only, feature(proc_macro_hygiene))]", "")
     if skip := re.search(SKIP, text):
-        sys.exit(f"{file}: forbidden in guild-rules: {skip[0]}")
-    prefix = "::".join(["guild_rules", *module])
+        sys.exit(f"{file}: forbidden in {crate}: {skip[0]}")
+    prefix = "::".join([crate, *module])
     names = ({f"{prefix}::{name}" for name in rules}, {f"{prefix}::{name}" for name in proofs})
     for name in re.findall(r"\bmod\s+(\w+)", text):
         if module or f"mod {name};" not in text:
@@ -92,6 +95,6 @@ if missing := (rules | proofs) - set(report["func-details"]):
     sys.exit(f"Verus did not check {sorted(missing)}")
 if result["verified"] < len(rules | proofs):
     sys.exit(f"Verus proved only {result['verified']} of {len(rules | proofs)}")
-short = lambda names: ", ".join(sorted(name.removeprefix("guild_rules::") for name in names))
+short = lambda names: ", ".join(sorted(name.removeprefix(crate + "::") for name in names))
 print(f"Verus checked {len(rules)} rules: {short(rules)}")
 print(f"and {len(proofs)} proofs about them: {short(proofs)}")

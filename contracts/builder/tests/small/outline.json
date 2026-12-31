@@ -1,0 +1,17 @@
+{
+  "name": "Read a draft",
+  "needs": [{"name":"draft","type":"text","required":true}],
+  "roles": [{"name":"writer","about":"Write"}, {"name":"reader","about":"Review","never":["writer"],"apart":"owners"}],
+  "limits": {"steps":3,"at_once":1,"days":1},
+  "steps": [
+    {"number":1,"name":"Write","kind":"work","role":"writer"},
+    {"number":2,"name":"Review","kind":"review","role":"reader"}
+  ],
+  "states": [
+    {"number":1,"name":"Building","steps":[1],"next":[{"to":2}]},
+    {"number":2,"name":"Checking","steps":[2],"next":[{"to":3},{"to":4}]},
+    {"number":3,"name":"Done","steps":[],"next":[]},
+    {"number":4,"name":"Stopped","steps":[],"next":[]}
+  ],
+  "commands": []
+}

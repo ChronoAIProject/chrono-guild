@@ -22,6 +22,20 @@ curl --proto '=https' -fsSL --retry 3 "$url/verus-$version-$platform.zip" -o "$w
 printf '%s  %s\n' "$sum" "$work/verus.zip" | shasum -a 256 -c -
 unzip -q "$work/verus.zip" -d "$work"
 
+if [ "${1:-}" = "--install-verus" ]; then
+    # Use a new directory. The builder needs the whole release alongside the executable.
+    mkdir "$2"
+    mv "$work/verus-$platform" "$2/tools"
+    echo "Verus $version installed in $2/tools"
+    exit 0
+fi
+
 "$work/verus-$platform/verus" --crate-type lib --crate-name guild_rules --edition 2024 \
 	--no-cheating --output-json crates/guild-rules/src/lib.rs >"$work/results.json"
 python3 scripts/check_proofs.py "$work/results.json"
+
+# Use the very same verifier and checksum for the generated logical crate.
+if [ "${1:-}" = "--contracts" ]; then
+    VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder --lib -- \
+        --include-ignored --test-threads 1 --nocapture
+fi

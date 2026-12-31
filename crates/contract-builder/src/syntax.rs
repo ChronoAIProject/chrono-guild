@@ -1,0 +1,500 @@
+//! Admit syntax before running any tools. Parse the bodies of proof macros
+//! and attributes too: otherwise they are opaque token streams to Rust.
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::contracts::Problem;
+use proc_macro2::Span;
+use quote::ToTokens;
+use verus_syn::{
+	self as syn, Attribute, Expr, FnMode, Item, Lit, Macro, Meta, Pat, Publish, SignatureSpecAttr, Stmt, Token, Type,
+	parse::Parser,
+	punctuated::Punctuated,
+	spanned::Spanned,
+	visit::{self, Visit},
+};
+
+use crate::{Result, problem, source::PROGRAM};
+
+fn at(span: Span, message: impl AsRef<str>) -> Problem {
+	let pos = span.start();
+	problem(PROGRAM, pos.line, pos.column + 1, message)
+}
+
+fn parse_error(e: syn::Error) -> Problem {
+	at(e.span(), e.to_string())
+}
+
+fn form(t: &impl ToTokens) -> String {
+	t.to_token_stream().to_string()
+}
+
+fn proof_only(attrs: &[Attribute]) -> bool {
+	matches!(attrs, [a] if form(&a.meta) == "cfg (verus_only)")
+}
+
+// A call may also name a function declared in this file. These are the
+// remaining constructors and operations of the logical library.
+const CALLS: &[&str] = &[
+	"Some",
+	"Step",
+	"Role",
+	"Who",
+	"OrderNo",
+	"begin",
+	"record",
+	"settled",
+	"opens",
+	"rounds",
+	"try_round",
+	"blank",
+	"slot",
+	"put",
+	"complete",
+	"ready",
+	"grant",
+	"seen",
+	"seen_iff",
+	"fold_gate",
+	"backs",
+	"certified",
+	"gate_law",
+	"rounds_law",
+	"spent",
+	"tally",
+	"phase_number",
+	"in_state",
+	"follows",
+	"declared",
+	"limits",
+	"job",
+	"count",
+	"made",
+	"latest",
+	"batch",
+	"live",
+	"green",
+	"question",
+	"yes",
+	"findings",
+	"left",
+	"code_rank",
+	"text_rank",
+	"prior",
+	"allowed",
+	"red",
+	"release",
+	"uses",
+	"approved",
+	"checked",
+	"rank",
+	"goals",
+	"model",
+	"sent",
+	"answers",
+	"pending",
+	"fits",
+	"valid_by",
+	"who",
+	"history",
+	"edge",
+	"every_edge",
+	"once",
+	"sent_prefix",
+	"valid",
+	"output",
+	"command",
+	"owners",
+	"excludes",
+	"human",
+	"choice",
+];
+
+const METHODS: &[&str] = &[
+	"push",
+	"len",
+	"is_empty",
+	"is_none",
+	"is_some",
+	"last",
+	"drop_last",
+	"take",
+	"skip",
+	"subrange",
+	"contains",
+	"insert",
+	"index",
+	"view",
+	"is_prefix_of",
+];
+
+fn member(ty: &str, name: &str) -> bool {
+	matches!(
+		(ty, name),
+		("Vec", "new")
+			| ("Seq" | "Set", "empty")
+			| ("Option", "None" | "Some")
+			| ("What", "Worked" | "Checked" | "Reviewed" | "Decided" | "Failed")
+			| ("Val", "Number" | "Flag" | "Choice" | "Hidden")
+			| ("Mark", "Pending" | "No" | "Pass" | "Yes")
+			| ("Order", "Work" | "Check" | "Review" | "Decide" | "End")
+			| ("Outcome", "Done" | "Stopped")
+			| ("Principal", "Actor" | "Owner")
+			| ("Phase", _)
+	)
+}
+
+pub struct Functions {
+	pub rules: BTreeSet<String>,
+	pub proofs: BTreeSet<String>,
+	pub claims: BTreeMap<String, usize>,
+	pub specs: BTreeSet<String>,
+}
+
+pub fn parse(text: &str) -> Result<Functions> {
+	let file = syn::parse_str::<syn::File>(text).map_err(parse_error)?;
+	let mut fns =
+		Functions { claims: BTreeMap::new(), rules: BTreeSet::new(), proofs: BTreeSet::new(), specs: BTreeSet::new() };
+	let mut check = Check { proof: false, error: None, calls: vec![] };
+	for attr in &file.attrs {
+		check.visit_attribute(attr);
+	}
+	for item in &file.items {
+		match item {
+			Item::Use(u)
+				if u.attrs.is_empty()
+					&& matches!(
+						form(&u.tree).as_str(),
+						"crate :: kit :: *" | "crate :: outline :: *" | "crate :: trace :: *"
+					)
+					&& u.leading_colon.is_none() => {}
+			Item::Use(u) if proof_only(&u.attrs) && form(&u.tree) == "vstd :: prelude :: *" => (),
+			Item::Fn(f) if matches!(f.sig.mode, FnMode::Default) => {
+				check.function(f)?;
+				fns.rules.insert(f.sig.ident.to_string());
+			}
+			Item::Macro(m) if proof_only(&m.attrs) && m.mac.path.is_ident("verus") && m.ident.is_none() => {
+				let block = syn::parse2::<syn::File>(m.mac.tokens.clone()).map_err(parse_error)?;
+				check.proof = true;
+				for a in &block.attrs {
+					check.visit_attribute(a);
+				}
+				for i in &block.items {
+					let Item::Fn(f) = i else { return Err(at(i.span(), "expected a specification or proof function")) };
+					match (&f.sig.mode, &f.sig.publish) {
+						(FnMode::Proof(_), Publish::Default) => &mut fns.proofs,
+						(FnMode::Spec(_), Publish::Open(_) | Publish::Closed(_) | Publish::Default) => &mut fns.specs,
+						_ => return Err(at(f.sig.span(), "expected a specification or proof function")),
+					}
+					.insert(f.sig.ident.to_string());
+					check.function(f)?;
+					if matches!(f.sig.mode, FnMode::Proof(_))
+						&& matches!(f.vis, syn::Visibility::Public(_))
+						&& f.sig.spec.ensures.as_ref().is_some_and(|e| !e.exprs.exprs.is_empty())
+					{
+						fns.claims.insert(f.sig.ident.to_string(), f.sig.inputs.len());
+					}
+				}
+				check.proof = false;
+			}
+			_ => return Err(at(item.span(), "expected a contract import, function or proof block")),
+		}
+		if let Some(error) = check.error.take() {
+			return Err(error);
+		}
+	}
+	for (name, span) in check.calls {
+		if !fns.rules.contains(&name) && !fns.proofs.contains(&name) && !fns.specs.contains(&name) {
+			return Err(at(span, "call a function of the contract or kit"));
+		}
+	}
+	for (set, names) in [(&fns.rules, ["start", "next"]), (&fns.specs, ["initial", "reacts"])] {
+		for name in names {
+			if !set.contains(name) {
+				return Err(problem(PROGRAM, 1, 1, format!("expected a function named {name}")));
+			}
+		}
+	}
+	Ok(fns)
+}
+
+struct Check {
+	proof: bool,
+	error: Option<Problem>,
+	calls: Vec<(String, Span)>,
+}
+
+impl Check {
+	fn reject(&mut self, t: &impl Spanned) {
+		self.error.get_or_insert_with(|| at(t.span(), "expected a supported contract or proof form"));
+	}
+
+	fn function(&mut self, f: &syn::ItemFn) -> Result<()> {
+		let s = &f.sig;
+		if f.semi_token.is_some()
+			|| s.unsafety.is_some()
+			|| s.abi.is_some()
+			|| s.asyncness.is_some()
+			|| s.constness.is_some()
+			|| s.broadcast.is_some()
+			|| s.variadic.is_some()
+			|| !s.generics.params.is_empty()
+			|| s.generics.where_clause.is_some()
+			|| s.receiver().is_some()
+		{
+			return Err(at(s.span(), "expected an ordinary function signature"));
+		}
+		let mut specified = false;
+		for a in &f.attrs {
+			if self.proof || !a.path().is_ident("cfg_attr") {
+				return Err(at(a.span(), "expected a proof attribute"));
+			}
+			let args = a.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated).map_err(parse_error)?;
+			if args.len() != 2 || form(&args[0]) != "verus_only" {
+				return Err(at(a.span(), "expected a verus_only attribute"));
+			}
+			let Meta::List(meta) = &args[1] else { return Err(at(a.span(), "expected verus_spec")) };
+			if meta.path.is_ident("verus_verify") {
+				let dual = meta.parse_args::<Meta>().map_err(parse_error)?;
+				if let Meta::List(dual) = dual
+					&& dual.path.is_ident("dual_spec")
+					&& dual.parse_args::<syn::Ident>().is_ok()
+				{
+					continue;
+				}
+			}
+			if !meta.path.is_ident("verus_spec") || specified {
+				return Err(at(a.span(), "expected one verus_spec"));
+			}
+			let spec = meta.parse_args::<SignatureSpecAttr>().map_err(parse_error)?;
+			if !spec.spec.ensures.as_ref().is_some_and(|e| !e.exprs.exprs.is_empty()) {
+				return Err(at(a.span(), "a function needs an ensures clause"));
+			}
+			self.proof = true;
+			self.visit_signature_spec_attr(&spec);
+			self.proof = false;
+			specified = true;
+		}
+		self.visit_signature(s);
+		self.visit_block(&f.block);
+		if let Some(error) = self.error.take() {
+			return Err(error);
+		}
+		if !self.proof && !specified {
+			return Err(at(s.span(), "a function needs a verus_spec with ensures"));
+		}
+		Ok(())
+	}
+}
+
+impl<'ast> Visit<'ast> for Check {
+	fn visit_token_stream(&mut self, tokens: &'ast proc_macro2::TokenStream) {
+		// Every approved token stream has its own parser above or below.
+		self.reject(tokens);
+	}
+
+	fn visit_attribute(&mut self, a: &'ast Attribute) {
+		if !(self.proof && matches!(form(&a.meta).as_str(), "trigger" | "auto")) {
+			self.reject(a);
+		}
+	}
+
+	fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+		match stmt {
+			Stmt::Local(_) | Stmt::Expr(..) => visit::visit_stmt(self, stmt),
+			Stmt::Macro(m) if !self.proof && proof_only(&m.attrs) && m.mac.path.is_ident("proof") => {
+				match syn::Block::parse_within.parse2(m.mac.tokens.clone()) {
+					Ok(body) => {
+						self.proof = true;
+						for s in &body {
+							self.visit_stmt(s);
+						}
+						self.proof = false;
+					}
+					Err(e) => {
+						self.error.get_or_insert_with(|| parse_error(e));
+					}
+				}
+			}
+			_ => self.reject(stmt),
+		}
+	}
+
+	fn visit_macro(&mut self, m: &'ast Macro) {
+		if self.proof && (m.path.is_ident("seq") || m.path.is_ident("set")) {
+			match Punctuated::<Expr, Token![,]>::parse_terminated.parse2(m.tokens.clone()) {
+				Ok(args) => {
+					for arg in &args {
+						self.visit_expr(arg);
+					}
+				}
+				Err(e) => {
+					self.error.get_or_insert_with(|| parse_error(e));
+				}
+			}
+		} else {
+			self.reject(m);
+		}
+	}
+
+	fn visit_type(&mut self, ty: &'ast Type) {
+		match ty {
+			Type::Path(_) | Type::Reference(_) | Type::Tuple(_) | Type::Paren(_) | Type::Infer(_) => {
+				visit::visit_type(self, ty)
+			}
+			_ => self.reject(ty),
+		}
+	}
+
+	fn visit_pat(&mut self, pat: &'ast Pat) {
+		match pat {
+			Pat::Ident(_)
+			| Pat::Lit(_)
+			| Pat::Or(_)
+			| Pat::Paren(_)
+			| Pat::Path(_)
+			| Pat::Reference(_)
+			| Pat::Rest(_)
+			| Pat::Struct(_)
+			| Pat::Tuple(_)
+			| Pat::TupleStruct(_)
+			| Pat::Type(_)
+			| Pat::Wild(_) => visit::visit_pat(self, pat),
+			_ => self.reject(pat),
+		}
+	}
+
+	fn visit_path(&mut self, path: &'ast syn::Path) {
+		let simple = match path.segments.len() {
+			1 => true,
+			2 => member(&path.segments[0].ident.to_string(), &path.segments[1].ident.to_string()),
+			_ => false,
+		};
+		if path.leading_colon.is_none() && simple {
+			visit::visit_path(self, path);
+		} else {
+			self.reject(path);
+		}
+	}
+
+	fn visit_lit(&mut self, lit: &'ast Lit) {
+		if !matches!(lit, Lit::Int(_) | Lit::Bool(_)) {
+			self.reject(lit);
+		}
+	}
+
+	fn visit_expr(&mut self, e: &'ast Expr) {
+		match e {
+			Expr::Call(c) => match &*c.func {
+				Expr::Path(p) if p.qself.is_none() => {
+					if p.path.segments.len() == 1 {
+						let id = &p.path.segments[0].ident;
+						let name = id.to_string();
+						if !CALLS.contains(&name.as_str()) {
+							self.calls.push((name, id.span()));
+						}
+					}
+				}
+				Expr::Paren(p) if self.proof && matches!(*p.expr, Expr::Field(_)) => (),
+				_ => self.reject(&*c.func),
+			},
+			Expr::MethodCall(m) if METHODS.contains(&m.method.to_string().as_str()) => (),
+			Expr::Assign(_)
+			| Expr::Binary(_)
+			| Expr::Block(_)
+			| Expr::Cast(_)
+			| Expr::Field(_)
+			| Expr::If(_)
+			| Expr::Index(_)
+			| Expr::Let(_)
+			| Expr::Lit(_)
+			| Expr::Match(_)
+			| Expr::Paren(_)
+			| Expr::Path(_)
+			| Expr::Reference(_)
+			| Expr::Return(_)
+			| Expr::Struct(_)
+			| Expr::Tuple(_)
+			| Expr::Unary(_) => (),
+			Expr::Assert(_)
+			| Expr::AssertForall(_)
+			| Expr::BigAnd(_)
+			| Expr::BigOr(_)
+			| Expr::Closure(_)
+			| Expr::GetField(_)
+			| Expr::Is(_)
+			| Expr::Matches(_)
+			| Expr::RevealHide(_)
+			| Expr::View(_)
+			| Expr::Macro(_)
+				if self.proof => {}
+			_ => self.reject(e),
+		}
+		visit::visit_expr(self, e);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn refused(text: &str, line: u32, column: u32) {
+		let p = parse(text).err().expect("form was accepted");
+		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, line, column), "{p:?}");
+	}
+
+	macro_rules! refusal {
+		($name:ident, $source:expr) => {
+			#[test]
+			fn $name() {
+				refused(concat!("// contract\n  ", $source), 2, 3);
+			}
+		};
+	}
+
+	refusal!(dependency, "extern crate other;");
+	refusal!(foreign_block, "extern \"C\" { fn f(); }");
+	refusal!(foreign_fn, "extern \"C\" fn f() {}");
+	refusal!(unsafe_fn, "unsafe fn f() {}");
+	refusal!(outside_module, "mod other;");
+	refusal!(outside_import, "use std::fs::*;");
+	refusal!(attribute, "#[path=\"file.rs\"] mod other;");
+	refusal!(macro_definition, "macro_rules! a { () => {} }");
+	refusal!(include, "include!(\"elsewhere.rs\");");
+	refusal!(unknown_item, "struct Other;");
+	refusal!(unmarked_fn, "fn f() {}");
+	refusal!(wrong_config, "#[cfg(any())] fn f() {}");
+	refusal!(unapproved_verifier_attribute, "#[cfg_attr(verus_only, verifier::external)] fn f() {}");
+
+	macro_rules! in_body {
+		($name:ident, $source:expr) => {
+			#[test]
+			fn $name() {
+				refused(
+					concat!("#[cfg_attr(verus_only, verus_spec(ensures true))]\nfn f() {\n    ", $source, "\n}"),
+					3,
+					5,
+				);
+			}
+		};
+	}
+	in_body!(unsafe_body, "unsafe {}");
+	in_body!(nested_module, "mod other;");
+	in_body!(nested_attribute, "#[cfg(verus_only)] let a = 1;");
+	in_body!(outside_call, "std::process::exit(0);");
+	in_body!(unknown_call, "arbitrary();");
+	in_body!(unknown_generic_call, "arbitrary::<u32>();");
+	in_body!(unknown_associated_call, "Vec::unrecognized();");
+	in_body!(unknown_method, "a.unrecognized();");
+	in_body!(raw_pointer, "&raw const x;");
+	in_body!(unchecked_proof, "proof! { assume(false); }");
+	in_body!(invoke_macro, "print!(\"hello\");");
+	in_body!(include_bytes, "include_bytes!(\"other.rs\");");
+	in_body!(unknown_expression, "async {}");
+
+	#[test]
+	fn checks_proof_tokens() {
+		refused("#[cfg(verus_only)]\nverus! {\n proof fn f() {\n  assume(false);\n }\n}", 4, 3);
+		refused("#[cfg_attr(verus_only, verus_spec(ensures\n  include!(\"other.rs\")\n))]\nfn f() {}", 2, 3);
+		refused("#[cfg(verus_only)]\nverus! {\n  fn f() {}\n}", 3, 3);
+	}
+}

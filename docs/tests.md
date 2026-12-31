@@ -126,6 +126,7 @@ A plain `cargo test` skips the measurements in the last two rows, so run [`tests
 
 ## WebAssembly contracts
 
+See [Build a contract](contract-builder.md) for source checks and proofs.
 The [contract runtime](decisions/0014-program-engine.md) has its own tests. They need no service or database.
 Run these commands at the repository root with the pinned Rust toolchain.
 
