@@ -1,0 +1,62 @@
+{
+  "name": "Chrono Harness Engineering",
+  "needs": [
+    {"name": "goal", "type": "text", "required": true, "about": "Describe the change, the expected result and how to test it."},
+    {"name": "ask_before_merge", "type": "yes_no", "required": true, "about": "Choose Yes to require a person to approve every merge. With No, only a passing safe check can skip the vote."}
+  ],
+  "roles": [
+    {"name": "planner", "about": "Plan the change and how to verify it against the goal."},
+    {"name": "builder", "about": "Build from the plan. Repair the latest result using the findings from this round."},
+    {"name": "reviewer", "about": "The first reviewer checks the change against the goal and plan. The second looks for ways it might fail.", "never": ["builder"]},
+    {"name": "approver", "about": "Decide whether this change can merge or how to continue when work stops.", "person": true},
+    {"name": "merger", "about": "Merge only the approved version and report the merged commit."},
+    {"name": "tester", "about": "Try the merged change on the test system and check it against the goal.", "never": ["builder", "merger"]}
+  ],
+  "limits": {"steps": 39, "at_once": 3, "days": 7},
+  "steps": [
+    {"number": 1, "name": "Plan", "kind": "work", "role": "planner"},
+    {"number": 2, "name": "Build", "kind": "work", "role": "builder", "gives": [
+      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the change for review."},
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the commit to check and review."}
+    ]},
+    {"number": 3, "name": "Run tests", "kind": "check", "run": "test"},
+    {"number": 4, "name": "Check whether a person must approve", "kind": "check", "run": "safe"},
+    {"number": 5, "name": "Review the change", "kind": "review", "role": "reviewer"},
+    {"number": 6, "name": "Repair", "kind": "work", "role": "builder", "gives": [
+      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the repaired change for review."},
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the new commit to check and review."}
+    ]},
+    {"number": 7, "name": "Merge this change?", "kind": "decide", "role": "approver", "options": ["No", "Yes"], "release": "Yes"},
+    {"number": 8, "name": "Merge", "kind": "work", "role": "merger", "gives": [
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the merged commit to try on the test system."}
+    ]},
+    {"number": 9, "name": "Check the merged commit on the test system", "kind": "check", "run": "deployed"},
+    {"number": 10, "name": "Try it", "kind": "review", "role": "tester"},
+    {"number": 11, "name": "This run stops. What happens to the work?", "kind": "decide", "role": "approver", "options": ["Stop", "I continue by hand"]}
+  ],
+  "states": [
+    {"number": 1, "name": "Planning", "steps": [1], "next": [{"to": 2}, {"to": 9, "when": "Planning failed"}]},
+    {"number": 2, "name": "Building", "steps": [2], "next": [{"to": 3}, {"to": 9, "when": "Build failed"}]},
+    {"number": 3, "name": "Checking", "steps": [3, 5], "next": [
+      {"to": 3, "when": "Waiting for tests or reviews"},
+      {"to": 4, "when": "Tests passed, both reviewers approved and a vote is optional"},
+      {"to": 5, "when": "Changes needed and a repair remains"},
+      {"to": 6, "when": "Tests passed, both reviewers approved and a vote is required"},
+      {"to": 9, "when": "Changes needed and no repair remains"}
+    ]},
+    {"number": 4, "name": "Weighing", "steps": [4], "next": [{"to": 6, "when": "Safe check did not pass"}, {"to": 7, "when": "Safe check passed"}]},
+    {"number": 5, "name": "Repairing", "steps": [6], "next": [{"to": 3}, {"to": 9, "when": "Repair failed"}]},
+    {"number": 6, "name": "Deciding", "steps": [7], "next": [{"to": 7, "when": "Yes"}, {"to": 11, "when": "No or failed"}]},
+    {"number": 7, "name": "Merging", "steps": [8], "next": [{"to": 8}, {"to": 9, "when": "Merge failed"}]},
+    {"number": 8, "name": "Confirming", "steps": [9, 10], "next": [
+      {"to": 8, "when": "Deployment passed and a tester must try it"},
+      {"to": 5, "when": "Deployment or the tester found a problem and a repair remains"},
+      {"to": 9, "when": "Confirmation failed to run or no repair remains"},
+      {"to": 10, "when": "Deployment passed and the tester approved"}
+    ]},
+    {"number": 9, "name": "Asking", "steps": [11], "next": [{"to": 11}]},
+    {"number": 10, "name": "Done", "steps": [], "next": []},
+    {"number": 11, "name": "Stopped", "steps": [], "next": []}
+  ],
+  "commands": ["test", "safe", "deployed"]
+}
