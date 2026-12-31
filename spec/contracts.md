@@ -28,7 +28,7 @@ A version from files starts as `submitted`. This server never builds it. A built
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
-Every version has a valid outline. If Guild cannot read the outline, it returns `invalid_request` with field errors and creates no version. A state's `name` is what people see. If the state uses a library block with a different name, give that name in `phase` (up to 100 characters). For example, a state called `Writing` can use the `Building` block. Without `phase`, the builder uses `name` to find the block.
+Every version has a valid outline. If Guild cannot read the outline, it returns `invalid_request` with field errors and creates no version. A state's `name` is what people see and cannot be blank. If the state uses a library block with a different name, give that block's name in `phase` (up to 100 characters). For example, a state called `Writing` can use the `Building` block. Omit `phase` to look up the block by `name`. Each library block can belong to only one state.
 
 When the builder reports `build.logic_sha256`, it covers exactly the files the prover checked, including the library, generated tables and wrappers, and the author's file. A change to a wrapper can change this hash even if both source files stay the same.
 
@@ -49,7 +49,7 @@ Workspace members and connections with `workspace_read` see `contract.changed`. 
 
 `startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. Contract numbers must be whole numbers from −9,007,199,254,740,991 to 9,007,199,254,740,991. An error in one input points to `/needs/<name>`. The caller needs permission to create work. The run is a root of its own: `originator_subject`, `creator_ref` and `follows_id` have the same rules as in `createWorkItem`, and `Acting-Run` is refused.
 
-A decision stands alone. Finish all open orders before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. Only the `release` choice lets work continue. Any other answer stops the run. A successful end adopts the latest successful work in answer order. An example can show the assumed `choice` without a decision time (`at`).
+A decision stands alone. Finish all open orders before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. Only the `release` choice lets work continue. Any other answer stops the run. A successful end adopts the latest successful work in answer order. Decision evidence includes the `choice` and the time of the answer (`at`). An example shows the outcome `chosen` and omits decision evidence.
 
 A check records the command, exit code and duration in milliseconds. If the agent stops the command at its time limit, `timed_out` is true. Otherwise the field is absent, even if the command itself exits with code 124. The evidence gives the full id of the commit that the command ended on, if known. A check ordered for a commit passes only if the two ids match.
 
@@ -68,7 +68,7 @@ Anyone who can read the run item can make these calls.
 
 ### Read the counts and state
 
-- `steps.ordered` counts every order the contract gives, including End. `steps.open` counts orders without an answer. End never has an answer. `steps.limit` is the step limit in the outline.
+- `steps.ordered` counts every order that Guild carried out, including End. A turn that Guild refuses is in the history and does not raise this count. While the run is open, `steps.open` counts the steps without an answer. End is never open, and nothing is open after the run has ended. `steps.limit` is the step limit in the outline.
 - Wherever `head` is a number, it is the run's `head.number`.
 - On a step item and a graph node, `number` counts orders from 1 in the order the contract gives them. The same step can run more than once. `step` identifies its number in the outline and `version` identifies the contract version that gave the order. Older replies can omit both fields.
 
@@ -76,10 +76,10 @@ The run has an `ended_at` time exactly when its state is no longer `running`.
 
 | State | Meaning |
 | --- | --- |
-| `running` | The run is still open. If it hits a limit or loses a right, the run item waits for a person's decision like any other work item. The history records `stopped` and, when work resumes, `continued` |
+| `running` | The run is still open, also while its workspace is stopped. The history then records `stopped` and, when work resumes, `continued` |
 | `done` | The contract ends with a result |
-| `stopped` | The contract itself ends the run without a result |
-| `failed` | A fault ends the run. For example, the contract fails to answer within its limits or gives an order outside its outline |
+| `stopped` | The program stops without a result or the person assigned to a decision leaves |
+| `failed` | A fault ends the run. For example, the contract fails to answer within its limits, gives an order outside its outline or needs more work items than a limit allows, or whoever started the run loses the right to give work |
 | `canceled` | Someone closes the run item |
 
 ### Read the graph

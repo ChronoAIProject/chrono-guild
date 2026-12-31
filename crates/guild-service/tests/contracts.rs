@@ -8,7 +8,7 @@ use guild_client::contract::{
 	org::{Lifecycle, PutMember, Role},
 	runtime::{Delivery, RuntimeVisibility, UpdateRuntime},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use support::*;
 
 fn files(name: &str, rust: &str) -> CreateContract {
@@ -17,6 +17,82 @@ fn files(name: &str, rust: &str) -> CreateContract {
 		"steps":[], "states":[], "commands":[]
 	});
 	CreateContract::Source { outline: outline.to_string(), source: rust.into() }
+}
+
+async fn phase_submission(states: Value, valid: bool) -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 0, 1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let CreateContract::Source { outline, source } = files("Example", "fn test() {}") else { unreachable!() };
+	let mut outline: Value = serde_json::from_str(&outline)?;
+	outline["states"] = states;
+	for (i, state) in outline["states"].as_array_mut().unwrap().iter_mut().enumerate() {
+		state["number"] = json!(i + 1);
+		state["steps"] = json!([]);
+		state["next"] = json!([]);
+	}
+	let text = serde_json::to_string_pretty(&outline)?;
+	let request = CreateContract::Source { outline: text.clone(), source };
+	let result = person.create_contract(id, &request, &random()).await;
+	if valid {
+		let version = person.get_contract_version(id, &result?.id, 1).await?;
+		assert_eq!(version.source.unwrap().outline, text);
+		assert_eq!(serde_json::to_value(version.outline.states)?, outline["states"]);
+	} else {
+		let Err(guild_client::Error::Refused(error)) = result else { panic!("expected an outline refusal") };
+		assert_eq!(error.problem.code, ErrorCode::InvalidRequest);
+		assert_eq!(error.problem.errors[0].field, "/outline");
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn null_phase_is_not_an_omitted_phase() -> Outcome {
+	phase_submission(json!([{"name":"Building","phase":null}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_phase_is_refused() -> Outcome {
+	phase_submission(json!([{"name":"Writing","phase":""}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blank_phase_is_refused() -> Outcome {
+	phase_submission(json!([{"name":"Writing","phase":" \u{2003}"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_phase_is_refused() -> Outcome {
+	phase_submission(json!([{"name":"Writing","phase":"Drafting"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_states_cannot_use_the_same_phase() -> Outcome {
+	phase_submission(json!([{"name":"Writing","phase":"Building"},{"name":"Editing","phase":"Building"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_name_can_claim_a_phase() -> Outcome {
+	phase_submission(json!([{"name":"Building"},{"name":"Writing","phase":"Building"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phase_does_not_replace_a_blank_state_name() -> Outcome {
+	phase_submission(json!([{"name":" \u{2003}","phase":"Building"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outlines_with_and_without_phase_are_preserved() -> Outcome {
+	phase_submission(
+		json!([
+			{"name":"Writing","phase":"Building"}, {"name":"Testing","phase":"Confirming"},
+			{"name":"Considering","phase":"Weighing"}
+		]),
+		true,
+	)
+	.await?;
+	phase_submission(json!([{"name":"Building"},{"name":"Editing"}]), true).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

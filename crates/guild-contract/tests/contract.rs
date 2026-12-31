@@ -410,8 +410,11 @@ fn a_check_distinguishes_exit_124_from_a_timeout() {
 }
 
 #[test]
-fn an_example_can_assume_a_decision_without_a_time() {
-	wire::<Evidence>(json!({"kind":"decide","choice":"again"}));
+fn decision_evidence_requires_a_time() {
+	let decision = json!({"kind":"decide","choice":"again"});
+	assert!(serde_json::from_value::<Evidence>(decision.clone()).is_err());
+	assert!(!jsonschema::is_valid(&schema_for!(Evidence).to_value(), &decision));
+	wire::<Evidence>(json!({"kind":"decide","choice":"again","at":AT}));
 }
 
 #[test]
