@@ -128,10 +128,11 @@ fn round_trip<T: JsonSchema + Serialize + DeserializeOwned>() {
 #[test]
 fn url_and_commit_are_expected_value_types() {
 	let schema = schema_for!(ValueType).to_value();
+	assert!(schema["oneOf"].is_array());
 	for name in ["url", "commit"] {
 		let value = json!(name);
 		let kind: ValueType = serde_json::from_value(value.clone()).unwrap();
-		assert_ne!(kind, ValueType::Unknown);
+		assert!(!matches!(kind, ValueType::Unknown(_)));
 		assert_eq!(serde_json::to_value(kind).unwrap(), value);
 		check(&schema, &value, name);
 	}
@@ -549,12 +550,17 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
-		Recipient OrganizationRole ValueType OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
+		Recipient OrganizationRole OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
 		KeyState KeyRefusal QuestionsToPeople ErrorCode;
 		WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};
+	// A client also keeps the original name of a new value type.
+	let new = json!("new_in_v1_9");
+	let kind: ValueType = serde_json::from_value(new.clone()).unwrap();
+	assert_eq!(kind, ValueType::Unknown("new_in_v1_9".into()));
+	assert_eq!(serde_json::to_value(kind).unwrap(), new);
 	// A client reads an unknown event through `Received`.
-	let otherwise = HashSet::from(["Event"]);
+	let otherwise = HashSet::from(["Event", "ValueType"]);
 	for (name, schema) in answers() {
 		let says = |text: &str| schema["description"].as_str().is_some_and(|about| about.ends_with(text));
 		if schema["x-complete"] == true {

@@ -11,6 +11,7 @@ use std::{
 	time::Duration,
 };
 
+use guild_client::contract::values::commit_id;
 use tokio::{
 	io::AsyncWriteExt,
 	process::Command,
@@ -18,7 +19,7 @@ use tokio::{
 };
 
 use crate::{
-	settings::Failure,
+	settings::{Checkout, Failure},
 	state::{self, Folder},
 };
 
@@ -143,16 +144,14 @@ fn without_inner(index: &[u8]) -> (Vec<u8>, Vec<Inner<'_>>) {
 }
 
 /// The newest state of a branch of another repository, for as long as that takes and not longer.
-async fn fetch(repository: &Path, base: &str, whole_remote: bool) {
+async fn fetch(repository: &Path, base: &str) {
 	let mut args = vec!["fetch", "--quiet"];
 	if let Some((remote, branch)) = base.split_once('/')
 		&& git(repository, &["remote", "get-url", remote]).await.is_ok()
 	{
 		args.push(remote);
-		if !whole_remote {
-			args.push(branch);
-		}
-	} else if !whole_remote {
+		args.push(branch);
+	} else {
 		return;
 	}
 	let _alone = FETCHES.lock(repository).await;
@@ -164,6 +163,80 @@ async fn fetch(repository: &Path, base: &str, whole_remote: bool) {
 		Err(_) => "it took too long".into(),
 	};
 	tracing::warn!(why, base, "the newest state could not be fetched, so an older one is used");
+}
+
+/// A check can give a final answer only for an id the repository says it does not have.
+#[derive(Debug)]
+pub struct FetchFailed;
+
+impl std::fmt::Display for FetchFailed {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("Git could not fetch from the remote")
+	}
+}
+
+impl std::error::Error for FetchFailed {}
+
+async fn fetch_check(repository: &Path, remote: &str, object: Option<&str>) -> Result<(), FetchFailed> {
+	let mut git = command(repository, &["fetch", "--quiet", "--", remote]);
+	git.args(object).kill_on_drop(true).env("LC_ALL", "C").env("LANGUAGE", "C");
+	let result =
+		tokio::time::timeout(LONGEST_FETCH, git.output()).await.map_err(|_| FetchFailed)?.map_err(|_| FetchFailed)?;
+	if result.status.success() {
+		return Ok(());
+	}
+	if object.is_some_and(|id| missing_commit(id, &result.stderr)) {
+		return Ok(());
+	}
+	Err(FetchFailed)
+}
+
+// Git has no distinct exit status for a missing object. Treat any other reply as temporary.
+fn missing_commit(id: &str, error: &[u8]) -> bool {
+	if !commit_id(id) {
+		return false;
+	}
+	let replies = [
+		format!("fatal: couldn't find remote ref {id}"),
+		format!("fatal: remote error: upload-pack: not our ref {id}"),
+		format!("fatal: git upload-pack: not our ref {id}"),
+	];
+	String::from_utf8_lossy(error).lines().any(|line| replies.iter().any(|reply| reply == line))
+}
+
+async fn has_commit(repository: &Path, id: &str) -> Result<bool, Failure> {
+	let mut read = command(repository, &["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+	read.env("GIT_NO_LAZY_FETCH", "1");
+	let found = output(read, "cat-file", format!("{id}\n").as_bytes()).await?;
+	Ok(String::from_utf8(found.stdout)?.trim() == format!("{id} commit"))
+}
+
+async fn find_commit(repository: &Path, base: &str, id: &str) -> Result<bool, Failure> {
+	if has_commit(repository, id).await? {
+		return Ok(true);
+	}
+	let remotes = git(repository, &["remote"]).await?;
+	let Some(first) = remotes.lines().next() else { return Ok(false) };
+	// A remote in the base takes precedence. Otherwise follow the current branch as Git does.
+	let named = base.split_once('/').map(|(remote, _)| remote);
+	let upstream = git(repository, &["rev-parse", "--symbolic-full-name", "@{upstream}"]).await.ok();
+	let tracking = upstream
+		.as_deref()
+		.and_then(|name| name.strip_prefix("refs/remotes/")?.split_once('/'))
+		.map(|(remote, _)| remote);
+	let remote = [named, tracking, Some("origin")]
+		.into_iter()
+		.flatten()
+		.find(|name| remotes.lines().any(|remote| remote == *name))
+		.unwrap_or(first);
+	let _alone = FETCHES.lock(repository).await;
+	fetch_check(repository, remote, None).await?;
+	if has_commit(repository, id).await? {
+		return Ok(true);
+	}
+	// The commit may be named only by a review, outside the configured branches.
+	fetch_check(repository, remote, Some(id)).await?;
+	has_commit(repository, id).await
 }
 
 /// The agent may have left many files.
@@ -190,7 +263,7 @@ impl Worktree {
 		let Some(repository) = &self.repository else { return Ok(tokio::fs::create_dir_all(&self.path).await?) };
 		let known = async || git(repository, &["rev-parse", "--verify", "--quiet", &self.reference()]).await.is_ok();
 		if !self.path.exists() && !known().await {
-			fetch(repository, base, false).await;
+			fetch(repository, base).await;
 		}
 		let _alone = REPOSITORIES.lock(repository).await;
 		// Git writes the index last. Without it, an earlier process died before all files were there.
@@ -207,36 +280,69 @@ impl Worktree {
 		}
 	}
 
-	/// A fresh checkout for one command. Only an exact commit from this repository goes to the checkout.
-	pub async fn for_command(&self, base: &str, commit: Option<&str>) -> Result<Option<String>, Failure> {
+	/// A check without an id uses the base. If the command does the checkout, only read the requested id.
+	pub async fn target(
+		&self,
+		base: &str,
+		commit: Option<&str>,
+		checkout: Checkout,
+	) -> Result<Option<String>, Failure> {
+		if checkout == Checkout::Command && commit.is_some() {
+			return Ok(commit.map(str::to_owned));
+		}
 		let Some(repository) = &self.repository else {
-			tokio::fs::create_dir_all(&self.path).await?;
 			return Ok(None);
 		};
-		let from = if let Some(id) = commit {
-			let find = async || {
-				let read = command(repository, &["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
-				let found = output(read, "cat-file", format!("{id}\n").as_bytes()).await?;
-				let line = String::from_utf8(found.stdout)?;
-				Ok::<_, Failure>(line.trim().strip_suffix(" commit").filter(|name| *name == id).map(str::to_owned))
-			};
-			match find().await? {
-				Some(known) => known,
-				None => {
-					fetch(repository, base, true).await;
-					let Some(found) = find().await? else { return Ok(None) };
-					found
-				}
-			}
-		} else {
-			fetch(repository, base, false).await;
-			base.to_owned()
+		if let Some(id) = commit {
+			return Ok(find_commit(repository, base, id).await?.then(|| id.to_owned()));
+		}
+		if checkout == Checkout::Runner
+			&& let Some((remote, branch)) = base.split_once('/')
+			&& git(repository, &["remote", "get-url", remote]).await.is_ok()
+		{
+			let _alone = FETCHES.lock(repository).await;
+			fetch_check(repository, remote, Some(branch)).await?;
+		}
+		let id = git(repository, &["rev-parse", "--verify", &format!("{base}^{{commit}}")]).await?;
+		Ok(Some(id))
+	}
+
+	/// Once Git starts making a folder, let it finish before removing that folder, even on loss of the run.
+	pub async fn checkout(&self, target: Option<&str>) -> Result<(), Failure> {
+		let (Some(repository), Some(id)) = (&self.repository, target) else {
+			tokio::fs::create_dir_all(&self.path).await?;
+			return Ok(());
 		};
 		let _alone = REPOSITORIES.lock(repository).await;
-		// Every file of the commit, also if the repository shows its owner only some of them.
-		let whole = ["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach", self.text()?, &from];
-		output(command(repository, &whole), "worktree add", &[]).await?;
-		Ok(Some(git(&self.path, &["rev-parse", "--verify", "HEAD"]).await?))
+		if self.path.join(".git").exists() {
+			// A kept checkout. Do not overwrite local changes or delete build products.
+			let args =
+				["-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", "--no-overwrite-ignore", id];
+			output(command(&self.path, &args), "checkout", &[]).await?;
+			// Git can carry local edits across a checkout. Never run a check on those edits.
+			git(&self.path, &["diff", "--quiet", "--no-ext-diff", "HEAD", "--"])
+				.await
+				.map_err(|_| "The checkout has local changes or cannot be read")?;
+		} else {
+			let whole = ["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach", self.text()?, id];
+			output(command(repository, &whole), "worktree add", &[]).await?;
+		}
+		if self.head().await?.as_deref() != Some(id) {
+			return Err("Git did not check out the requested commit".into());
+		}
+		Ok(())
+	}
+
+	pub async fn head(&self) -> Result<Option<String>, Failure> {
+		// Never walk up to an unrelated repository that contains the runner's state.
+		if !self.path.join(".git").exists() {
+			return Ok(None);
+		}
+		let id = git(&self.path, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+		if !commit_id(&id) {
+			return Err("Git did not give a full commit id".into());
+		}
+		Ok(Some(id))
 	}
 
 	/// The work as it is on its branch, for somebody who only looks at it. `done` is the commit that its result names.
@@ -462,6 +568,36 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn only_a_reply_about_the_requested_id_means_it_is_missing() {
+		let id = "e".repeat(40);
+		let reply = format!("fatal: remote error: upload-pack: not our ref {id}");
+		assert!(missing_commit(&id, reply.as_bytes()));
+		assert!(!missing_commit(&"f".repeat(40), reply.as_bytes()));
+		assert!(!missing_commit("main", b"fatal: couldn't find remote ref main"));
+		assert!(!missing_commit(&id, b"fatal: Authentication failed"));
+		assert!(!missing_commit(&id, b"fatal: Connection timed out"));
+	}
+
+	#[tokio::test]
+	async fn a_kept_checkout_preserves_build_files_and_refuses_local_edits() {
+		let place = Place::new().await;
+		let tree = Worktree::new(place.folder.join("kept"), Some(&place.repository), "test");
+		std::fs::create_dir(&tree.path).unwrap();
+		let first = tree.target("HEAD", None, Checkout::Runner).await.unwrap();
+		tree.checkout(first.as_deref()).await.unwrap();
+		std::fs::write(tree.path.join("cache"), "keep").unwrap();
+		run(&place.repository, &["commit", "--allow-empty", "-m", "Next"]).await;
+		let next = tree.target("HEAD", None, Checkout::Runner).await.unwrap();
+		assert_ne!(next, first);
+		tree.checkout(next.as_deref()).await.unwrap();
+		assert_eq!(tree.head().await.unwrap(), next);
+		assert_eq!(std::fs::read_to_string(tree.path.join("cache")).unwrap(), "keep");
+		std::fs::write(tree.path.join("README.md"), "local").unwrap();
+		assert!(tree.checkout(first.as_deref()).await.is_err());
+		assert_eq!(std::fs::read_to_string(tree.path.join("README.md")).unwrap(), "local");
+	}
+
 	#[tokio::test]
 	async fn a_check_fetches_a_missing_commit_and_never_falls_back_to_the_base() {
 		let place = Place::new().await;
@@ -472,12 +608,31 @@ mod tests {
 		run(&remote, &["commit", "-am", "New"]).await;
 		let new = run(&remote, &["rev-parse", "HEAD"]).await;
 		let tree = Worktree::new(place.folder.join("check"), Some(&place.repository), "test");
-		assert_eq!(tree.for_command("HEAD", Some(&"a".repeat(40))).await.unwrap(), None);
+		assert_eq!(tree.target("HEAD", Some(&"a".repeat(40)), Checkout::Runner).await.unwrap(), None);
 		assert!(!tree.path.exists());
 		run(&remote, &["commit", "--allow-empty", "-m", "Another"]).await;
 		let tip = run(&remote, &["rev-parse", "HEAD"]).await;
-		assert_eq!(tree.for_command("HEAD", Some(&tip)).await.unwrap(), Some(tip));
+		let target = tree.target("HEAD", Some(&tip), Checkout::Runner).await.unwrap();
+		assert_eq!(target, Some(tip));
+		tree.checkout(target.as_deref()).await.unwrap();
 		assert_eq!(run(&tree.path, &["rev-parse", "HEAD^"]).await, new);
+		tree.forget().await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_check_fetches_an_id_outside_the_remote_branches() {
+		let place = Place::new().await;
+		let remote = place.folder.join("remote");
+		run(&place.repository, &["clone", "--quiet", ".", remote.to_str().unwrap()]).await;
+		run(&place.repository, &["remote", "add", "origin", remote.to_str().unwrap()]).await;
+		run(&remote, &["commit", "--allow-empty", "-m", "Under review"]).await;
+		let id = run(&remote, &["rev-parse", "HEAD"]).await;
+		run(&remote, &["update-ref", "refs/review/1", &id]).await;
+		run(&remote, &["reset", "--hard", "HEAD^"]).await;
+		let tree = Worktree::new(place.folder.join("check"), Some(&place.repository), "test");
+		let target = tree.target("origin/main", Some(&id), Checkout::Runner).await.unwrap();
+		assert_eq!(target, Some(id));
+		tree.checkout(target.as_deref()).await.unwrap();
 		tree.forget().await.unwrap();
 	}
 
@@ -496,7 +651,9 @@ mod tests {
 		run(repository, &["sparse-checkout", "set", "docs"]).await;
 		assert!(!repository.join("tests/all").exists());
 		let tree = Worktree::new(place.folder.join("check"), Some(repository), "test");
-		assert_eq!(tree.for_command("HEAD", Some(&strict)).await.unwrap(), Some(strict));
+		let target = tree.target("HEAD", Some(&strict), Checkout::Runner).await.unwrap();
+		assert_eq!(target, Some(strict));
+		tree.checkout(target.as_deref()).await.unwrap();
 		assert_eq!(std::fs::read_to_string(tree.path.join("tests/all")).unwrap(), "strict");
 		tree.forget().await.unwrap();
 	}

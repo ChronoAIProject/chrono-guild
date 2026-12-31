@@ -27,6 +27,9 @@ pub struct Run {
 	/// What the claim brought, so that a program can be told its work again. Runs of older versions have none.
 	#[serde(default)]
 	pub briefing: Option<Briefing>,
+	/// Commands always start over with a new claim after a crash.
+	#[serde(skip)]
+	pub raw_input: Option<Box<serde_json::value::RawValue>>,
 	/// Of the program, so that it can go on.
 	pub session: Option<String>,
 	/// What the session had used before this run. None if nobody knows, because an older runner did not say it.

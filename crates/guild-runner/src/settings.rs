@@ -109,8 +109,19 @@ pub enum Program {
 #[serde(deny_unknown_fields)]
 pub struct Command {
 	pub run: Vec<String>,
+	pub folder: Option<PathBuf>,
+	#[serde(default)]
+	pub checkout: Checkout,
 	#[serde(default = "hour")]
 	pub timeout_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Checkout {
+	#[default]
+	Runner,
+	Command,
 }
 
 fn hour() -> u64 {
@@ -200,7 +211,8 @@ impl Settings {
 		settings.path = std::path::absolute(path)?;
 		settings.folder = std::path::absolute(beside.join(&settings.folder))?;
 		for agent in &mut settings.agents {
-			for path in [&mut agent.repository, &mut agent.skills].into_iter().flatten() {
+			let folders = agent.commands.values_mut().map(|command| &mut command.folder);
+			for path in [&mut agent.repository, &mut agent.skills].into_iter().chain(folders).flatten() {
 				*path = std::path::absolute(beside.join(&*path))?;
 			}
 		}
@@ -232,10 +244,18 @@ impl Settings {
 						return Err(format!("the commands agent `{}` does not take `{name}`", agent.id).into());
 					}
 				}
+				if agent.commands.is_empty() {
+					return Err(format!("the agent `{}` needs at least one command", agent.id).into());
+				}
 				if agent.commands.len() > 50 {
 					return Err(format!("the agent `{}` can have at most 50 commands", agent.id).into());
 				}
 				for (name, command) in &agent.commands {
+					if let Some(path) = &command.folder
+						&& !path.is_dir()
+					{
+						return Err(format!("the folder of `{name}` is not a directory").into());
+					}
 					if !command_name(name) {
 						return Err("a command name needs 1 to 56 letters A-Z or a-z, digits, _, . or -".into());
 					}

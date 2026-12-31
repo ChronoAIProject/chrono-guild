@@ -369,10 +369,13 @@ pub struct ProjectDoc {
 	pub project: Project,
 }
 
+/// Keep JSON numbers in check arguments as written, also across a read and a later write.
+pub type StoredItem = WorkItem<Box<serde_json::value::RawValue>>;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ItemDoc {
 	#[serde(with = "crate::costs")]
-	pub item: Costly<WorkItem>,
+	pub item: Costly<StoredItem>,
 	/// None until the runs and child links of an older item have been read together.
 	#[serde(default)]
 	pub timing: Option<Timing>,

@@ -855,7 +855,34 @@ impl Client {
 		body: &Claim,
 		key: &str,
 	) -> Reply<Briefing> {
-		self.call("claimWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
+		self.claim(id, item, body, key).json().await
+	}
+
+	fn claim(&self, id: &WorkspaceId, item: &WorkItemId, body: &Claim, key: &str) -> Call {
+		self.call("claimWorkItem", &[id.as_str(), item.as_str()]).body(body).key(key)
+	}
+
+	/// Also read `input` from the same reply as a type of your choice. For example, use
+	/// `Box<serde_json::value::RawValue>` to keep the exact spelling of numbers.
+	pub async fn claim_work_item_with_input<I: DeserializeOwned>(
+		&self,
+		id: &WorkspaceId,
+		item: &WorkItemId,
+		body: &Claim,
+		key: &str,
+	) -> Reply<(Briefing, Option<I>)> {
+		#[derive(Deserialize)]
+		struct WithInput<I> {
+			work_item: Input<I>,
+		}
+		#[derive(Deserialize)]
+		struct Input<I> {
+			input: Option<I>,
+		}
+		let (bytes, request_id) = self.claim(id, item, body, key).send().await?;
+		let read =
+			|| Ok((serde_json::from_slice(&bytes)?, serde_json::from_slice::<WithInput<I>>(&bytes)?.work_item.input));
+		read().map_err(|source| Error::Unreadable { source, request_id })
 	}
 
 	pub async fn list_runs(&self, id: &WorkspaceId, item: &WorkItemId, query: &PageQuery) -> Reply<Page<Run>> {

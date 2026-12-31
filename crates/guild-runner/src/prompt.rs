@@ -333,6 +333,16 @@ mod tests {
 	}
 
 	#[test]
+	fn a_new_value_type_reaches_the_agent_by_name() {
+		let mut item = crate::tools::tests::work_item();
+		item.expected_values =
+			serde_json::from_value(json!([{"name":"due","type":"date","description":"Last day"}])).unwrap();
+		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let shown = Voice::new().work(&agent, &item, None, false, false);
+		assert!(shown.contains(r#""type": "date""#) && shown.contains("Last day"));
+	}
+
+	#[test]
 	fn saved_input_is_separate_only_when_the_source_is_known() {
 		let voice = Voice::new();
 		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();

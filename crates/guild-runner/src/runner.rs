@@ -796,16 +796,24 @@ impl Runner {
 			accepts_guidance: settings.program != Program::Commands,
 		};
 		let (key, sent) = (&random(), Instant::now());
-		let claim = |c: Client| async move { c.as_agent(agent).claim_work_item(workspace, item, body, key).await };
+		let claim = |c: Client| async move {
+			let client = c.as_agent(agent);
+			if settings.program == Program::Commands {
+				client.claim_work_item_with_input(workspace, item, body, key).await
+			} else {
+				client.claim_work_item(workspace, item, body, key).await.map(|briefing| (briefing, None))
+			}
+		};
 		// Guild may have it although no answer came. A repeat with the same key gets the same run.
 		let patience = Duration::from_secs(self.machine.settings.lease_seconds.into());
-		let briefing = self.machine.guild.settle(patience, claim).await?;
+		let (briefing, raw_input) = self.machine.guild.settle(patience, claim).await?;
 		let key = briefing.work_item.key.clone();
 		let run = state::Run {
 			agent: agent.clone(),
 			held: Held::from(&briefing),
 			work_item: item.clone(),
 			briefing: Some(briefing),
+			raw_input,
 			session: None,
 			session_used: None,
 			logged: 0,

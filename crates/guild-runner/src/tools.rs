@@ -549,7 +549,7 @@ fn values(given: Option<Value>) -> Result<Option<Map<String, Value>>, Failure> {
 
 /// What is wrong with the values, in words for the agent.
 fn misses(expected: &[ExpectedValue], values: Option<&Map<String, Value>>) -> Option<String> {
-	let wrong = wrong_values(expected, Some(&json!({ "values": values })));
+	let wrong = wrong_values_for_agent(expected, Some(&json!({ "values": values })));
 	let each =
 		wrong.iter().map(|one| format!("`{}` {}", one.field.rsplit('/').next().unwrap_or_default(), one.message));
 	(!wrong.is_empty()).then(|| {

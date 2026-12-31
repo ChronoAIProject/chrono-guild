@@ -3,12 +3,16 @@
 use std::{fs, process::Command};
 
 fn check(name: &str, settings: &str) -> (bool, String) {
+	start(name, settings, &["--check"])
+}
+
+fn start(name: &str, settings: &str, args: &[&str]) -> (bool, String) {
 	let folder = std::env::temp_dir().join(format!("guild-runner-settings-{}-{name}", std::process::id()));
 	fs::create_dir_all(&folder).unwrap();
 	let path = folder.join("guild-runner.toml");
 	fs::write(&path, settings).unwrap();
 	let mut runner = Command::new(env!("CARGO_BIN_EXE_guild-runner"));
-	let output = runner.args(["--check", "--settings"]).arg(path).env("CODEX_HOME", &folder).output().unwrap();
+	let output = runner.args(args).arg("--settings").arg(path).env("CODEX_HOME", &folder).output().unwrap();
 	fs::remove_dir_all(folder).unwrap();
 	(output.status.success(), String::from_utf8(output.stdout).unwrap() + &String::from_utf8(output.stderr).unwrap())
 }
@@ -133,4 +137,31 @@ timeout_seconds = 86400
 		let (works, said) = check("wrong", &format!("{settings}{}", table.replace(from, to)));
 		assert!(!works, "{from} to {to}: {said}");
 	}
+}
+
+#[test]
+fn a_commands_agent_needs_a_command() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	for args in [&["--check"][..], &[]] {
+		let (works, said) = start("empty", &settings, args);
+		assert!(!works && said.contains("at least one command"), "{said}");
+	}
+}
+
+#[test]
+fn a_check_looks_for_a_relative_program_in_the_command_folder() {
+	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let table = "[agents.commands.test]\nrun = [\"../../scripts/check.sh\"]\ntimeout_seconds = 28800\n";
+	let (works, said) = check("empty-folder", &format!("{settings}{table}"));
+	assert!(works && said.contains("not an executable file"), "{said}");
+	let table = format!(
+		"[agents.commands.test]\nrun = [\"./check.sh\"]\nfolder = \"{}/../../scripts\"\ntimeout_seconds = 28800",
+		env!("CARGO_MANIFEST_DIR")
+	);
+	for checkout in ["runner", "command"] {
+		let (works, said) = check("kept-folder", &format!("{settings}{table}\ncheckout = \"{checkout}\""));
+		assert!(works && said.contains("runs `./check.sh`"), "{said}");
+	}
+	let (works, _) = check("unknown-checkout", &format!("{settings}{table}\ncheckout = \"other\""));
+	assert!(!works);
 }

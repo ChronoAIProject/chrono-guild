@@ -71,7 +71,7 @@ impl Cx<'_> {
 		&mut self,
 		who: &Who,
 		ids: impl IntoIterator<Item = &WorkItemId>,
-		mut pick: impl FnMut(WorkItem, bool) -> T,
+		mut pick: impl FnMut(StoredItem, bool) -> T,
 	) -> Result<BTreeMap<WorkItemId, T>, Fault> {
 		let workspace = self.workspace_id();
 		let mut keys: BTreeSet<String> = ids.into_iter().map(|id| within(&workspace, id)).collect();
@@ -213,7 +213,7 @@ impl Cx<'_> {
 				runs.push(run);
 			}
 		}
-		let named = |WorkItem { root_id, key, title, .. }: WorkItem, _| (root_id, key, title);
+		let named = |StoredItem { root_id, key, title, .. }: StoredItem, _| (root_id, key, title);
 		let items = self.each_item(who, runs.values().flatten().map(|(_, item)| item), named).await?;
 		let mut asks: BTreeMap<String, Vec<TeamAsks>> = BTreeMap::new();
 		let open = Query::default().one_of("open_to", theirs.iter().copied());
@@ -310,9 +310,9 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let blockers: BTreeSet<&WorkItemId> = items.iter().flat_map(|item| &item.blocked_by).collect();
 	partial |= blockers.len() > MOST;
 	let unknown = |id| TreeBlocker { id, root_id: None, key: None, title: None, status: None, closed: false };
-	let blocker = |item: WorkItem, seen| {
+	let blocker = |item: StoredItem, seen| {
 		let elsewhere = item.root_id != root_id;
-		let shown = |item: WorkItem| TreeBlocker {
+		let shown = |item: StoredItem| TreeBlocker {
 			closed: item.is_over(),
 			id: item.id,
 			root_id: Some(item.root_id),
@@ -327,7 +327,7 @@ pub async fn get_work_tree(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let outside: Vec<TreeBlocker> = blockers.into_iter().filter_map(row).collect();
 
 	let mut named: BTreeSet<String> = BTreeSet::new();
-	let row = |item: WorkItem| {
+	let row = |item: StoredItem| {
 		let asks = asks.remove(&item.id).unwrap_or_default();
 		let last_run = runs.remove(&item.id);
 		let parties = asks.iter().map(|ask| &ask.to).chain(last_run.as_ref().map(|run| &run.holder));

@@ -19,6 +19,9 @@ pub struct Mark {
 	first: Option<First>,
 	/// Where the program works. Commands that outlive it are found by this.
 	folder: PathBuf,
+	/// An owner's folder may also contain unrelated processes.
+	#[serde(default)]
+	shared: bool,
 	/// A word in the environment of the program and of all that it starts, for commands that left the folder.
 	pub tag: String,
 }
@@ -123,7 +126,7 @@ async fn tagged(tag: &str) -> io::Result<Vec<i32>> {
 
 impl Mark {
 	pub fn new(folder: &Path, tag: String) -> io::Result<Self> {
-		Ok(Self { first: None, folder: folder.canonicalize()?, tag })
+		Ok(Self { first: None, folder: folder.canonicalize()?, shared: false, tag })
 	}
 
 	pub async fn start(
@@ -131,10 +134,12 @@ impl Mark {
 		known: &crate::state::Folder,
 		folder: &Path,
 		tag: String,
+		shared: bool,
 	) -> Result<(Child, Self), crate::settings::Failure> {
 		command.current_dir(folder).kill_on_drop(true).process_group(0);
 		// On the disk before it starts. If this program dies now, the next one must know what to end.
 		let mut mark = Mark::new(folder, tag)?;
+		mark.shared = shared;
 		known.put_process(&mark)?;
 		let mut child = match command.spawn() {
 			Ok(child) => child,
@@ -167,7 +172,8 @@ impl Mark {
 	/// Sends a signal to the program and to everything that it started. A program gives its commands
 	/// process groups and sessions of their own, so the group of the first process is not enough.
 	async fn signal(&self, signal: Signal) -> io::Result<usize> {
-		let (inside, tagged) = tokio::try_join!(inside(&self.folder), tagged(&self.tag))?;
+		let orphans = async { if self.shared { Ok(vec![]) } else { inside(&self.folder).await } };
+		let (inside, tagged) = tokio::try_join!(orphans, tagged(&self.tag))?;
 		let all = list().await?;
 		let mut family = vec![];
 		if let Some(First { pid, started }) = &self.first

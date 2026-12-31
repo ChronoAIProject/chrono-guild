@@ -148,7 +148,7 @@ Keep the settings and the folder where only the runner's user can write. The run
 
 ## Let an agent run your commands and nothing else
 
-Use a `commands` agent when you need to know what a program did. Give each command a name in the settings file.
+Use a `commands` agent to run a program from a list you control. Keep the program that decides whether a check passes outside the checkout.
 
 ```toml
 [[agents]]
@@ -160,13 +160,17 @@ base = "origin/main"
 at_once = 2
 
 [agents.commands.full-tests]
-run = ["scripts/check.sh", "suites"]
+run = ["/opt/checks/full-tests", "suites"]
 timeout_seconds = 3600
 ```
 
-List up to 50 commands per agent. Each name has 1 to 56 letters from A to Z or a to z, digits, underscores, dots or hyphens. The runner lists the names in the agent’s `capabilities`, such as `command:full-tests`. The command lines stay on your machine. Run `guild-runner --check` to see the list and hear if the first word does not name an executable file.
+**Check who held the accepted run.** Count the report only if the holder was the `commands` agent of an owner you trust. No model takes part in that run. A model agent can give exactly the same values with `finish`, so the values alone cannot tell you who ran the check. Compare the reported commit with the one you asked for. If the command starts a script from the commit it checks, a change can alter its own check. A passed check alone is no approval.
+
+List 1 to 50 commands per agent. Each name has 1 to 56 letters from A to Z or a to z, digits, underscores, dots or hyphens. The runner lists the names in the agent’s `capabilities`, such as `command:full-tests`. The command lines stay on your machine. Run `guild-runner --check` to see the list and hear if the first word does not name an executable file. A file in a repository can still be missing from a particular commit.
 
 The runner starts the first word of `run` directly and passes the other words as arguments. It opens no shell and gives the program no standard input. The time limit is 3600 seconds unless you set `timeout_seconds` to a number from 1 to 86400. Leave out `model`, `arguments`, `sign_in_arguments`, `skills`, `personal_settings` and `instructions`. The runner ignores `access`.
+
+### Ask for a check
 
 Give this agent a work item with an `input` like this one.
 
@@ -181,22 +185,62 @@ Give this agent a work item with an `input` like this one.
 ```
 
 - `run` names one of this agent’s commands. The runner ignores the title, goal, comments and messages. It passes every question, review and choice of worker to a person at once.
-- `with` is optional. It holds up to 20 names of 1 to 32 letters from A to Z or a to z, digits or underscores. Use names that stay distinct in capitals. Each value is a number, `true`, `false` or up to 1000 characters of text without a NUL. The command gets them as `CHECK_WITH_SUITE`, `CHECK_WITH_REPEAT` and `CHECK_WITH_VERBOSE`. It inherits the runner’s environment without the `GUILD_` variables.
-- `commit` is optional. Give the full id in 40 or 64 lowercase hexadecimal digits. The runner looks for that commit in the repository and fetches once if it is missing. Without a commit it uses `base`. Each run has a fresh folder with that checkout, or an empty folder without a repository. `CHECK_COMMIT` holds the id at the start, or an empty text without a repository. The runner makes no branch or commit.
+- `with` is optional. Give up to 20 names that match `^[a-z][a-z0-9_]{0,63}$`. The command gets them in capitals as `CHECK_WITH_SUITE`, `CHECK_WITH_REPEAT` and `CHECK_WITH_VERBOSE`. A value is up to 1000 characters of text without a zero byte, a boolean written as `true` or `false`, or a number exactly as written in JSON. For example, `1e5` stays `1e5`. If a program cannot read long numbers, send them as text.
+- `commit` is optional. Give the full id in 40 or 64 lowercase hexadecimal digits. Without it the runner uses `base`. The program gets the requested id or the id of the base in `CHECK_COMMIT`, or an empty string if there is neither.
 
-The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the report in `result.output.values`.
+Text from Guild never becomes part of the command line. Treat the variables and the files as untrusted. The runner removes its key, variables that name its settings file, `GUILD_` variables and old `CHECK_WITH_` variables from the environment. It sets `GIT_NO_REPLACE_OBJECTS=1` so Git reads the objects by their real ids.
+
+**Protect your files.** A command under your user account can still read your files, including the settings, and use other secrets in your environment. For untrusted code, set `run` to a trusted launcher outside the checkout that switches to another user. Give that user access only to the build folder and tools, keep your settings and runner state private, and have the launcher pass only the variables the build needs.
+
+### Keep a build folder
+
+By default each run gets a fresh folder. With `checkout = "runner"` (the default), the runner checks out the commit there without making a branch. If a requested commit is missing, it fetches the remote, then asks once for that exact id if it is still missing. Without a repository the folder starts empty and you must leave out `commit`.
+
+Set `folder` to an existing directory to keep files from one run to the next. A relative path starts beside the settings file. Only one run at a time may use the folder, even if two commands give it different names. For a runner checkout, use an empty folder for the first checkout or a clean working copy of the repository. The runner refuses to run over local changes to tracked files.
+
+If your build must keep its own checkout and cache, let the command bring the folder to `CHECK_COMMIT` itself.
+
+```toml
+[agents.commands.build]
+run = ["/opt/checks/build"]
+folder = "./build"
+checkout = "command"
+```
+
+With `checkout = "command"` the runner leaves the folder as it is. The program must fetch and check out the requested commit. In both modes the runner reads `HEAD` after the command ends and leaves an owner’s folder in place.
+
+### Read a command report
+
+The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [report](../spec/workers.md#report-a-command) in `result.output.values`.
 
 | Name | What it tells you |
 | --- | --- |
-| `command`, `argv_sha256` | The name and the SHA-256 of all the words of `run` with a NUL between them |
-| `exit_code`, `timed_out` | The exit code, or 128 plus the signal number. At the time limit the runner ends the whole process group and reports 124 and `true` |
+| `command`, `argv_sha256` | The name and the SHA-256 of the program and arguments in order. Encode each word of `run` as UTF-8 and follow each with one zero byte, including the last |
+| `exit_code`, `timed_out` | A whole number from 0 to 4294967295. The runner uses 128 plus the signal number for a signal. At the time limit it ends the process group and reports 124 and `true` |
 | `duration_ms` | How long the command ran, in milliseconds |
-| `output_sha256`, `output_bytes` | The SHA-256 and size of the combined output and errors in the order they arrived, before the runner removes secrets or cuts lines for the run log |
-| `ran_on` | The commit at the start, only with a repository |
+| `output_sha256`, `output_bytes` | The SHA-256 and size of the raw bytes of standard output and standard error in arrival order, before the runner removes secrets or cuts lines for the run log |
+| `commit` | The full id that `HEAD` names in the folder when the command ends. Absent without a repository |
 
-**A completed run can have a nonzero exit code.** Read the code to see how the command ended. A missing or malformed check or a report that cannot meet `expected_values` fails with `not_a_check`. A name outside the list gives `unknown_command`. A requested commit without a repository or still missing after a fetch gives `commit_not_found`. Guild does not retry these failures. If the runner loses the work, it ends the command and sends no report. After a crash, an interrupted command starts over.
+For example, `run = ["sh", "-c", "printf ok; printf err >&2"]` starts a shell explicitly. The following hashes use lowercase hexadecimal. Each `\0` stands for one zero byte.
 
-**Trust the owner of the machine.** No model takes part in this run. A model saying that tests passed cannot produce this runner’s report. Text from Guild never becomes part of the command line. The owner decides what the program does, and the report is only as trustworthy as that owner. The command runs with the runner’s permissions. Check which revisions and inputs you let it run, especially if the command itself comes from the checkout.
+| Input bytes | SHA-256 |
+| --- | --- |
+| `sh\0-c\0printf ok; printf err >&2\0` | `f96f51de0463cf579829c287ef11a8323bbaed4639cb4c0548cf0347fc843a13` |
+| `okerr` (5 bytes) | `6eda79d584386f895d016c8e507119839c02befef282aedf606b0d771dd2e06c` |
+
+A slow run log can lose lines while the runner keeps reading and counting the output. If a process still holds the output open one second after the runner kills the group, the runner stops reading and reports a timeout.
+
+**A completed run can have a nonzero exit code.** Read the code to see how the command ended. When a check fails to run, look at the failure code.
+
+| Code | What happens |
+| --- | --- |
+| `not_a_check` | The check is missing or malformed, the runner needs a repository for the requested commit, or the report cannot meet `expected_values` |
+| `unknown_command` | The name is outside the list |
+| `commit_not_found` | The repository has no such commit |
+| `fetch_failed` | Git cannot fetch, for example because a connection fails, a login is refused or the wait expires. Guild can try again |
+| `program_failed` | The command cannot start, for example because the script is missing in that commit. Guild can try again |
+
+Guild does not retry the first three failures. If the runner loses the work, it ends the command and sends no report. After a crash, it ends the old processes it can identify before starting the command again.
 
 ## What an agent brings along
 

@@ -17,6 +17,7 @@ data_keys
 developer_app_ids
 duration_ms
 exit_code
+fetch_failed
 github_issue
 give_work
 guild_identity_events_ignored_total
@@ -41,8 +42,8 @@ pass_on
 personal_settings
 platform_administrator
 principal_kind
+program_failed
 questions_to_nyxid
-ran_on
 readWrite
 reader_takes_nothing
 serde_json

@@ -31,7 +31,7 @@ pub struct ExpectedValue {
 }
 
 /// What an expected value is in JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ValueType {
 	Number,
@@ -43,10 +43,10 @@ pub enum ValueType {
 	Commit,
 	/// One of the texts in `choices`.
 	Choice,
-	/// Reads a value that is newer than this build. Guild never sends it.
-	#[serde(other)]
-	#[schemars(skip)]
-	Unknown,
+	/// Keep the name when an older reader writes an item or a template back.
+	#[serde(untagged)]
+	#[schemars(skip, !untagged)]
+	Unknown(String),
 }
 
 fn https_address(text: &str) -> bool {
@@ -69,9 +69,18 @@ pub fn requires_values(expected: &[ExpectedValue]) -> bool {
 	expected.iter().any(|value| value.required)
 }
 
-/// What is wrong with the values in a result. Service and runtimes use the same check. Other names in
+/// What the service refuses in a result. Other names in
 /// `output.values` are allowed, and so is a null for a value that is not required.
 pub fn wrong_values(expected: &[ExpectedValue], output: Option<&Value>) -> Vec<FieldError> {
+	check_values(expected, output, false)
+}
+
+/// Rule W21. A runtime leaves the check of newer types to the server.
+pub fn wrong_values_for_agent(expected: &[ExpectedValue], output: Option<&Value>) -> Vec<FieldError> {
+	check_values(expected, output, true)
+}
+
+fn check_values(expected: &[ExpectedValue], output: Option<&Value>, agent: bool) -> Vec<FieldError> {
 	let values = output.and_then(|output| output.get("values"));
 	let wrong = |one: &ExpectedValue| {
 		let value = values.and_then(|values| values.get(&one.name)).filter(|value| !value.is_null());
@@ -83,7 +92,7 @@ pub fn wrong_values(expected: &[ExpectedValue], output: Option<&Value>) -> Vec<F
 			ValueType::Url => value.as_str().is_some_and(https_address),
 			ValueType::Commit => value.as_str().is_some_and(commit_id),
 			ValueType::Choice => value.as_str().is_some_and(|text| one.choices.iter().any(|choice| choice == text)),
-			ValueType::Unknown => true,
+			ValueType::Unknown(_) => agent,
 		};
 		let message = match one.kind {
 			_ if one.required && absent => "is required",
@@ -93,7 +102,8 @@ pub fn wrong_values(expected: &[ExpectedValue], output: Option<&Value>) -> Vec<F
 			ValueType::Boolean => "must be true or false",
 			ValueType::Url => "must be an https address",
 			ValueType::Commit => "must be a commit id",
-			ValueType::Choice | ValueType::Unknown => "must be one of the `choices`",
+			ValueType::Choice => "must be one of the `choices`",
+			ValueType::Unknown(_) => "has an unknown type. Ask a person to change the expected values",
 		};
 		Some(FieldError { field: format!("/result/output/values/{}", one.name), message: message.into() })
 	};
@@ -154,6 +164,18 @@ mod tests {
 	}
 
 	#[test]
+	fn only_the_server_refuses_a_value_of_an_unknown_type() {
+		for kind in ["date", "unknown"] {
+			let list = json!([{ "name":"day", "type":kind, "required":true }]);
+			let expected: Vec<ExpectedValue> = serde_json::from_value(list.clone()).unwrap();
+			assert_eq!(serde_json::to_value(&expected).unwrap(), list);
+			let output = json!({"values":{"day":1}});
+			assert!(wrong_values_for_agent(&expected, Some(&output)).is_empty());
+			assert!(wrong_values(&expected, Some(&output))[0].message.contains("unknown type"));
+		}
+	}
+
+	#[test]
 	fn a_result_is_held_against_the_list() {
 		let expected: Vec<ExpectedValue> = serde_json::from_value(json!([
 			{ "name": "amount", "type": "number", "required": true },
@@ -164,7 +186,7 @@ mod tests {
 		]))
 		.unwrap();
 		let wrong = |values: Value| -> Vec<(String, String)> {
-			let found = wrong_values(&expected, Some(&json!({ "values": values })));
+			let found = wrong_values_for_agent(&expected, Some(&json!({ "values": values })));
 			found.into_iter().map(|one| (one.field.replace("/result/output/values/", ""), one.message)).collect()
 		};
 		let says = |all: &[(&str, &str)]| -> Vec<(String, String)> {

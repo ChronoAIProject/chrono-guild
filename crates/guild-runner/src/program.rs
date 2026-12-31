@@ -122,7 +122,7 @@ impl Program {
 		command.args(start.agent.sign_in_arguments.as_deref().unwrap_or_default());
 		command.args(start.agent.arguments.as_deref().unwrap_or_default());
 		command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-		let (mut child, mark) = Mark::start(command, start.known, start.folder, tag).await?;
+		let (mut child, mark) = Mark::start(command, start.known, start.folder, tag, false).await?;
 		let (tell, texts) = mpsc::unbounded_channel();
 		let (say, said) = mpsc::channel(256);
 		let input = child.stdin.take().expect("it was asked for");
@@ -214,22 +214,41 @@ async fn check_start(start: Start<'_>, until: impl Future<Output = ()>) -> bool 
 pub fn notes(agent: &settings::Agent) -> Result<Vec<String>, Failure> {
 	let sign_in = match (agent.program, agent.personal_settings.unwrap_or_default()) {
 		(settings::Program::Commands, _) => {
-			let executable = |word: &str| {
-				let folder = agent.repository.as_deref().unwrap_or(Path::new("."));
-				let file =
-					|path: &Path| path.is_file() && rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok();
+			let executable = |command: &settings::Command| {
+				let word = &command.run[0];
+				let folder = match (&command.folder, command.checkout) {
+					// An empty folder gets its files from the repository at the first checkout.
+					(Some(path), settings::Checkout::Runner)
+						if path.read_dir().is_ok_and(|mut d| d.next().is_none()) =>
+					{
+						agent.repository.as_ref()
+					}
+					(Some(path), _) => Some(path),
+					(None, settings::Checkout::Runner) => agent.repository.as_ref(),
+					(None, settings::Checkout::Command) => None,
+				};
+				let file = |path: &Path| {
+					let path = if path.is_absolute() {
+						path.to_owned()
+					} else if let Some(folder) = folder {
+						folder.join(path)
+					} else {
+						// A fresh empty folder, whatever the runner's current folder contains.
+						return false;
+					};
+					path.is_file() && rustix::fs::access(&path, rustix::fs::Access::EXEC_OK).is_ok()
+				};
 				if word.contains('/') {
-					return file(&folder.join(word));
+					return file(Path::new(word));
 				}
-				std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-					.any(|dir| file(&folder.join(dir).join(word)))
+				std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| file(&dir.join(word)))
 			};
 			return Ok(agent
 				.commands
 				.iter()
 				.map(|(name, command)| {
 					let word = &command.run[0];
-					if executable(word) {
+					if executable(command) {
 						format!("Command `{name}` runs `{word}`")
 					} else {
 						format!("Command `{name}`: `{word}` is not an executable file")
