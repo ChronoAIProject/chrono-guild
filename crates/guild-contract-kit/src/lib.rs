@@ -1,7 +1,10 @@
 //! Rules shared by a workflow contract and its caller.
 
+#![cfg_attr(verus_only, feature(proc_macro_hygiene))]
+
 pub mod kit;
 pub mod trace;
+pub mod wire;
 
 #[cfg(verus_only)]
 use vstd::prelude::*;
