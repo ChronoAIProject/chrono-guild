@@ -31,7 +31,15 @@ async fn submitted_files_replay_and_only_the_version_read_returns_source() -> Ou
 		let error = person.create_contract(id, &request, &random()).await.unwrap_err();
 		assert_eq!(error.code(), Some(expected));
 	}
-	let (first, other) = (files("Check code", "fn check() {}"), files("Test", "fn test() {}\n"));
+	let first = files("Check code", "fn check() {}");
+	let other = CreateContract::Source {
+		outline: concat!(
+			r#"{"name":"Test","needs":[],"roles":[],"limits":{"steps":1,"at_once":1,"days":1},"#,
+			r#""steps":[],"states":[],"commands":[]}"#
+		)
+		.into(),
+		source: "fn test() {}\n".into(),
+	};
 	let key = random();
 	let contract = person.create_contract(id, &first, &key).await?;
 	let cid = &contract.id;

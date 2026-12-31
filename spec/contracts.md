@@ -16,7 +16,9 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. Their SHA-256 hash identifies the exact pair.
+Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB.
+
+For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256 digest of the original UTF-8 bytes of the outline JSON followed by the Rust source, with each file prefixed by its own byte count as an unsigned 8-byte big-endian integer and no normalization of either file.
 
 A version from files starts as `submitted`. This server never builds it. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
