@@ -1,3 +1,8 @@
+#![cfg_attr(
+	feature = "code",
+	allow(clippy::result_large_err, reason = "Exercise the public error type with both mismatch entries")
+)]
+
 use std::{sync::Barrier, thread};
 
 use program_engine::{Engine, Error, Export, Limits, Run};
@@ -134,7 +139,7 @@ fn both_sides_check_word_alignment_overflow_and_memory_bounds() {
 		assert_eq!(call(address, length, output, size), Err(Error::BadAbi));
 	}
 	assert_eq!(call(65528, 8, 65528, 8).unwrap().value, [0; 8]);
-	assert_eq!(call(65536, 0, 65536, 0).unwrap().value, []);
+	assert!(call(65536, 0, 65536, 0).unwrap().value.is_empty());
 	assert_eq!(call(0, u32::MAX, 0, 8), Err(Error::OutputSize));
 }
 

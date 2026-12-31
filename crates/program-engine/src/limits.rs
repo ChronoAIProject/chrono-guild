@@ -33,9 +33,21 @@ impl Limits {
 		depth: 1024,
 	};
 
+	#[cfg(feature = "code")]
+	pub const CODE: Self =
+		Self { memory: 64 * MIB, program: 32 * KIB, answer: MIB, output: 256 * KIB, ..Self::CONTRACT };
+
+	#[cfg(feature = "code")]
+	pub fn code(self) -> Self {
+		self.capped(Self::CODE)
+	}
+
 	/// The values to record for a contract call.
 	pub fn contract(self) -> Self {
-		let max = Self::CONTRACT;
+		self.capped(Self::CONTRACT)
+	}
+
+	fn capped(self, max: Self) -> Self {
 		Self {
 			fuel: self.fuel.min(max.fuel),
 			memory: self.memory.min(max.memory),

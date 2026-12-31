@@ -1,0 +1,25 @@
+[package]
+name = "strip"
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+publish = false
+
+# The guest is rebuilt separately and is never in the host dependency graph.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+swc_next_ecma_ast = "=0.10.0"
+swc_next_allocator = "=0.10.0"
+swc_next_ecma_parser = "=0.10.0"
+swc_next_type_strip = "=0.10.0"
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true

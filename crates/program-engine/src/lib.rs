@@ -5,8 +5,31 @@
 //! An async host should share a [BlockingPool] across loads and calls. Save
 //! [Engine::contract_id] in the first history entry and [Run::steps] on each
 //! call. Compare results on every replay and fuel only for the same meter.
+//!
+//! The optional `code` feature adds stateless JavaScript and TypeScript replay.
+//! The host must set a transport byte limit before reading or deserializing a
+//! history. Replay checks up to 1,024 entries with separate 4 MiB budgets for
+//! answers (including rejections) and for request names and arguments.
+
+#![cfg_attr(
+	feature = "code",
+	allow(clippy::result_large_err, reason = "Mismatch carries both history entries in the public replay API")
+)]
 
 const _: () = assert!(usize::BITS == 64);
+
+#[cfg(feature = "code")]
+mod code;
+#[cfg(feature = "code")]
+mod json;
+#[cfg(feature = "code")]
+mod replay;
+#[cfg(feature = "code")]
+pub use {
+	code::CodeId,
+	json::{Json, parse_json},
+	replay::{Entry, Language, Outcome, Program, Request},
+};
 
 mod limits;
 mod module;
@@ -94,6 +117,30 @@ pub enum Error {
 	OutputSize,
 	#[error("stack limit exceeded")]
 	Depth,
+	#[cfg(feature = "code")]
+	#[error("answer too large")]
+	AnswerSize,
+	#[cfg(feature = "code")]
+	#[error("request limit exceeded")]
+	RequestLimit,
+	#[cfg(feature = "code")]
+	#[error("invalid JSON data")]
+	InvalidJson,
+	#[cfg(feature = "code")]
+	#[error("unsupported TypeScript syntax")]
+	UnsupportedSyntax,
+	#[cfg(feature = "code")]
+	#[error("program error at {line}:{column}")]
+	Program { message: String, line: u32, column: u32 },
+	#[cfg(feature = "code")]
+	#[error("prelude error at {line}:{column}")]
+	Prelude { message: String, line: u32, column: u32 },
+	#[cfg(feature = "code")]
+	#[error("replay diverged at entry {entry}")]
+	Mismatch { entry: usize, recorded: Option<Entry>, actual: Option<Entry> },
+	#[cfg(feature = "code")]
+	#[error("program stalled")]
+	Stalled,
 	#[error("guest trapped")]
 	Trap,
 }
