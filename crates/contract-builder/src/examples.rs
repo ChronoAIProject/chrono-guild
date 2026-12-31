@@ -87,11 +87,11 @@ fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bo
 				.gives
 				.iter()
 				.map(|v| match v.kind {
-					ValueType::Text => Val::Hidden,
+					ValueType::Text | ValueType::Url | ValueType::Commit => Val::Hidden,
 					ValueType::Number => Val::Number(1),
 					ValueType::Boolean => Val::Flag(true),
 					ValueType::Choice => Val::Choice(1),
-					ValueType::Unknown => unreachable!(),
+					ValueType::Unknown(_) => unreachable!(),
 				})
 				.collect();
 			(What::Worked { values }, NodeOutcome::Done)

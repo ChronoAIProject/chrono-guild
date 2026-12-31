@@ -181,7 +181,7 @@ pub fn parse(json: &str) -> Result<Outline> {
 			|| s.gives.iter().any(|v| {
 				!key(&v.name, 64)
 					|| !outputs.insert(&v.name)
-					|| v.kind == ValueType::Unknown
+					|| matches!(v.kind, ValueType::Unknown(_))
 					|| v.description.chars().count() > 500
 					|| v.choices.len() > 50
 					|| !choices(&v.choices, v.kind == ValueType::Choice)
@@ -502,9 +502,9 @@ pub fn generate(o: &Outline) -> (String, String) {
 					let variant = match v.kind {
 						ValueType::Number => "Number",
 						ValueType::Boolean => "Flag",
-						ValueType::Text => "Hidden",
+						ValueType::Text | ValueType::Url | ValueType::Commit => "Hidden",
 						ValueType::Choice => "Choice",
-						ValueType::Unknown => unreachable!(),
+						ValueType::Unknown(_) => unreachable!(),
 					};
 					check.push_str(" && ");
 					check.push_str(&value(&format!("v[{i}]"), variant, v.required, v.choices.len()));
