@@ -178,6 +178,7 @@ fn every_history_kind_keeps_its_text() {
 	assert!(kinds.contains(&json!(NEW)));
 	for text in kinds {
 		let kind: ChainKind = serde_json::from_value(text.clone()).unwrap();
+		assert_eq!(matches!(kind, ChainKind::Unknown(_)), text == NEW);
 		assert_eq!(serde_json::to_value(kind).unwrap(), text);
 	}
 }

@@ -31,6 +31,8 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
 - **Rust clients that construct work items or questions** set `contract` and `step` to `None` for ordinary work and `closed` to `false` for an open question. Handle `EventBody::ContractChanged` in exhaustive matches
+- **[Contract outlines](spec/contracts.md)** allow up to 30 values in a step's `gives`. A state can name its library block in `phase` and keep a different name for readers
+- **Rust clients using the draft contract types** use `None` for an absent `phase`, `logic_sha256`, `step`, `version`, `argv_sha256` or `output_bytes`. Decision evidence can omit `at`. Check `timed_out` to tell a timeout from exit code 124. Keep the text in `ChainKind::Unknown(text)` when checking a history hash
 - **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`. `CreateDepartment`, `Department` and `TeamDepartment` need `roles`, and `CreateWorkItem` and `WorkItem` need `checks_id`. `Assignee::Department` is now `Assignee::Department { id, role }`, and `Assignee::from(id)` makes one without a role. `ReviewPolicy::Leader` is now `ReviewPolicy::Leader { role }`. `ValueType` adds `Url` and `Commit`. Its `Unknown(String)` keeps the name, so use `Clone` where you relied on `Copy`. `StartObstacle` has the new value `WorkedOnIt`. `RequestOperation` adds `UpdateWorkspace`, `CreateTrigger`, `UpdateTrigger` and `CreateAgent`. Add arms to any `match` that names every value
 
 **New**

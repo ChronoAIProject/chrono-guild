@@ -827,7 +827,7 @@ fn every_core_name_exists() {
 fn a_value_that_can_grow_reads_as_unknown() {
 	macro_rules! grows {
 		($($word:ident)* ; $($tagged:ident)*) => {{
-			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown)), stringify!($word));)*
+			$(assert!(matches!(serde_json::from_str(r#""new_in_v1_9""#), Ok($word::Unknown { .. })), stringify!($word));)*
 			$(for sent in [r#"{"type":"new","kind":"new"}"#, r#"{"type":"new","kind":"new","id":"x_1","x":1}"#] {
 				assert!(matches!(serde_json::from_str(sent), Ok($tagged::Unknown)), "{}: {sent}", stringify!($tagged));
 			})*
