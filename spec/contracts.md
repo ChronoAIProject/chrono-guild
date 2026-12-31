@@ -90,7 +90,7 @@ Each pair of nodes has at most one edge. Use the first rule that fits.
 
 1. `result` goes from an order to a check, review, decision or end about its result.
 2. `after` goes from each order a work step builds on to that step.
-3. `order` goes from each order answered since the preceding wave to each new order.
+3. `order` goes from each order answered since the preceding wave to each new order. In the first wave it comes from the start.
 
 | Node | `outcome` |
 | --- | --- |

@@ -79,7 +79,28 @@ async fn a_state_name_can_claim_a_phase() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phase_does_not_replace_a_blank_state_name() -> Outcome {
-	phase_submission(json!([{"name":" \u{2003}","phase":"Building"}]), false).await
+	phase_submission(json!([{"name":" \u{2003}","phase":"Building"}]), false).await?;
+	phase_submission(json!([{"name":"\u{200b}","phase":"Building"}]), false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_needs_a_visible_name() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 0, 1).await?;
+	let CreateContract::Source { outline, source } = files("Example", "fn test() {}") else { unreachable!() };
+	let mut outline: Value = serde_json::from_str(&outline)?;
+	outline["steps"][0]["name"] = json!("\u{200b}");
+	let request = CreateContract::Source { outline: outline.to_string(), source };
+	let refused = office.person.create_contract(&office.workspace.id, &request, &random()).await;
+	let Err(guild_client::Error::Refused(error)) = refused else { panic!("expected an outline refusal") };
+	assert_eq!(error.problem.errors[0].field, "/outline");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_state_name_is_one_line() -> Outcome {
+	phase_submission(json!([{"name":"Writing\nDone","phase":"Building"}]), false).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
