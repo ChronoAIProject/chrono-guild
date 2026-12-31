@@ -611,8 +611,12 @@ impl Cx<'_> {
 				return Ok(false);
 			}
 		}
-		// If a leader named this holder, the claim names the worker but
-		// the order still requires the approved department and role.
+		boxed(|| self.in_assigned_department(doc, &holder)).await
+	}
+
+	// A leader's choice names the worker on the offer and the claim.
+	// The order still requires the approved department and role.
+	async fn in_assigned_department(&mut self, doc: &ItemDoc, worker: &Party) -> Result<bool, Fault> {
 		let approved = self.step_assignment(&doc.item).await?;
 		let Some(Assignee::Department { id, role }) = approved.as_ref().or(doc.claimed_as.as_ref()) else {
 			return Ok(true);
@@ -620,8 +624,8 @@ impl Cx<'_> {
 		let department = self.department(id).await?.department;
 		Ok(department.state == Lifecycle::Active
 			&& match role {
-				Some(role) => self.who_has(id, role).await?.contains(&holder),
-				None => department.members.contains(&holder),
+				Some(role) => self.who_has(id, role).await?.contains(worker),
+				None => department.members.contains(worker),
 			})
 	}
 
@@ -752,9 +756,17 @@ impl Cx<'_> {
 			&& !doc.must_keep_holder()
 			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
 			&& let [party] = candidates.as_slice()
-			&& !boxed(|| self.independent_offer(doc, party)).await?
 		{
-			return boxed(|| self.take_away(doc.clone(), "This work needs an independent worker.")).await;
+			if doc.item.step.is_some()
+				&& doc.item.department_id.is_some()
+				&& !boxed(|| self.in_assigned_department(doc, party)).await?
+			{
+				let why = "The worker no longer belongs to the approved department or role.";
+				return boxed(|| self.take_away(doc.clone(), why)).await;
+			}
+			if !boxed(|| self.independent_offer(doc, party)).await? {
+				return boxed(|| self.take_away(doc.clone(), "This work needs an independent worker.")).await;
+			}
 		}
 		if !holds.is_empty() {
 			candidates.clear();

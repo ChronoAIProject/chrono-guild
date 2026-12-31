@@ -76,7 +76,7 @@ A result above a spend limit waits for a decision. Accepting it delivers the ori
 
 The run item and its orders use the default [failure policies](coordination.md#failures). Only the contract can issue another order after a step fails. A worker can choose `on_failure` and `blocker_failed` for parts below a step. A failed or canceled part closes as ordinary work. Only the outcome of the step goes to the program.
 
-The originator can use a [member key to withdraw](security.md#what-needs-a-person) a step that waits for a decision about a limit. Guild cancels the ask and reports the step's failure to the program. Closing a `decide` step itself requires a signed-in person. Withdrawing the whole run cancels every open step and question without sending another answer to the program.
+The originator can use a [member key to withdraw](security.md#what-needs-a-person) a step waiting for any open decision. Guild cancels the ask and reports the step's failure to the program. Closing a `decide` step itself requires a signed-in person. Withdrawing the whole run cancels every open step and question without sending another answer to the program.
 
 For a department step, the [ordinary routing rules](coordination.md#assign) apply. If the leader is unavailable, lacks access, passes or misses the question, the escalation contact can choose a worker within the approved department and role. Only this routing choice passes to the contact. A review or decision stays with its approved assignee. To ask the same leader again, the contact sends `assignWorkItem` without an assignee. If nobody can be asked, Guild sends the usual `work_item.unrouted` notice.
 
