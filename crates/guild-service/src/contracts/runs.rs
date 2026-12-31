@@ -148,6 +148,8 @@ pub(super) fn item(name: &str) -> CreateWorkItem {
 		project_id: None,
 		parent_id: None,
 		blocked_by: vec![],
+		blocker_failed: None,
+		on_failure: None,
 		participants: vec![],
 		assignee: None,
 		originator_subject: None,

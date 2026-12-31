@@ -828,7 +828,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Move an agent to another runtime",
 	)
 	.person()
-	.notes("The agent keeps its id, history and open work. Its active runs end with `restart`, and the old runtime can no longer act for it.")
+	.notes("The agent keeps its id, history and open work. Its active runs end with `restart` unless `on_failure` is `end`, in which case the work fails. The old runtime can no longer act for it.")
 	.body(of::<MoveAgent>)
 	.ok(of::<Agent>)
 	.errors(&[E::AlreadyExists, E::InvalidState]),
@@ -916,7 +916,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved.")
+	.notes("The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person and an open parent if it has one. With `on_failure` set to `end`, it cannot start again. It keeps its id, its assignee, its history and what the agent saved.")
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::PersonRequired, E::LimitReached]),
 	op(
@@ -942,7 +942,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, Guild refuses reassignment after the first claim, even during review or a decision. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
 	.body(of::<Assign>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
@@ -956,7 +956,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Refuse an offered work item",
 	)
 	.may_match()
-	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`.")
+	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. After the first claim, declining work with `on_failure` set to `end` fails it permanently.")
 	.body(of::<Decline>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState]),
@@ -985,7 +985,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person.")
+	.notes("The holder of the parent may also call this. While a decision is open, only a signed-in person can close the item, except that the originator may cancel it with a member key. Closing withdraws the decision.")
 	.body(of::<Close>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::PersonRequired]),
@@ -1094,25 +1094,27 @@ pub const OPERATIONS: &[Operation] = &[
 	.ok(of::<Run>),
 	op("submitRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/submit", RUNS, A::Holder, R::Key, "Submit the result")
 		.while_stopped()
-		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts.")
+		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace ended the run, the result still counts while the stop lasts unless `on_failure` is `end`.")
 		.body(of::<Submit>)
 		.ok(of::<WorkItem>)
 		.errors(&[E::LimitReached, E::OpenChildren, E::InvalidState, E::NotIndependent]),
 	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
-		.notes("If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
+		.notes("With `on_failure` set to `end`, only the holder who paused can claim the work again. Without a nonempty `continuation` saved here or in a heartbeat, the item fails when the wait ends. If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
 		.body(of::<Pause>)
 		.ok(of::<WorkItem>),
 	op("handOffRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/hand-off", RUNS, A::Holder, R::Key, "Give the work to someone else")
+		.notes("Refused with `invalid_state` when `on_failure` is `end`. The run stays active.")
 		.body(of::<HandOff>)
 		.ok(of::<WorkItem>)
 		.errors(&[E::LimitReached, E::NotIndependent, E::InvalidState]),
-	op("releaseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/release", RUNS, A::Holder, R::Key, "Give the work back to the queue")
+	op("releaseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/release", RUNS, A::Holder, R::Key, "Give up the run")
 		.while_stopped()
+		.notes("With `on_failure` set to `end`, the work item fails even when `counts` is false. Otherwise it returns to the queue or stops at a limit.")
 		.body(of::<Release>)
 		.ok(of::<WorkItem>),
 	op("failRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/fail", RUNS, A::Holder, R::Key, "Report a failure")
 		.while_stopped()
-		.notes("If a stop of the workspace has ended the run, a failure with `retryable` as `false` still counts while the stop lasts.")
+		.notes("With `on_failure` set to `end`, the work item fails regardless of `retryable`. Otherwise, if a stop of the workspace ended the run, a failure with `retryable` as `false` still counts while the stop lasts.")
 		.body(of::<Fail>)
 		.ok(of::<WorkItem>),
 	op("appendRunLog", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/log", RUNS, A::Holder, R::Natural, "Append to the run's log")
@@ -1389,7 +1391,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Stop all work in a workspace",
 	)
 	.person()
-	.notes("For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue. What runs submit counts. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person.")
+	.notes("For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue unless `on_failure` is `end`. In that case the work fails and a later result is refused. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person.")
 	.body(of::<StopWorkspace>)
 	.ok(of::<StoppedWorkspace>),
 	op(

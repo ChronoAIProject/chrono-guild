@@ -131,12 +131,18 @@ const GUILD: &str = "Guild";
 const PLANNER: &str = "The originator, the department leader, an admin or the agent that holds the parent";
 const DECIDER: &str = "The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open";
 const REVIEWER: &str = "The reviewer, by answering the review ask";
+const LOST_HOLDER: &str = "Guild when the holder can no longer continue work with `on_failure` set to `end`";
 
 /// Who may take each step, in the order of the published table. `Cancel` and `Reject` are absent. They apply
 /// to every status that is not terminal, so [`transitions`] adds them.
 const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Backlog, Cause::Start, PLANNER),
-	(Status::Failed, Cause::Start, "The originator, the department leader or an admin, as a signed-in person"),
+	(Status::Backlog, Cause::PermanentFailure, LOST_HOLDER),
+	(
+		Status::Failed,
+		Cause::Start,
+		"The originator, the department leader or an admin, as a signed-in person, unless `on_failure` is `end`",
+	),
 	(Status::Queued, Cause::Shelve, "The originator, the department leader or an admin"),
 	(Status::Queued, Cause::Claim, "The assignee, or a member of the assigned `open` department"),
 	(
@@ -151,7 +157,11 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Queued, Cause::LimitReached, GUILD),
 	(Status::Queued, Cause::Submit, LAST_HOLDER),
 	(Status::Queued, Cause::SubmitForReview, LAST_HOLDER),
-	(Status::Queued, Cause::PermanentFailure, LAST_HOLDER),
+	(
+		Status::Queued,
+		Cause::PermanentFailure,
+		"The latest holder during a workspace stop, or Guild when started work with `on_failure` set to `end` cannot continue",
+	),
 	(Status::Working, Cause::Submit, HOLDER),
 	(Status::Working, Cause::SubmitForReview, HOLDER),
 	(Status::Working, Cause::Pause, HOLDER),
@@ -159,12 +169,17 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Working, Cause::Release, HOLDER),
 	(Status::Working, Cause::LeaseExpired, GUILD),
 	(Status::Working, Cause::RetryableFailure, HOLDER),
-	(Status::Working, Cause::PermanentFailure, HOLDER),
+	(
+		Status::Working,
+		Cause::PermanentFailure,
+		"The holder with the current fence, or Guild when a run is lost with `on_failure` set to `end`",
+	),
 	(Status::Working, Cause::Reassign, PLANNER),
 	(Status::Working, Cause::Restart, "Whoever may send guidance, move the agent or remove it"),
 	(Status::Working, Cause::LimitReached, GUILD),
 	(Status::Waiting, Cause::Resume, "Guild when the wait ends, the runtime that paused, or a signed-in person"),
 	(Status::Waiting, Cause::Reassign, DECIDER),
+	(Status::Waiting, Cause::PermanentFailure, LOST_HOLDER),
 	(Status::Waiting, Cause::Approve, "The person who accepts the last result when Guild stopped"),
 	(Status::InReview, Cause::Approve, REVIEWER),
 	(Status::InReview, Cause::RequestChanges, REVIEWER),
@@ -176,7 +191,14 @@ const WHO: &[(Status, Cause, &str)] = &[
 pub fn transitions() -> impl Iterator<Item = Transition> {
 	let closes = Status::ALL.into_iter().flat_map(|from| {
 		let who = if from == Status::Waiting { DECIDER } else { PLANNER };
-		[(from, Cause::Cancel, who), (from, Cause::Reject, who)]
+		let cancel = match from {
+			Status::Waiting => {
+				"The originator, also with a member key. Other planners need a signed-in person if a decision is open"
+			}
+			Status::Queued => "A planner, or Guild when a blocker fails and `blocker_failed` is `cancel`",
+			_ => who,
+		};
+		[(from, Cause::Cancel, cancel), (from, Cause::Reject, who)]
 	});
 	let rows = WHO.iter().copied().chain(closes);
 	rows.filter_map(|(from, cause, by)| next(from, cause).ok().map(|to| Transition { from, cause, to, by }))

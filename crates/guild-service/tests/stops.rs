@@ -488,6 +488,8 @@ async fn a_trigger_waits_and_then_does_what_it_does_with_a_missed_time() -> Outc
 		department_id: None,
 		project_id: None,
 		assignee: Some(Assignee::Agent(office.agents[0].id.clone())),
+		blocker_failed: None,
+		on_failure: None,
 		review: Default::default(),
 		resources: vec![],
 		limits: Default::default(),
@@ -765,5 +767,32 @@ async fn a_long_queue_and_many_questions_all_come_back() -> Outcome {
 	let asked = asked.await?;
 	assert_eq!((asked.len(), asked.iter().collect::<BTreeSet<_>>().len()), (MANY, MANY));
 	check_records(&guild).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workspace_stop_cannot_repeat_work_with_on_failure_end() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let (office, root) = open(&guild, 1).await?;
+	let (id, worker) = (&office.workspace.id, office.worker(0));
+	let mut held = vec![];
+	for _ in 0..2 {
+		let item = create(&office, |task| task.on_failure = Some(OnFailure::End)).await?;
+		let run = Held::from(&hold(&office, 0, &item).await?);
+		held.push((item, run));
+	}
+	root.stop_workspace(id, &because(WHY)).await?;
+	let ended = worker.heartbeat_run(&held[0].1, &Heartbeat::default()).await?;
+	assert_eq!(ended.state, RunState::Revoked);
+	assert_eq!(code(worker.submit_run(&held[0].1, &done(), &random()).await), Some(ErrorCode::StaleFence));
+	let release = Release { reason: "Stopped".into(), counts: false, continuation: None, usage: None };
+	assert_eq!(worker.release_run(&held[1].1, &release, &random()).await?.status, Status::Failed);
+	root.resume_workspace(id).await?;
+	for (item, _) in &held {
+		assert_eq!(read(&office, item).await?.status, Status::Failed);
+		assert!(asks(&office, item).await?.is_empty());
+		assert_eq!(code(hold(&office, 0, item).await), Some(ErrorCode::NotClaimable));
+	}
+	assert_eq!(offered(&office).await?.len(), 2);
 	guild.clean().await
 }

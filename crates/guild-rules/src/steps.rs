@@ -81,6 +81,7 @@ pub fn next(from: Status, cause: Cause) -> Option<Status> {
 		(_, Cause::Cancel) => Some(Status::Canceled),
 		(_, Cause::Reject) => Some(Status::Rejected),
 		(Status::Backlog, Cause::Start) => Some(Status::Queued),
+		(Status::Backlog | Status::Waiting, Cause::PermanentFailure) => Some(Status::Failed),
 		(Status::Queued, cause) => match cause {
 			Cause::Shelve => Some(Status::Backlog),
 			Cause::Claim => Some(Status::Working),

@@ -1,3 +1,5 @@
+#[path = "failure_policies.rs"]
+mod failure_policies;
 #[path = "independence.rs"]
 mod independence;
 

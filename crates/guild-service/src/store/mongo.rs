@@ -448,8 +448,13 @@ impl MongoTx {
 	///
 	/// The driver does not give up a transaction that is dropped once its commit has begun, even if the
 	/// commit was never sent. So this runs to its end also when nobody waits for it any more.
-	pub(super) async fn commit(self, written: Tables) -> Result<(), Fault> {
-		own_task(self.send(written)).await
+	pub(super) async fn commit(self, written: Tables, done: impl FnOnce(bool) + Send + 'static) -> Result<(), Fault> {
+		own_task(async move {
+			let result = self.send(written).await;
+			done(result.is_ok());
+			result
+		})
+		.await
 	}
 
 	pub(super) async fn write(&mut self, tables: impl Iterator<Item = (&str, &Table)>) -> Result<(), Fault> {

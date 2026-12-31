@@ -12,6 +12,7 @@ use axum::{
 	body::{Body, Bytes, to_bytes},
 	extract::{ConnectInfo, RawPathParams, Request, State},
 	http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header, request::Parts},
+	middleware::{Next, from_fn_with_state, map_response_with_state},
 	response::Response,
 	routing::{MethodFilter, get, on, post},
 };
@@ -300,14 +301,18 @@ pub fn router(app: Shared) -> Router {
 		_ => router,
 	};
 	let router = if app.board.is_some() {
-		let router = router.route("/auth/sign-in", get(board::sign_in)).route("/auth/callback", get(board::callback));
-		let router = router.route("/auth/session", get(board::session)).route("/auth/sign-out", post(board::sign_out));
-		router.fallback(board::page)
+		let auth = Router::new()
+			.route("/auth/sign-in", get(board::sign_in))
+			.route("/auth/callback", get(board::callback))
+			.route("/auth/session", get(board::session))
+			.route("/auth/sign-out", post(board::sign_out))
+			.layer(from_fn_with_state(app.clone(), serve_auth));
+		router.merge(auth).fallback(board::page)
 	} else {
 		router.fallback(unknown)
 	};
 	let router = router.method_not_allowed_fallback(unknown);
-	router.layer(axum::middleware::map_response_with_state(app.clone(), send_elsewhere)).with_state(app)
+	router.layer(map_response_with_state(app.clone(), send_elsewhere)).with_state(app)
 }
 
 /// A caller that keeps its connection could write a request at the moment when a stopping replica closes it. And as
@@ -317,6 +322,59 @@ async fn send_elsewhere(State(app): State<Shared>, mut response: Response) -> Re
 		response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
 	}
 	response
+}
+
+/// Leave a commit the same time as after the last try of an ordinary request.
+pub(crate) fn may_write(app: &App) -> Result<(), Fault> {
+	if app.answers_by.borrow().is_some_and(|by| Instant::now() + (LONGEST_REQUEST - LONGEST_TRY) >= by) {
+		return Err(unavailable("This replica is stopping."));
+	}
+	Ok(())
+}
+
+pub(crate) fn may_start(app: &App, operation: &Operation, writes: bool) -> Result<(), Fault> {
+	if matches!(operation.output, Output::Stream(_)) && *app.draining.borrow() {
+		return Err(unavailable("This replica is stopping."));
+	}
+	if writes {
+		may_write(app)?;
+	}
+	Ok(())
+}
+
+async fn before_stop<T>(app: &App, work: impl Future<Output = Result<T, Fault>>) -> Result<T, Fault> {
+	if app.answers_by.borrow().is_some_and(|by| Instant::now() >= by) {
+		return Err(unavailable("This replica is stopping."));
+	}
+	let last_answer = async {
+		let mut stopping = app.answers_by.subscribe();
+		let Some(by) = stopping.wait_for(Option::is_some).await.ok().and_then(|by| *by) else { return };
+		tokio::time::sleep_until(by.into()).await;
+	};
+	tokio::select! {
+		biased;
+		result = work => result,
+		() = last_answer => Err(unavailable("The request did not finish before the replica stopped.")),
+	}
+}
+
+async fn serve_auth(State(app): State<Shared>, request: Request, next: Next) -> Response {
+	let started = Instant::now();
+	let outcome = before_stop(&app, async {
+		if matches!(request.uri().path(), "/auth/callback" | "/auth/sign-out") {
+			may_write(&app)?;
+		}
+		Ok(next.run(request).await)
+	});
+	match outcome.await {
+		Ok(response) => response,
+		Err(fault) => {
+			let id = new_request_id();
+			let response = respond(Err(fault), &id);
+			observe("board", &id, response.status(), started, None);
+			response
+		}
+	}
 }
 
 /// Says what the stand-in for NyxID answers about one person.
@@ -391,7 +449,7 @@ async fn serve(
 		let body = body.map_err(|_| refuse(ErrorCode::PayloadTooLarge, "The body is over 1 MiB."))?;
 		boxed(|| run(&app, operation, path, parts, body, &request_id)).await
 	};
-	let outcome = outcome.await;
+	let outcome = before_stop(&app, outcome).await;
 	if let Err(Fault::Internal(why)) = &outcome {
 		tracing::error!(operation = operation.id, request_id, why, "a request failed");
 	}
@@ -406,18 +464,22 @@ async fn serve(
 	{
 		response.headers_mut().insert("x-guild-version", value);
 	}
-	let milliseconds = started.elapsed().as_millis() as u64;
-	let status = response.status().as_str().to_owned();
-	metrics::counter!("guild_requests_total", "operation" => operation.id, "status" => status).increment(1);
-	metrics::histogram!("guild_request_seconds", "operation" => operation.id).record(started.elapsed());
-	let status = response.status().as_u16();
-	if matches!(operation.id, "getHealth" | "getReadiness") && status < 400 {
-		// A platform asks every few seconds.
-		tracing::debug!(operation = operation.id, request_id, status, milliseconds, "request");
-	} else {
-		tracing::info!(operation = operation.id, request_id, status, milliseconds, delivery, "request");
-	}
+	observe(operation.id, &request_id, response.status(), started, delivery);
 	response
+}
+
+fn observe(operation: &'static str, request_id: &str, status: StatusCode, started: Instant, delivery: Option<String>) {
+	let milliseconds = started.elapsed().as_millis() as u64;
+	let code = status.as_str().to_owned();
+	metrics::counter!("guild_requests_total", "operation" => operation, "status" => code).increment(1);
+	metrics::histogram!("guild_request_seconds", "operation" => operation).record(started.elapsed());
+	let status = status.as_u16();
+	if matches!(operation, "getHealth" | "getReadiness") && status < 400 {
+		// A platform asks every few seconds.
+		tracing::debug!(operation, request_id, status, milliseconds, "request");
+	} else {
+		tracing::info!(operation, request_id, status, milliseconds, delivery, "request");
+	}
 }
 
 async fn run(
@@ -429,6 +491,7 @@ async fn run(
 	request_id: &str,
 ) -> Result<(Reply, Content), Fault> {
 	let received = Instant::now();
+	may_start(app, operation, operation.method != Method::Get)?;
 	let streams = matches!(operation.output, Output::Stream(_));
 	let for_runtime = operation.id == "streamRuntimeEvents";
 	if streams && app.places.full(app.limits.streams, for_runtime) {
@@ -489,11 +552,7 @@ async fn run(
 		arrived,
 		audit_id: crate::vault::new_id(arrived),
 	};
-	let longest = match *app.answers_by.borrow() {
-		Some(by) => LONGEST_REQUEST.min(by.saturating_duration_since(Instant::now())),
-		None => LONGEST_REQUEST,
-	};
-	let reply = tokio::time::timeout(longest, boxed(|| perform(app, &call))).await;
+	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
 	let reply = reply.unwrap_or_else(|_| {
 		if call.asking.load(Ordering::Relaxed) {
 			tracing::warn!(operation = operation.id, call.request_id, "NyxID did not answer in time");

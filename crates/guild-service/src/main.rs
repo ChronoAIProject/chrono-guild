@@ -169,8 +169,6 @@ const LAST_WORK: Duration = Duration::from_secs(17);
 /// needs a moment to end.
 const LAST_CLOSE: Duration = Duration::from_secs(18);
 
-/// Serves until a signal to stop, and `stop_delay` longer, because a load balancer needs a moment to send
-/// requests elsewhere. Then it finishes what has begun.
 async fn run(app: Shared, listener: Listener, stop_delay: Duration) -> Result<(), Failure> {
 	let (served, last_request) = oneshot::channel();
 	let worker = tokio::spawn(background::work(app.clone(), last_request));
@@ -181,11 +179,16 @@ async fn run(app: Shared, listener: Listener, stop_delay: Duration) -> Result<()
 			stop_signal().await;
 			let now = Instant::now();
 			asked.send_replace(Some(now));
-			stop.answers_by.send_replace(Some((now + LAST_ANSWER).into_std()));
-			tracing::info!(serves_for_seconds = stop_delay.as_secs(), "asked to stop");
+			let by = now + LAST_ANSWER;
+			stop.answers_by.send_replace(Some(by.into_std()));
+			tracing::info!(drains_after_seconds = stop_delay.as_secs(), "asked to stop");
 			tokio::time::sleep_until(now + stop_delay).await;
 			tracing::info!("draining");
 			stop.draining.send_replace(true);
+			if !stop_delay.is_zero() {
+				// Returning closes idle connections that a load balancer may still use.
+				tokio::time::sleep_until(by).await;
+			}
 		});
 	let end = |limit: Duration| {
 		let mut stopping = stopping.clone();

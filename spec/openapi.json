@@ -4584,7 +4584,7 @@
           "Agents"
         ],
         "summary": "Move an agent to another runtime",
-        "description": "The agent keeps its id, history and open work. Its active runs end with `restart`, and the old runtime can no longer act for it. The agent's owner, or a workspace admin. Must be signed in as a person.",
+        "description": "The agent keeps its id, history and open work. Its active runs end with `restart` unless `on_failure` is `end`, in which case the work fails. The old runtime can no longer act for it. The agent's owner, or a workspace admin. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5582,7 +5582,7 @@
           "Work items"
         ],
         "summary": "Move a work item from the backlog to the queue, or start failed work again",
-        "description": "The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person, and its parent must be open. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
+        "description": "The holder of the parent may also call this for work in the backlog. Failed work needs a signed-in person and an open parent if it has one. With `on_failure` set to `end`, it cannot start again. It keeps its id, its assignee, its history and what the agent saved. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5821,7 +5821,7 @@
           "Work items"
         ],
         "summary": "Assign or reassign a work item",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, Guild refuses reassignment after the first claim, even during review or a decision. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5960,7 +5960,7 @@
           "Work items"
         ],
         "summary": "Refuse an offered work item",
-        "description": "Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. Workspace members and above for themselves, and connected runtimes for an agent.",
+        "description": "Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. After the first claim, declining work with `on_failure` set to `end` fails it permanently. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -6217,7 +6217,7 @@
           "Work items"
         ],
         "summary": "Cancel or reject a work item and its open descendants",
-        "description": "The holder of the parent may also call this. While a decision is open on the work item it needs a signed-in person. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
+        "description": "The holder of the parent may also call this. While a decision is open, only a signed-in person can close the item, except that the originator may cancel it with a member key. Closing withdraws the decision. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7414,7 +7414,7 @@
           "Runs"
         ],
         "summary": "Submit the result",
-        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts. It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "description": "Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace ended the run, the result still counts while the stop lasts unless `on_failure` is `end`. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7540,7 +7540,7 @@
           "Runs"
         ],
         "summary": "Stop until something happens",
-        "description": "If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds. The run's holder, with the run's fence.",
+        "description": "With `on_failure` set to `end`, only the holder who paused can claim the work again. Without a nonempty `continuation` saved here or in a heartbeat, the item fails when the wait ends. If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7665,7 +7665,7 @@
           "Runs"
         ],
         "summary": "Give the work to someone else",
-        "description": "The run's holder, with the run's fence.",
+        "description": "Refused with `invalid_state` when `on_failure` is `end`. The run stays active. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7789,8 +7789,8 @@
         "tags": [
           "Runs"
         ],
-        "summary": "Give the work back to the queue",
-        "description": "It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "summary": "Give up the run",
+        "description": "With `on_failure` set to `end`, the work item fails even when `counts` is false. Otherwise it returns to the queue or stops at a limit. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7916,7 +7916,7 @@
           "Runs"
         ],
         "summary": "Report a failure",
-        "description": "If a stop of the workspace has ended the run, a failure with `retryable` as `false` still counts while the stop lasts. It also works while the workspace is stopped. The run's holder, with the run's fence.",
+        "description": "With `on_failure` set to `end`, the work item fails regardless of `retryable`. Otherwise, if a stop of the workspace ended the run, a failure with `retryable` as `false` still counts while the stop lasts. It also works while the workspace is stopped. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -11898,7 +11898,7 @@
           "Service"
         ],
         "summary": "Stop all work in a workspace",
-        "description": "For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue. What runs submit counts. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person. Platform administrators. Must be signed in as a person.",
+        "description": "For abuse, or cost that nobody else can end. From the answer on, no work, question or schedule starts there, and nobody can change anything but to take a right away. A run ends with its next heartbeat, or else with its lease, and its work waits in the queue unless `on_failure` is `end`. In that case the work fails and a later result is refused. Everyone can still read. **Every member of the workspace reads `reason`, so name no person in it.** They learn that a platform administrator stopped it, and not who. The same `reason` again changes nothing, and another one replaces it. `findPersonRecords` finds the workspaces of a person. Platform administrators. Must be signed in as a person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -19379,6 +19379,12 @@
               "$ref": "#/components/schemas/WorkItemId"
             }
           },
+          "blocker_failed": {
+            "$ref": "#/components/schemas/BlockerFailed"
+          },
+          "on_failure": {
+            "$ref": "#/components/schemas/OnFailure"
+          },
           "assignee": {
             "anyOf": [
               {
@@ -19903,6 +19909,22 @@
         "x-complete": true,
         "description": "This list is complete in v1."
       },
+      "BlockerFailed": {
+        "type": "string",
+        "enum": [
+          "ask",
+          "cancel"
+        ],
+        "description": "What happens when a blocker closes without completing. Defaults to `ask`. This list can grow in v1."
+      },
+      "OnFailure": {
+        "type": "string",
+        "enum": [
+          "ask",
+          "end"
+        ],
+        "description": "What happens when a run fails, expires, is released or is revoked. `ask` (the default) keeps retries\nand decisions at limits. `end` fails the item permanently. A pause can still resume. This list can grow in v1."
+      },
       "Participant": {
         "oneOf": [
           {
@@ -20223,6 +20245,26 @@
               }
             ],
             "description": "The work item whose result this one checks. Then nobody gets this one who worked on that one or on a part of\nit. It never changes. Name it in `blocked_by` too, to begin when the result is there."
+          },
+          "blocker_failed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlockerFailed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "on_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OnFailure"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "review": {
             "$ref": "#/components/schemas/ReviewPolicy",
@@ -20948,6 +20990,13 @@
                 "type": "null"
               }
             ]
+          },
+          "blocker_failed": {
+            "$ref": "#/components/schemas/BlockerFailed"
+          },
+          "on_failure": {
+            "description": "After the first claim, `end` cannot change back to `ask`. Switching to `end` requires the latest holder to be\navailable, with an active run, a saved pause continuation or a submitted result. Routing and decisions must be settled.",
+            "$ref": "#/components/schemas/OnFailure"
           },
           "review": {
             "description": "During `in_review` this replaces the reviewer and keeps the round. `none` is refused then.",
@@ -22182,7 +22231,8 @@
           },
           "retryable": {
             "type": "boolean",
-            "description": "True queues another attempt after a growing delay, up to `max_attempts`."
+            "description": "With the default `on_failure`, true queues another attempt after a growing delay, up to `max_attempts`.\nDefaults to false. Servers before 1.1.0 require this field.",
+            "default": false
           },
           "usage": {
             "anyOf": [
@@ -22196,8 +22246,7 @@
           }
         },
         "required": [
-          "failure",
-          "retryable"
+          "failure"
         ]
       },
       "LogPosition": {
@@ -22322,7 +22371,7 @@
           },
           "restart": {
             "type": "boolean",
-            "description": "Ends the active run and offers the work item again with this guidance.",
+            "description": "Ends the active run and offers the work item again with this guidance. Refused for an active run with\n`on_failure` set to `end`.",
             "default": false
           }
         },
@@ -23050,6 +23099,26 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blocker_failed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlockerFailed"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "on_failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OnFailure"
               },
               {
                 "type": "null"
@@ -25628,6 +25697,12 @@
           },
           "priority": {
             "$ref": "#/components/schemas/Priority"
+          },
+          "blocker_failed": {
+            "$ref": "#/components/schemas/BlockerFailed"
+          },
+          "on_failure": {
+            "$ref": "#/components/schemas/OnFailure"
           },
           "creator_ref": {
             "type": [

@@ -78,7 +78,7 @@ impl Cx<'_> {
 			return Ok((them, None));
 		}
 		let is_from_them = doc.given_by.as_ref() == Some(&Actor::Member(person.clone()));
-		let straight = matches!(doc.item.assignee, Some(Assignee::Agent(_))) && is_from_them;
+		let straight = matches!(doc.assignment(), Some(Assignee::Agent(_))) && is_from_them;
 		if straight || self.leads_somewhere(&asks.id).await? || self.used_up(Some(doc)).await?.is_some() {
 			return Ok((them, None));
 		}
@@ -203,15 +203,20 @@ impl Cx<'_> {
 
 	// A leader can name one member of a department. The approval still
 	// determines which department and role may take the next offer.
-	pub async fn step_department(&mut self, item: &StoredItem) -> Result<Option<Assignee>, Fault> {
+	pub async fn step_assignment(&mut self, item: &StoredItem) -> Result<Option<Assignee>, Fault> {
 		let Some(step) = &item.step else { return Ok(None) };
 		let Some(name) = &step.role else { return Ok(None) };
 		let run: ContractRunDoc =
 			self.tx.get(&within(&self.workspace_id(), &step.run_item_id)).await?.ok_or_else(crate::fault::not_found)?;
-		if let Some(assignee @ Assignee::Department { id, .. }) = run.approval.roles.get(name)
+		Ok(run.approval.roles.get(name).cloned())
+	}
+
+	pub async fn step_department(&mut self, item: &StoredItem) -> Result<Option<Assignee>, Fault> {
+		let assignment = self.step_assignment(item).await?;
+		if let Some(Assignee::Department { id, .. }) = &assignment
 			&& self.department(id).await?.department.state == Lifecycle::Active
 		{
-			return Ok(Some(assignee.clone()));
+			return Ok(assignment);
 		}
 		Ok(None)
 	}
@@ -250,6 +255,9 @@ impl Cx<'_> {
 			Some(_) => (Cause::Declined, StopReason::Declined),
 			None => (Cause::Unclaimed, StopReason::Unclaimed),
 		};
+		if doc.must_keep_holder() {
+			return self.stop(doc, cause, reason, back.declined_reason).await;
+		}
 		let mut to = if doc.item.step.is_some() {
 			let Some(department) = self.step_department(&doc.item).await? else {
 				return self.stop(doc, cause, reason, back.declined_reason).await;

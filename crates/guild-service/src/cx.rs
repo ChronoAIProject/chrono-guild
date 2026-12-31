@@ -159,6 +159,7 @@ pub struct Cx<'a> {
 	pub(crate) taken_away: usize,
 	/// How many heard in this transaction that what they wait for is closed.
 	pub(crate) told_waiting: usize,
+	pub(crate) waiting_bytes: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runs that end with this transaction.
@@ -249,6 +250,7 @@ impl<'a> Cx<'a> {
 			checked_trees: BTreeMap::new(),
 			taken_away: 0,
 			told_waiting: 0,
+			waiting_bytes: 0,
 			meters: BTreeMap::new(),
 			ended: vec![],
 			events: vec![],
@@ -272,24 +274,31 @@ impl<'a> Cx<'a> {
 			self.tx.put(self.workspace.as_ref().expect("it was just changed")).await?;
 		}
 		let wrote = self.tx.wrote();
+		if let Some(call) = self.call {
+			crate::http::may_start(self.app, call.operation, wrote)?;
+		}
 		// Whoever has the workspace's share hears of the commit, and looks by itself.
 		let here = |(key, at): (&str, i64)| (!elsewhere(self.app, workspace_of(key))).then_some(at);
 		let due = Timed::ALL.map(|timed| {
 			let (kind, field) = timed.field();
 			(timed, self.tx.written(kind, field).filter_map(here).min())
 		});
-		let stored = self.tx.commit().await;
-		// Also if it failed, since it can be stored although the answer got lost.
-		due.into_iter()
-			.filter_map(|(timed, at)| Some((timed, at?)))
-			.for_each(|(timed, at)| self.app.due.expect(timed, at));
-		stored?;
-		self.app.feeds.stored(self.events);
-		if let Some(workspace) = self.workspace.filter(|_| wrote) {
-			self.app.wakes.add(workspace.workspace.id.as_str());
-		}
-		self.told.iter().for_each(|runtime| self.app.wakes.add(runtime));
-		Ok(())
+		let app = self.app.clone();
+		self.tx
+			.commit_then(move |stored| {
+				// Also if it failed, since it can be stored although the answer got lost.
+				due.into_iter()
+					.filter_map(|(timed, at)| Some((timed, at?)))
+					.for_each(|(timed, at)| app.due.expect(timed, at));
+				if stored {
+					app.feeds.stored(self.events);
+					if let Some(workspace) = self.workspace.filter(|_| wrote) {
+						app.wakes.add(workspace.workspace.id.as_str());
+					}
+					self.told.iter().for_each(|runtime| app.wakes.add(runtime));
+				}
+			})
+			.await
 	}
 
 	pub fn call(&self) -> &'a Call {
