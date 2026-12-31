@@ -169,7 +169,7 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		line = Some(first.item.id.clone());
 	}
 	if wanted.restart && doc.item.run_id.is_some() {
-		crate::work::may_replace_run(&doc.item)?;
+		doc.may_replace_run()?;
 		cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
 		cx.again(&mut doc, Cause::Restart, false, None).await?;
 	}

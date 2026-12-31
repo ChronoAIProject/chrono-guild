@@ -33,7 +33,7 @@ use crate::{
 	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
-	work::{must_keep_holder, open_decision},
+	work::open_decision,
 };
 
 /// More than any person looks through.
@@ -385,7 +385,7 @@ impl Cx<'_> {
 		if item.item.status.is_terminal() {
 			return Ok(());
 		}
-		let router = if must_keep_holder(&item.item) {
+		let router = if item.must_keep_holder() {
 			if item.item.status != Status::InReview && open_decision(&item.item).is_none() {
 				return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
 			}

@@ -5818,7 +5818,7 @@
           "Work items"
         ],
         "summary": "Assign or reassign a work item",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace the holder of a run or a pause, even after the wait ends. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, Guild refuses reassignment after the first claim, even during review or a decision. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -19423,7 +19423,7 @@
             "$ref": "#/components/schemas/BlockerFailed"
           },
           "on_failure": {
-            "description": "After the first claim, `end` cannot change back to `ask`.",
+            "description": "After the first claim, `end` cannot change back to `ask`. Switching to `end` requires the latest holder to be\navailable, with an active run, a saved pause continuation or a submitted result. Routing and decisions must be settled.",
             "$ref": "#/components/schemas/OnFailure"
           },
           "review": {

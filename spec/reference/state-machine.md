@@ -60,7 +60,7 @@ A move that is not in this table answers `invalid_state`.
 | From | Cause | To | Who |
 | --- | --- | --- | --- |
 | `backlog` | `start` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
-| `backlog` | `permanent_failure` | `failed` | Guild when the holder can no longer continue after a pause with `on_failure` set to `end` |
+| `backlog` | `permanent_failure` | `failed` | Guild when the holder can no longer continue work with `on_failure` set to `end` |
 | `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person, unless `on_failure` is `end` |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
@@ -86,7 +86,7 @@ A move that is not in this table answers `invalid_state`.
 | `working` | `limit_reached` | `waiting` | Guild |
 | `waiting` | `resume` | `queued` | Guild when the wait ends, the runtime that paused, or a signed-in person |
 | `waiting` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
-| `waiting` | `permanent_failure` | `failed` | Guild when the holder can no longer continue after a pause with `on_failure` set to `end` |
+| `waiting` | `permanent_failure` | `failed` | Guild when the holder can no longer continue work with `on_failure` set to `end` |
 | `waiting` | `approve` | `completed` | The person who accepts the last result when Guild stopped |
 | `in_review` | `approve` | `completed` | The reviewer, by answering the review ask |
 | `in_review` | `request_changes` | `queued` | The reviewer, by answering the review ask |

@@ -562,7 +562,7 @@ impl Cx<'_> {
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
 		}
-		if must_keep_holder(&doc.item) {
+		if doc.must_keep_holder() {
 			if !self.holder_can_return(doc).await? {
 				let why = "The holder can no longer take this work.";
 				return boxed(|| self.go(doc, Cause::PermanentFailure, Some(why.into()))).await;
@@ -780,7 +780,7 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
-		let keep = must_keep_holder(&doc.item);
+		let keep = doc.must_keep_holder();
 		if keep
 			&& doc.item.status != Status::InReview
 			&& !matches!(&doc.item.run_id, Some(id) if self.run(id).await?.run.state == RunState::Submitted)
@@ -1454,16 +1454,18 @@ pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 	}
 }
 
-pub fn must_keep_holder(item: &WorkItem) -> bool {
-	item.on_failure == OnFailure::End && item.fence.is_some()
-}
-
-pub fn may_replace_run(item: &WorkItem) -> Result<(), Fault> {
-	if must_keep_holder(item) {
-		let why = "After the first claim the holder cannot be replaced when `on_failure` is `end`.";
-		return Err(refuse(ErrorCode::InvalidState, why).is(item.status));
+impl ItemDoc {
+	pub fn must_keep_holder(&self) -> bool {
+		self.item.on_failure == OnFailure::End && self.item.fence.is_some()
 	}
-	Ok(())
+
+	pub fn may_replace_run(&self) -> Result<(), Fault> {
+		if self.must_keep_holder() {
+			let why = "After the first claim the holder cannot be replaced when `on_failure` is `end`.";
+			return Err(refuse(ErrorCode::InvalidState, why).is(self.item.status));
+		}
+		Ok(())
+	}
 }
 
 fn stale(run: &Run) -> Fault {
@@ -1885,7 +1887,7 @@ impl Cx<'_> {
 
 	/// Gives the work item to someone and queues it at once.
 	pub async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
-		may_replace_run(&doc.item)?;
+		doc.may_replace_run()?;
 		if doc.item.run_id.is_some() {
 			self.end_run(doc, RunState::Revoked, |_| {}).await?;
 		}
@@ -2000,7 +2002,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let decision = open_decision(&doc.item).cloned();
 	if decision.is_some() {
 		cx.need_member(&who)?;
-		may_replace_run(&doc.item)?;
+		doc.may_replace_run()?;
 	}
 	if let Some(assignee) = &wanted.assignee {
 		cx.may_give(&who, &doc, assignee).await?;

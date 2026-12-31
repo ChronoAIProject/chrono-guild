@@ -413,7 +413,8 @@ pub struct UpdateWorkItem {
 	pub not_before: Option<Option<Timestamp>>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub blocker_failed: Option<BlockerFailed>,
-	/// After the first claim, `end` cannot change back to `ask`.
+	/// After the first claim, `end` cannot change back to `ask`. Switching to `end` requires the latest holder to be
+	/// available, with an active run, a saved pause continuation or a submitted result. Routing and decisions must be settled.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub on_failure: Option<OnFailure>,
 	/// During `in_review` this replaces the reviewer and keeps the round. `none` is refused then.

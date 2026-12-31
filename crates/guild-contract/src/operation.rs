@@ -941,7 +941,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace the holder of a run or a pause, even after the wait ends. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, Guild refuses reassignment after the first claim, even during review or a decision. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
 	.body(of::<Assign>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),

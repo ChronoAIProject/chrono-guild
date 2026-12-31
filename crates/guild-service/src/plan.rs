@@ -12,7 +12,7 @@ use crate::{
 	store::Query,
 	teams::take,
 	texts::Clean,
-	work::{at_limit, must_keep_holder, open_decision, passes, raises},
+	work::{at_limit, open_decision, passes, raises},
 };
 
 const MAX_BLOCKERS: usize = 50;
@@ -58,7 +58,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.open_project(id, "/project_id").await?;
 	}
 	let old = &doc.item;
-	if must_keep_holder(old) && wanted.on_failure == Some(OnFailure::Ask) {
+	if doc.must_keep_holder() && wanted.on_failure == Some(OnFailure::Ask) {
 		let why = "After the first claim, `on_failure` cannot change from `end` to `ask`.";
 		return Err(refuse(ErrorCode::InvalidState, why).is(old.status));
 	}
@@ -70,13 +70,13 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.check_new_list(&doc, expected).await?;
 	}
 	let old = doc.item.limits.clone();
-	let item = &mut doc.item;
-	let mut fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
-	fits(&item.extensions)?;
-	if raises(&old, &item.limits) {
+	let mut fields = take!(wanted into doc.item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
+	fits(&doc.item.extensions)?;
+	if raises(&old, &doc.item.limits) {
 		cx.need_member(&who)?;
 	}
-	if fields.contains(&"on_failure") && must_keep_holder(item) {
+	if fields.contains(&"on_failure") && doc.must_keep_holder() {
+		let item = &mut doc.item;
 		if open_decision(item).is_some() || doc.route_ask.is_some() || doc.back.is_some() {
 			let why = "After a claim, `on_failure` cannot change while a decision or routing is pending.";
 			return Err(refuse(ErrorCode::InvalidState, why).is(item.status));
@@ -224,7 +224,7 @@ pub async fn list_history(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, run, mut doc) = cx.held().await?;
 	let wanted: HandOff = cx.body()?;
-	crate::work::may_replace_run(&doc.item)?;
+	doc.may_replace_run()?;
 	cx.may_give_as(&who, &doc, &wanted.to, "/to/id").await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
 	let tree = Query::default().is("root", doc.item.root_id.as_str());

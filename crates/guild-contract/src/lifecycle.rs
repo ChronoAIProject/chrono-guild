@@ -131,7 +131,7 @@ const GUILD: &str = "Guild";
 const PLANNER: &str = "The originator, the department leader, an admin or the agent that holds the parent";
 const DECIDER: &str = "The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open";
 const REVIEWER: &str = "The reviewer, by answering the review ask";
-const LOST_HOLDER: &str = "Guild when the holder can no longer continue after a pause with `on_failure` set to `end`";
+const LOST_HOLDER: &str = "Guild when the holder can no longer continue work with `on_failure` set to `end`";
 
 /// Who may take each step, in the order of the published table. `Cancel` and `Reject` are absent. They apply
 /// to every status that is not terminal, so [`transitions`] adds them.
