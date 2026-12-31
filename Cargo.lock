@@ -2534,6 +2534,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "toml",
  "wasmi",
  "wasmparser 0.228.0",
  "wat",

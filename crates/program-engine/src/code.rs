@@ -37,9 +37,8 @@ pub struct CodeId {
 }
 
 impl Engine {
-	/// Store this with the first entry. The host must separately save and
-	/// compare the original input, including JSON property order. Pass the
-	/// complete identity to [Replay::agrees_with].
+	/// Store this with each saved replay. Check the original input, including
+	/// JSON property order, before comparing replays with [Replay::agrees_with].
 	pub fn code_id(&self, p: &Program, limits: Limits) -> CodeId {
 		let mut engine = self.identity();
 		engine.profile = "code-v1".into();

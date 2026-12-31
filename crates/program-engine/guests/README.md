@@ -41,10 +41,33 @@ Even if both answers arrive together, record request 3 before the answer to 1.
 recorded all open requests. A mismatch identifies the first differing history
 entry, counting from one.
 
-Save the original program, the ordered input and `engine.code_id(&p, limits)`.
-**Save each replay with the history length before appending its new requests.**
-On recovery, replay that exact prefix with the saved limits. Compare the input
-separately and call `current.agrees_with(&current_id, &saved, &saved_id)`.
+Save the original program and ordered input, then **save each replay with its
+own code identity and the history length before appending its new requests**.
+On recovery, compare the input first, then check each saved prefix with its
+own limits and identity.
+
+In this sketch `charged_replay` charges the full fuel limit on any error.
+
+```rust
+let input = Data::parse(raw)?;
+ensure!(input == saved_input);
+for saved in checkpoints {
+    let id = engine.code_id(&p, saved.id.limits);
+    let prefix = history.get(..saved.len).ok_or(BadHistory)?;
+    let current = charged_replay(&p, &input, prefix, id.limits)?;
+    ensure!(current.agrees_with(&id, &saved.replay, &saved.id));
+}
+let id = engine.code_id(&p, limits);
+loop {
+    let r = charged_replay(&p, &input, &history, id.limits)?;
+    save_replay(history.len(), &id, &r)?;
+    let Outcome::Waiting(asks) = r.outcome else { break r.outcome };
+    append_asks(&mut history, asks)?;
+    dispatch_authorized_unsent(&r.open)?;
+    append_one_checked_answer(&mut history)?;
+}
+```
+
 The ABI, profile, language and hashes of source, prelude and ordered bindings
 must match. Each replay must fit its fuel limit. Compare fuel exactly when
 the engine identities match.

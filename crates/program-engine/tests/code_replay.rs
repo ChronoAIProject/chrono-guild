@@ -226,7 +226,7 @@ fn restricted_realm() {
 #[test]
 fn positions_and_messages_are_in_the_original_source() {
 	let e = run("(async()=>{throw Error('bad')})()").unwrap();
-	assert_eq!(e.steps, 4_193_634);
+	assert_eq!(e.steps, 4_193_658);
 	assert_eq!(e.outcome, Failed(Fault::Uncaught { message: "Error: bad".into(), line: 1, column: 12, answer: None }));
 	for p in [js("1;\r\nconst a = '😀'; missing()"), ts("1;\nconst a: '😀' = '😀'; missing()")] {
 		let prefix = p.source.split_once("missing").unwrap().0.lines().last().unwrap();
@@ -400,7 +400,7 @@ fn a_full_answer_and_four_mebibytes_of_successes_and_rejections() {
 	for n in [1, 4] {
 		let r = ENGINE.replay(&p, &data!(n), &h[..2 * n], Limits::CODE).unwrap();
 		assert_eq!(r.outcome, Done(data!(n * ((1 << 20) - 2))));
-		assert_eq!(r.steps, if n == 1 { 36_891_541 } else { 135_087_350 });
+		assert_eq!(r.steps, if n == 1 { 36_891_623 } else { 135_087_680 });
 	}
 	h.extend([ask(5, "x", data!(0)), ok(5, 1)]);
 	assert_eq!(replay(&p, &h).unwrap_err(), Error::TotalAnswerSize);
@@ -465,11 +465,11 @@ fn instances_never_share_globals_jobs_or_buffers() {
 #[test]
 fn code_fixtures_and_the_shared_meter() {
 	for (p, input, h, value, steps) in [
-		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_584),
-		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_119_481),
-		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_157),
-		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_532_316),
-		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_821_956),
+		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_664),
+		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_119_491),
+		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_569),
+		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_532_716),
+		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_823_916),
 	] {
 		let r = ENGINE.replay(&p, &input, &h, Limits::CODE).unwrap();
 		println!("fixture {:?} {} entries {} fuel", p.language, h.len(), r.steps);
@@ -795,7 +795,7 @@ fn fifty_serial_answers_rebuild_all_prefixes() {
 			assert_eq!(r.issued, next);
 		}
 	}
-	assert_eq!(total, 256_355_641);
+	assert_eq!(total, 256_405_876);
 }
 
 #[test]
@@ -1003,7 +1003,7 @@ fn compact_data_round_trips_as_ordered_json() {
 	assert!(!format!("{data:?}").contains("private"));
 	let answer = Answer(1, Ok(data.clone()));
 	let encoded = serde_json::to_string(&answer).unwrap();
-	assert_eq!(encoded, format!(r#"{{"Answer":[1,{{"Ok":{text}}}]}}"#));
+	assert_eq!(encoded, format!(r#"{{"Answer":[1,{{"Ok":{}}}]}}"#, text.replace("-0,", "-0.0,")));
 	assert_eq!(serde_json::from_str::<Entry>(&encoded).unwrap(), answer);
 	assert_eq!(serde_json::from_str::<Data>(text).unwrap(), data);
 	assert!(serde_json::from_str::<Data>("9007199254740992").is_err());
@@ -1056,5 +1056,143 @@ fn compare_program_identity_and_each_fuel_limit() {
 		other.limits.fuel = r.steps;
 		assert!(!r.agrees_with(&id, &changed, &other));
 		assert!(!changed.agrees_with(&other, &r, &id));
+	}
+}
+
+fn uncaught_at(p: &Program, history: &[Entry], expected: u32) {
+	let r = replay(p, history).unwrap();
+	let Failed(Fault::Uncaught { line, column, message, .. }) = r.outcome else { panic!("expected an uncaught error") };
+	assert_eq!(line, expected, "{message} at {line}:{column}");
+}
+
+#[test]
+fn finally_keeps_the_failed_call() {
+	let p = Program {
+		prelude: "function helper(){ throw 'failed' }".into(),
+		..js("function f() {\n  helper()\n}\ntry { f() } finally { console.log(0) }")
+	};
+	uncaught_at(&p, &[], 2);
+}
+
+#[test]
+fn finally_does_not_move_a_failure_to_the_next_statement() {
+	uncaught_at(&js("try {\n missing();\n next();\n} finally { 1 }"), &[], 2);
+}
+
+#[test]
+fn promise_finally_keeps_the_failed_call() {
+	for body in [
+		"const p = helper()\nreturn p.finally(() => {})",
+		"const p = helper()\nreturn await p.finally(async () => { await 0 })",
+		"const p = helper()\nawait p.finally(() => {}).finally(() => {})",
+	] {
+		let p = Program { prelude: "async function helper(){ await 0; throw 'later' }".into(), ..js(body) };
+		uncaught_at(&p, &[], 1);
+	}
+}
+
+#[test]
+fn finally_can_await_another_tool() {
+	let h = [ask(1, "a", data!(0)), Answer(1, Err(data!("first"))), ask(2, "b", data!(0)), ok(2, 1)];
+	for body in [
+		"try {\n await tools.a(0)\n} finally {\n await tools.b(0)\n}",
+		"const p =\n tools.a(0)\nreturn await p.finally(() =>\n tools.b(0))",
+	] {
+		let p = Program::with_tools(Language::Js, body, &["a", "b"]).unwrap();
+		assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "b", data!(0))]));
+		uncaught_at(&p, &h, 2);
+		let mut rejected = h.clone();
+		rejected[3] = Answer(2, Err(data!("second")));
+		uncaught_at(&p, &rejected, 4);
+	}
+}
+
+#[test]
+fn nested_cleanup_keeps_the_outer_failure() {
+	let p = js(
+		"try { try {\n missing()\n } finally {\n try { throw 1 } catch {} finally { await 0 }\n } } finally { await 0 }",
+	);
+	uncaught_at(&p, &[], 2);
+}
+
+#[test]
+fn cleanup_can_replace_a_failure() {
+	for src in [
+		"try { missing() } finally {\n throw 'new' }",
+		"try { missing() } finally {\n await Promise.reject('new') }",
+		"await Promise.reject(1).finally(() => {\n throw 'new' })",
+		"await Promise.reject(1).finally(async () => {\n await Promise.reject('new') })",
+	] {
+		uncaught_at(&js(src), &[], 2);
+	}
+}
+
+#[test]
+fn a_handler_registered_during_loading_uses_the_program_call() {
+	let p = Program {
+		prelude:
+			"let start;\nconst p = new Promise(resolve => start = resolve);\np.then(() => {\n throw 'later'\n}); void 0"
+				.into(),
+		..js("await 0;\nstart()")
+	};
+	uncaught_at(&p, &[], 2);
+}
+
+#[test]
+fn a_replay_keeps_every_key_of_a_value() {
+	let raw = r#"{"$serde_json::private::RawValue":"plain","$serde_json::private::Number":"7"}"#;
+	let Done(value) = run(&format!("return {raw}")).unwrap().outcome else { panic!() };
+	assert_eq!(value.as_str(), raw);
+	assert_eq!(Data::new(&value.to_json()).unwrap(), value);
+}
+
+#[test]
+fn a_history_keeps_every_key_of_a_value() {
+	#[derive(serde::Serialize, serde::Deserialize, Debug, Eq, PartialEq)]
+	struct Saved {
+		history: Vec<Entry>,
+		outcome: program_engine::Outcome,
+	}
+
+	let v = Data::parse(br#"{"z":[0,{"$serde_json::private::RawValue":"[1]","$serde_json::private::Number":"plain"},{"$serde_json::private::Number":"7","$serde_json::private::RawValue":"plain"}],"a":[-0,1e-7,9007199254740991,-2,true]}"#).unwrap();
+	let saved = Saved {
+		history: vec![
+			ask(1, "a", v.clone()),
+			ask(2, "b", v.clone()),
+			Answer(1, Ok(v.clone())),
+			Answer(2, Err(v.clone())),
+		],
+		outcome: Done(v),
+	};
+	let text = serde_json::to_vec(&saved).unwrap();
+	assert_eq!(serde_json::from_slice::<Saved>(&text).unwrap(), saved);
+	let tree = serde_json::to_value(&saved).unwrap();
+	assert_eq!(serde_json::from_value::<Saved>(tree).unwrap(), saved);
+	let text = toml::to_string(&saved).unwrap();
+	assert_eq!(toml::from_str::<Saved>(&text).unwrap(), saved);
+}
+
+#[test]
+fn cleanup_suspended_during_loading_resumes_at_the_program_call() {
+	for cleanup in [
+		"async function f(){\n try {\n throw 'first'\n } finally { await waiting }\n}\nf();",
+		"Promise.reject('first').finally(() => waiting);",
+	] {
+		let p = Program {
+			prelude: format!("let start;\nconst waiting = new Promise(resolve => start = resolve);\n{cleanup} void 0"),
+			..js("await 0;\nstart()")
+		};
+		uncaught_at(&p, &[], 2);
+	}
+}
+
+#[test]
+fn cleanup_control_flow_discards_the_previous_failure() {
+	for src in [
+		"while (true) { try { throw 1 } finally { break } }\n missing()",
+		"for (let i=0;i<2;i++) { try { throw 1 } finally { continue } }\n missing()",
+		"function f(){try{throw 1}finally{return 2}} f();\n missing()",
+	] {
+		uncaught_at(&js(src), &[], 2);
 	}
 }

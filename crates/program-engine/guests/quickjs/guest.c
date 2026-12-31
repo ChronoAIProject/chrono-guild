@@ -17,10 +17,28 @@ _Static_assert(offsetof(typeof(frame), data) == 1060, "host buffer layout");
 typedef struct {
     int line, column;
 } Location;
+static int in_prelude;
 // A job keeps its registration site separately from the exception it
 // propagates. Catching the exception clears only the latter.
 static Location location, job_site;
 static Location caller(JSContext *ctx);
+
+// Both forms of finally keep the failure with their own continuation.
+// Only normal completion restores it. A cleanup suspended during loading
+// can resume in the body, where the program's call is the relevant site.
+enum { SAVED_SITE = 3 };
+static void save_site(JSContext *ctx, JSValue *slots) {
+    slots[0] = JS_NewInt32(ctx, location.line);
+    slots[1] = JS_NewInt32(ctx, location.column);
+    slots[2] = JS_NewBool(ctx, in_prelude);
+    location = (Location){0};
+}
+
+static void restore_site(JSContext *ctx, JSValueConst *slots) {
+    location = (Location){JS_VALUE_GET_INT(slots[0]), JS_VALUE_GET_INT(slots[1])};
+    if (location.line && JS_VALUE_GET_BOOL(slots[2]) != in_prelude)
+        location = caller(ctx);
+}
 
 static _Noreturn void fail(int status) {
     frame.status = status;
@@ -33,7 +51,6 @@ static _Noreturn void fail(int status) {
 
 // Resolve the bytecode position without consulting a script's error.stack.
 static JSAtom user_file;
-static int in_prelude;
 static Location caller(JSContext *ctx) {
     for (JSStackFrame *sf = ctx->rt->current_stack_frame; sf; sf = sf->prev_frame) {
         JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);

@@ -1,11 +1,12 @@
 //! Compact data keeps property order. Only request matching sorts keys.
-use std::{collections::HashMap, fmt, sync::Arc};
+use std::{cell::Cell, collections::HashMap, fmt, sync::Arc};
 
 use serde::{
 	Deserialize, Deserializer, Serialize, Serializer,
 	de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor},
+	ser::{SerializeMap, SerializeSeq},
 };
-use serde_json::{Value, value::RawValue};
+use serde_json::{Map, Value};
 
 use crate::Error;
 
@@ -46,7 +47,7 @@ impl Data {
 
 	/// Expand into a tree only when the caller needs one.
 	pub fn to_json(&self) -> Value {
-		serde_json::from_str(&self.0).expect("validated JSON")
+		Tree.deserialize(&mut serde_json::Deserializer::from_str(&self.0)).expect("validated JSON")
 	}
 
 	fn read<'de, D: Deserializer<'de>>(parser: D) -> Result<Self, (Error, D::Error)> {
@@ -77,8 +78,73 @@ impl fmt::Debug for Data {
 
 impl Serialize for Data {
 	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-		let raw: &RawValue = serde_json::from_str(&self.0).map_err(serde::ser::Error::custom)?;
-		raw.serialize(serializer)
+		Piece::new(self.as_str()).serialize(serializer)
+	}
+}
+
+// Visit the compact text in order. A serializer may inspect a child more than
+// once, so each visit starts at the same byte and leaves the next byte for the
+// parent. Only the current scalar and the stack of open containers are live.
+struct Piece<'a> {
+	text: &'a str,
+	rest: Cell<Option<&'a str>>,
+}
+
+impl<'a> Piece<'a> {
+	fn new(text: &'a str) -> Self {
+		Self { text, rest: Cell::new(None) }
+	}
+
+	fn next(&self) -> &'a str {
+		// A serializer may also skip the child altogether.
+		self.rest.get().unwrap_or_else(|| {
+			let mut rest = self.text;
+			read_one::<de::IgnoredAny>(&mut rest);
+			rest
+		})
+	}
+}
+
+fn read_one<'a, T: Deserialize<'a>>(text: &mut &'a str) -> T {
+	let mut stream = serde_json::Deserializer::from_str(text).into_iter::<T>();
+	let value = stream.next().expect("nonempty value").expect("validated JSON");
+	*text = &text[stream.byte_offset()..];
+	value
+}
+
+impl Serialize for Piece<'_> {
+	fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+		let mut text = self.text;
+		let result = match text.as_bytes()[0] {
+			b'[' => {
+				let mut seq = serializer.serialize_seq(None)?;
+				text = &text[1..];
+				while !text.starts_with(']') {
+					let item = Piece::new(text);
+					seq.serialize_element(&item)?;
+					text = item.next();
+					text = text.strip_prefix(',').unwrap_or(text);
+				}
+				text = &text[1..];
+				seq.end()
+			}
+			b'{' => {
+				let mut map = serializer.serialize_map(None)?;
+				text = &text[1..];
+				while !text.starts_with('}') {
+					let key = read_one::<String>(&mut text);
+					let value = Piece::new(&text[1..]); // skip the colon
+					map.serialize_entry(&key, &value)?;
+					text = value.next();
+					text = text.strip_prefix(',').unwrap_or(text);
+				}
+				text = &text[1..];
+				map.end()
+			}
+			_ => read_one::<Value>(&mut text).serialize(serializer),
+		};
+		self.rest.set(Some(text));
+		result
 	}
 }
 
@@ -191,9 +257,73 @@ impl<'de> Visitor<'de> for &mut Writer {
 	}
 }
 
+/// Keep every key of a value.
+struct Tree;
+
+impl<'de> DeserializeSeed<'de> for Tree {
+	type Value = Value;
+	fn deserialize<D: Deserializer<'de>>(self, parser: D) -> Result<Value, D::Error> {
+		parser.deserialize_any(self)
+	}
+}
+
+impl<'de> Visitor<'de> for Tree {
+	type Value = Value;
+	fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		f.write_str("JSON data")
+	}
+	fn visit_unit<E>(self) -> Result<Value, E> {
+		Ok(Value::Null)
+	}
+	fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+		Ok(v.into())
+	}
+	fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+		Ok(v.into())
+	}
+	fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+		Ok(v.into())
+	}
+	fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+		Ok(v.into())
+	}
+	fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+		Ok(v.into())
+	}
+	fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+		let mut items = Vec::new();
+		while let Some(item) = seq.next_element_seed(Tree)? {
+			items.push(item);
+		}
+		Ok(items.into())
+	}
+	fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+		let mut fields = Map::new();
+		while let Some(key) = map.next_key()? {
+			fields.insert(key, map.next_value_seed(Tree)?);
+		}
+		Ok(fields.into())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_tree_keeps_every_key_and_value() {
+		for name in ["RawValue", "Number"] {
+			let key = format!("$serde_json::private::{name}");
+			for text in ["7", "[1]", "plain", ""] {
+				let data = Data::parse(format!(r#"{{"a":[{{"{key}":"{text}"}}]}}"#).as_bytes()).unwrap();
+				assert_eq!(data.to_json()["a"][0][&key], text);
+				assert_eq!(Data::new(&data.to_json()).unwrap(), data);
+			}
+		}
+		let text = r#"{"a":[null,true,-3,4,0.5,"x",{}],"b":9007199254740991}"#;
+		let data = Data::parse(text.as_bytes()).unwrap();
+		assert_eq!(data.to_json(), serde_json::from_str::<Value>(text).unwrap());
+	}
 
 	#[test]
 	fn canonical_keys_use_utf16_and_numbers_use_ecmascript_spelling() {

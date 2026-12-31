@@ -150,12 +150,18 @@ jobs:
       - name: Check the Code identity alone and with workspace features
         run: |
           check_code_runtime() {
+            expected=$1
+            shift
             cargo tree --locked --target all --prefix none --format '{p} [{f}]' --no-dedupe "$@" |
               grep -E '^(indexmap|ryu-js|serde_json) v' |
-              LC_ALL=C sort -u | diff -u crates/program-engine/src/code-runtime.txt -
+              LC_ALL=C sort -u | diff -u "$expected" -
           }
-          check_code_runtime -p program-engine --features code -e normal
-          check_code_runtime --workspace --all-features -e normal,dev
+          runtime=crates/program-engine/src/code-runtime.txt
+          check_code_runtime "$runtime" -p program-engine --features code -e normal
+          # The service and runner enable one additional JSON feature.
+          sed '/^serde_json /s/,preserve_order,/,preserve_order,raw_value,/' "$runtime" > target/workspace-code-runtime.txt
+          check_code_runtime target/workspace-code-runtime.txt --workspace --all-features -e normal,dev
+      - run: cargo test --locked --release -p program-engine --features code,serde_json/raw_value keeps_every_key
       - run: cargo test --locked -p program-engine --features code -- --nocapture
       - run: cargo test --locked --release -p program-engine --features code -- --nocapture
 
