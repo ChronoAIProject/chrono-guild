@@ -24,13 +24,16 @@ Start a gate with `begin` and apply each event with `record`. An open gate has e
 for the same subject from distinct reviewers when two are required.
 The round count never exceeds the original limit. In a valid [history](../crates/guild-contract-kit/src/trace.rs),
 orders keep their numbers and each answer consumes a pending order exactly once.
-The eleven claims for built-in contracts still need proofs against their actual transitions.
+The [builder](contract-builder.md) checks each library promise against the contract's own
+transitions. The [sample histories](../crates/guild-contract-kit/tests/proofs/claims.rs)
+exercise each predicate and its counterexamples. They cannot prove a particular program.
 Guild must bind reviews and checks to immutable results and authenticate each person who answers a decision.
 
 Check [the codec](../crates/guild-contract-kit/src/wire.rs) against the same byte specification in both directions.
 Run `cargo test --locked -p guild-contract-kit` for [boundaries and round trips](../crates/guild-contract-kit/tests/contract_kit.rs).
-The workspace tests build the host library. The CI proof step runs [verify.sh](../scripts/verify.sh),
-which also installs `wasm32-unknown-unknown` with rustup and builds the kit for it.
+The workspace tests build the host library. The CI proof step runs [verify.sh](../scripts/verify.sh)
+with `--contracts`. It installs `wasm32-unknown-unknown` with rustup, builds the kit for it
+and runs the builder tests, including the history proofs and both phase sets.
 Keeping the target in that step avoids an extra download for unrelated workspace builds.
 
 ## Check that the proof fails

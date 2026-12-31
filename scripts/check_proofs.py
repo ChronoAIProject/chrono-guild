@@ -90,7 +90,15 @@ if files != named | {"lib.rs"}:
 
 report = json.loads(Path(report_path).read_text())
 result = report["verification-results"]
-if not result["success"] or result["errors"] or not result["is-verifying-entire-crate"] or not rules:
+if (
+    result["success"] is not True
+    or type(result["errors"]) is not int
+    or result["errors"] != 0
+    or result["is-verifying-entire-crate"] is not True
+    or type(result["verified"]) is not int
+    or not isinstance(report["func-details"], dict)
+    or not rules
+):
     sys.exit(f"Verus must check the whole {crate} crate")
 if missing := (rules | proofs) - set(report["func-details"]):
     sys.exit(f"Verus did not check {sorted(missing)}")

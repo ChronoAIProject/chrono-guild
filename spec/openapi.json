@@ -27343,6 +27343,14 @@
               "maxLength": 200
             },
             "maxItems": 10
+          },
+          "release": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for `decide`: the option that lets the work go on, word for word one of `options`.",
+            "maxLength": 200
           }
         },
         "required": [

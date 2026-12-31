@@ -209,6 +209,10 @@ pub struct StepOutline {
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 10), inner(length(max = 200)))]
 	pub options: Vec<String>,
+	/// Only for `decide`: the option that lets the work go on, word for word one of `options`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 200))]
+	pub release: Option<String>,
 }
 
 growing_enum!(StepKind { Work, Check, Review, Decide });

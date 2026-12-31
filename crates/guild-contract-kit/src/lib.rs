@@ -3,7 +3,9 @@
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 pub mod kit;
+pub mod state;
 pub mod trace;
+pub mod validate;
 pub mod wire;
 
 #[cfg(verus_only)]

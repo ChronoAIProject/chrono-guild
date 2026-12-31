@@ -553,6 +553,7 @@ name = "contract-builder"
 version = "0.1.0"
 dependencies = [
  "guild-contract",
+ "guild-contract-kit",
  "hex",
  "jiff 1.1.1",
  "proc-macro2",
@@ -1217,6 +1218,7 @@ dependencies = [
  "google-cloud-auth",
  "guild-client",
  "guild-contract",
+ "guild-contract-kit",
  "guild-rules",
  "guild-valkey",
  "hmac",

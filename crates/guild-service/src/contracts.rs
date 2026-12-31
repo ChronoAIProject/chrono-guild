@@ -3,6 +3,9 @@ use guild_contract::error::ErrorCode;
 
 use crate::{app::Shared, fault::refuse, http};
 
+// A format change needs a reader for runs pinned to the earlier version.
+const _: () = assert!(guild_contract_kit::wire::FORMAT_VERSION == 1);
+
 pub const CALLS: &[&str] = &[
 	"listBuiltInContracts",
 	"listContracts",

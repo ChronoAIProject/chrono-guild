@@ -16,9 +16,11 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. Their SHA-256 hash identifies the exact pair.
+Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. Their SHA-256 hash identifies the exact pair. Hash the original UTF-8 bytes of the outline first and the Rust source second. Prefix each file with its own byte count as an unsigned 8-byte big-endian integer. Keep whitespace and line endings. Use lowercase hexadecimal.
 
-A version starts as `submitted`. A build can leave it `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+In the outline, each `decide` step names its `release` option exactly as it appears in `options`. Only work steps can declare `gives`, with at most 30 outputs.
+
+A version starts as `submitted`. A build can leave it `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
 ## Approve a version
 
@@ -31,7 +33,7 @@ The subject of `contract.changed` is the contract id. Its data gives the revisio
 
 ## Run the work
 
-`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. An error in one input points to `/needs/<name>`. The caller needs permission to create work. An agent can send `Acting-Run` for work it holds.
+`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. Contract numbers must be whole numbers from −9,007,199,254,740,991 to 9,007,199,254,740,991. An error in one input points to `/needs/<name>`. The caller needs permission to create work. An agent can send `Acting-Run` for work it holds.
 
 The run item carries `contract`. Each step is a child work item with `step` pointing back to the run item. When a question has `closed` set to true, the answer must equal one of its choices. A question without that field still accepts free text.
 

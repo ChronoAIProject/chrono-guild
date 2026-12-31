@@ -1,10 +1,14 @@
 # Build a contract
 
-The builder runs only on sources of this repository. Building other sources needs a runner without network access, read-only tools, resource limits and a throwaway disk. This command has no such isolation. It does not publish, approve or start a contract.
+The builder runs only on sources of this repository. Building other sources needs a runner
+without network access, read-only tools, resource limits and a throwaway disk. This command
+has no such isolation. It does not publish, approve or start a contract.
 
 ## Try the example
 
-Start in the repository root with rustup, Python 3.9 or later, curl, shasum and unzip. Set up Rust 1.100.1, its WebAssembly target and Verus 0.2026.12.20.7c69201 once. The [installer](../scripts/verify.sh) checks the archive digest and keeps the whole release, including the solver, together.
+Start in the repository root with rustup, Python 3.9 or later, curl, shasum and unzip.
+Set up Rust 1.100.1, its WebAssembly target and Verus 0.2026.12.20.7c69201 once.
+The [installer](../scripts/verify.sh) checks the archive digest and keeps the solver with Verus.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -12,59 +16,146 @@ scripts/verify.sh --install-verus target/contract-tools
 cargo build --locked -p contract-builder
 ```
 
-The following build works offline. The arguments are the trusted library directory, a contract directory containing exactly two regular files, and a new output directory. The library is part of the toolchain. Never take its path or contents from the author.
+The builder includes the [shared library](../crates/guild-contract-kit/src/lib.rs).
+The following command works offline. Give it a source directory and a **new** output directory.
 
 ```sh
 export VERUS="$PWD/target/contract-tools/tools/verus"
-target/debug/contract-builder contracts/builder/tests/library \
-    contracts/builder/tests/small target/read-a-draft
+target/debug/contract-builder contracts/builder/tests/small target/read-a-draft
+python3 -m json.tool target/read-a-draft/version.json
 ```
 
-Use the [test library](../contracts/builder/tests/library) only with the example. Supply the repository's reviewed `kit.rs` and `trace.rs` for a real build. They supply the types, operations and run model. The builder hashes their contents into the library version.
+Read `state`, `problems`, `promises`, `proven`, `examples` and `build` in the record.
+The small example builds with an author's own promise, so `proven` is false.
+Local records use version 1 and the system actor.
 
-Read `version.json` for the [wire version](../crates/guild-contract/src/contracts.rs), including the original sources, hashes, proof results and examples. Local builds use version 1 and the system actor. A successful build also writes `target/read-a-draft/contract.wasm` in this example. A refusal exits with a failure status and gives one-based locations in `problems`. If there is no valid outline, the record has only the refusal state, proof flag and problems.
+- A successful build publishes the complete `target/read-a-draft/contract.wasm` first, then `version.json`.
+  Read the record before using the module. Check its digest against `build.module_sha256`.
+- A refusal exits with a failure status. Read the one-based locations in `problems`.
+  Before the builder has a valid outline it can record only the refusal state, proof flag and problems.
+- A tool or storage error goes to standard error. The builder leaves no success record.
+  Use a fresh destination for the next attempt.
 
 ## Write the two files
 
-- [outline.json](../contracts/builder/tests/small/outline.json) is a UTF-8 `Outline`, at most 32 KiB. Both files together take at most 96 KiB. Hash the original UTF-8 bytes of the outline first and the Rust source second, preserving whitespace and line endings. Prefix each file with its own byte count as an unsigned 8-byte big-endian integer. Record the SHA-256 digest in lowercase hexadecimal. File hashes are also recorded separately.
-- [contract.rs](../contracts/builder/tests/small/contract.rs) defines `start(n: Needs)` and `next(n: Needs, s: State, e: Event)`. Each returns `Turn<State>`. Use the imports, proof attributes and proof blocks in the example. The [parser](../crates/contract-builder/src/syntax.rs) accepts functions, local bindings, construction, matching, conditions, arithmetic, vector operations and the listed kit calls. It also parses the contents of proof forms. The contract has no manifest, dependencies, build script, extra modules or author macros.
-- The [generated outline](../contracts/builder/outline.rs) supplies `State { phase, rounds }`. State, role, step, command and choice numbers start at 1. The phases Planning, Building, Checking, Repairing, Deciding, Merging, Asking, Done and Stopped take their names from matching state names. Checking carries a Gate. Deciding and Merging each carry an OrderNo. Other names produce a numbered variant such as `State3`. Text, URLs and commits reach the program as hidden values.
-- Define the specifications `initial(n, turn)` and `reacts(n, state, event, turn)`. The generated wrappers must prove these relations for the executable functions. The single `model()` connects them to the outline's input, output, command, role and choice checks.
-- Put `// promise id Explanation` on a line of its own at column one. Use a distinct identifier of up to 64 lower-case letters, digits and underscores, and up to 300 characters of explanation. Write a public proof function with that name and an `ensures` clause. It can take no arguments, a trace, or a trace and an integer turn index. The builder checks that the proof is callable on every valid history and turn. An unmatched promise stays unproved. A version needs at least one promise and proofs of all its promises for `proven` to be true.
+Use exactly two regular UTF-8 files. The [outline](../contracts/builder/tests/small/outline.json)
+takes at most 32 KiB and the pair at most 96 KiB. Use the field names of
+[Outline](../crates/guild-contract/src/contracts.rs) at every depth. The builder refuses unknown fields.
+Only work steps can have `gives`, up to 30 outputs. A decision must name the exact option
+that allows work to continue, for example `"options":["No","Yes"],"release":"Yes"`.
 
-## Read the module interface
+Number states and steps consecutively from 1. Roles, commands and choices also start at 1
+in array order. List the steps each state can issue and its successors. Count the final
+`End` order in the step budget. The [generated outline](../contracts/builder/outline.rs)
+supplies `State { phase, rounds }`. For the library promises, use these exact phase names
+and a distinct step for each purpose. The builder binds `ids()` by phase and step kind.
 
-The [engine](decisions/0014-program-engine.md) writes little-endian 64-bit words into the exported memory at the address from `input()`. Pass the byte length to `start` or `next`. The return value packs the byte length in the upper 32 bits and the address in the lower 32. The module has no imports.
-
-Use a count followed by the elements for every list. Numbers are unsigned unless marked otherwise. A flag is 0 or 1. An optional order number is 0 for none. All other order numbers start at 1 and increase across turns.
-
-| Part | Words in order |
+| Phase | Step and field of `Ids` |
 | --- | --- |
-| Start input | List of need values in outline order |
-| Next input | Same list, previous state without its length, event |
-| Result | Number of state words, state, list of orders |
-| State | Rounds used, round limit, phase number, phase data |
-| Phase data | Checking has a batch and three marks. Deciding and Merging each have a subject order number. Other phases have no data |
-| Batch | Subject, optional check, first review, optional second review |
-| Mark | 0 pending, 1 no, 2 pass or 3 yes followed by a principal number |
-| Value | 0 hidden, 1 and a signed integer, 2 and a flag, or 3 and a choice number |
-| Event | Answered order number, total orders issued before delivery, answer |
-| Answer | 1 and a list of work values, 2 and a subject and pass flag, 3 and a subject, approval flag and principal, 4 and a choice and principal, or 5 for failure |
-| Order | 1 and a step, role and list of dependencies, 2 and a step and subject, 3 and a step, role and subject, 4 and a step and role, or 5 and a done flag and optional result order |
+| Planning | Work, `plan`, code only |
+| Building | Work, `make` |
+| Checking(Gate) | Review, `review`. Code also has a check, `test` |
+| Repairing | Work, `fix` |
+| Deciding(OrderNo) | Decide, `vote`. Its release option gives `yes` |
+| Merging(OrderNo) | Work, `merge`, code only |
+| Asking | Decide, `ask` |
+| Done, Stopped | No steps |
 
-See [the example host](../crates/contract-builder/src/examples.rs) for the call loop. Reuse the state words exactly. Never give a program text or an external identity as a number.
+Code uses all nine phases, issues the review step twice per gate and needs room for 20 orders,
+three at once. Text omits Planning and Merging, with eight orders and one at a time.
+Only declared phases have a number. Use a wildcard for the remaining cases in a match.
+Other state names give variants such as `State3`. Mark the people who answer decisions
+with `person`. List makers and repairers in the review role's `never` and use
+`apart: owners` when different owners are required. A decision carries its subject
+in `Order::Decide { step, role, of }`. Use the release option's number in the program
+and `ids().yes` in the vote proof.
 
-## What the checks establish
+Follow the imports and attributes in [contract.rs](../contracts/builder/tests/small/contract.rs).
+Write total functions `start(n: Needs) -> Turn<State>` and
+`next(n: Needs, s: State, e: Event) -> Turn<State>`. Guard arithmetic even for unexpected inputs.
+Define `initial(n, turn)` and `reacts(n, state, event, turn)` as public open specifications.
+The wrappers must prove these relations for the two executable functions. The generated
+`model()` connects them to the outline's inputs, outputs, commands, roles and choices.
 
-Verus runs with `--no-cheating` on the logical crate. The [coverage check](../scripts/check_proofs.py) requires a complete successful report and checks each executable function and proof by name. Rust compiles that same source with unsafe code forbidden. Only the separate [adapter](../contracts/builder/adapter.rs) assigns export names. Two fresh builds must agree byte for byte and the [engine](decisions/0014-program-engine.md) must load the result.
+The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before verification.
 
-The engine runs the module for each example. Answers follow issue order. Work supplies sample values, checks pass, reviews approve and decisions choose the first option. The second run asks for changes on the first review. A contract without a review gets just the first graph.
+- Use private imports of `crate::kit::*`, `crate::outline::*` and `crate::trace::*`.
+  Put `#[cfg(verus_only)]` on `use vstd::prelude::*;` and on each `verus! { ... }`
+  or `proof! { ... }` block. Keep the layout of the example for the coverage check.
+- Write private or public functions. Give each executable function one
+  `#[cfg_attr(verus_only, verus_spec(...))]` with a nonempty `ensures`. It may have one
+  `verus_verify(dual_spec(name))` under the same condition. Reserve the library's names,
+  the generated names and the `check_` prefix. Use ordinary signatures without generics.
+- Use booleans, integers through 64 bits, tuples, references, `Option`, `Vec` and the listed
+  contract types. Use local bindings, unlabelled blocks, conditions, early returns, matches,
+  arithmetic, fields, indexing, construction, destructuring and `..` for remaining fields.
+  Function names can occur as values. Calls and methods must be among those in the parser
+  or functions defined in the source.
+- Proofs can use `int`, `nat`, `Seq`, `Set`, `seq!`, `set!`, closures, quantifiers, views,
+  triggers, assertions, `reveal` and `hide`. Use ordinary proof blocks without selecting a prover.
+  The parser checks proof bodies and attributes too. Verus and Rust must still accept the file.
 
-Reviewers still need to compare the formal claims to the explanation. Verus does not check the adapter, compiler or engine. Examples exercise particular histories. The host must validate each turn, enforce limits, authenticate actors and bind answers to real results.
+## Make a promise
 
-Run the ordinary tests without Verus, or include the verification group after setup.
+For a reviewed property use only its id at column one. This example shows the proof signature.
+See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
+
+```rust
+// promise start_order
+#[cfg(verus_only)]
+verus! {
+pub proof fn start_order(r: Trace, i: int)
+    requires history(model(), r), 0 <= i < r.t.len(),
+    ensures claim_start_order(model(), ids(), r, i),
+{
+    // Prove the claim for this history and turn.
+}
+}
+```
+
+The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
+sentence and a predicate. The builder takes the sentence from there, inserting the exact
+release label for `// promise person_said_yes`. It generates a separate proof that calls the matching
+public lemma and must establish the library predicate for every valid history and turn.
+A narrower precondition or weaker conclusion can fail that check. A missing lemma or
+one without a postcondition leaves the promise unproven. Only code can promise `// promise test_before_merge`.
+
+For a new property write, for example, `// promise one_order The first turn issues one order.`
+Use a unique id of up to 64 lower-case letters, digits and underscores and a sentence of
+1–300 characters. A lemma may take no arguments, a trace, or a trace and turn index.
+Verus checks it as written. The record keeps the author's sentence with `proven: false`.
+A version needs at least one promise and every promise must pass the library check to be proven.
+
+To add a property to the library, review its sentence and predicate together. Add the
+`// promise id Sentence` line and `claim_id(m, d, r, i)` definition in the library,
+include it in `goals` where applicable, and add [histories](../crates/guild-contract-kit/tests/proofs/claims.rs)
+that satisfy and violate it. Check the binding to a real outline and run the proofs below.
+
+## Reproduce the checks
+
+The source hash covers the exact outline and Rust bytes, in that order, each preceded by its
+unsigned 8-byte big-endian length. Keep whitespace and line endings. The record also has each
+file's SHA-256 in lowercase hexadecimal. The library field gives the workspace version and one
+SHA-256 over the other logical files, generated tables, checks, adapter, tool versions,
+coverage checker and compiler arguments. A proof-only change can change this field.
+
+Verus runs with `--no-cheating`. The builder checks the parsed function names and runs
+[the coverage check](../scripts/check_proofs.py) on the whole logical crate. Rust compiles
+that same source with unsafe code forbidden. Only the [adapter](../contracts/builder/adapter.rs)
+assigns export names. Two fresh builds must agree byte for byte.
+
+The [example host](../crates/contract-builder/src/examples.rs) loads the module in the
+[engine](decisions/0014-program-engine.md) and uses the [shared format](decisions/0015-contract-kit.md).
+Answers follow issue order. Work supplies sample values, checks pass, reviews approve
+and decisions choose the release option. The second run asks for changes on the first review.
+A contract without a review gets one graph. Examples exercise particular histories.
+Verus does not verify the adapter, compiler, engine, host facts or external effects.
 
 ```sh
-cargo test --locked -p contract-builder
-cargo test --locked -p contract-builder --lib -- --include-ignored --test-threads 1 --nocapture
+cargo test --locked -p guild-contract-kit -p contract-builder
+cargo test --locked -p contract-builder -- --include-ignored --test-threads 1 --nocapture
+scripts/verify.sh --contracts
 ```
+
+The first command works without Verus. The second uses the local installation.
+The last downloads and checks the pinned tools as CI does.

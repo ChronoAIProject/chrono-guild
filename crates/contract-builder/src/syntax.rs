@@ -89,8 +89,11 @@ const CALLS: &[&str] = &[
 	"rank",
 	"goals",
 	"model",
+	"ids",
 	"sent",
 	"answers",
+	"decision_target",
+	"is_pending",
 	"pending",
 	"fits",
 	"valid_by",
@@ -108,6 +111,96 @@ const CALLS: &[&str] = &[
 	"human",
 	"choice",
 ];
+
+const TYPES: &[&str] = &[
+	"bool",
+	"u8",
+	"u16",
+	"u32",
+	"u64",
+	"usize",
+	"i8",
+	"i16",
+	"i32",
+	"i64",
+	"isize",
+	"int",
+	"nat",
+	"Vec",
+	"Seq",
+	"Set",
+	"Option",
+	"OrderNo",
+	"Who",
+	"Val",
+	"What",
+	"Event",
+	"Batch",
+	"Mark",
+	"Gate",
+	"Rounds",
+	"Step",
+	"Role",
+	"Needs",
+	"Outcome",
+	"Order",
+	"Turn",
+	"Phase",
+	"State",
+	"Principal",
+	"Facts",
+	"Model",
+	"Trace",
+	"Ids",
+];
+
+fn library_call(name: &str) -> bool {
+	CALLS.contains(&name) || name.strip_prefix("claim_").and_then(crate::sentence).is_some()
+}
+
+fn author_name(id: &syn::Ident) -> Result<()> {
+	let name = id.to_string();
+	let name = name.strip_prefix("r#").unwrap_or(&name);
+	if library_call(name)
+		|| TYPES.contains(&name)
+		|| name.starts_with("check_")
+		|| matches!(
+			name,
+			"None"
+				| "Payload"
+				| "decode_state"
+				| "encode_state"
+				| "optional"
+				| "mark"
+				| "state_words"
+				| "StepRule"
+				| "Limits"
+				| "valid_order"
+				| "answered"
+				| "listed"
+				| "MAX_NUMBER"
+				| "FORMAT_VERSION"
+				| "MAX_BYTES"
+				| "encode_start"
+				| "decode_start"
+				| "encode_next"
+				| "decode_next"
+				| "values_bytes"
+				| "state_bytes"
+				| "encode_event"
+				| "decode_event"
+				| "encode_turn"
+				| "decode_turn"
+				| "fields"
+				| "value_bytes"
+				| "event_bytes"
+				| "order_bytes"
+				| "turn_bytes"
+		) {
+		return Err(at(id.span(), "this name belongs to the contract library or the generated outline"));
+	}
+	Ok(())
+}
 
 const METHODS: &[&str] = &[
 	"push",
@@ -134,7 +227,7 @@ fn member(ty: &str, name: &str) -> bool {
 			| ("Seq" | "Set", "empty")
 			| ("Option", "None" | "Some")
 			| ("What", "Worked" | "Checked" | "Reviewed" | "Decided" | "Failed")
-			| ("Val", "Number" | "Flag" | "Choice" | "Hidden")
+			| ("Val", "Number" | "Flag" | "Choice" | "Hidden" | "Absent")
 			| ("Mark", "Pending" | "No" | "Pass" | "Yes")
 			| ("Order", "Work" | "Check" | "Review" | "Decide" | "End")
 			| ("Outcome", "Done" | "Stopped")
@@ -143,31 +236,49 @@ fn member(ty: &str, name: &str) -> bool {
 	)
 }
 
+#[derive(Default)]
 pub struct Functions {
 	pub rules: BTreeSet<String>,
 	pub proofs: BTreeSet<String>,
 	pub claims: BTreeMap<String, usize>,
 	pub specs: BTreeSet<String>,
+	pub phases: Vec<(String, Span)>,
+}
+
+impl Functions {
+	pub fn check_phases(&self, o: &guild_contract::contracts::Outline) -> Result<()> {
+		for (name, span) in &self.phases {
+			if !o.states.iter().any(|s| crate::outline::phase(s) == *name) {
+				return Err(at(*span, "expected a phase declared by the outline"));
+			}
+		}
+		Ok(())
+	}
 }
 
 pub fn parse(text: &str) -> Result<Functions> {
 	let file = syn::parse_str::<syn::File>(text).map_err(parse_error)?;
-	let mut fns =
-		Functions { claims: BTreeMap::new(), rules: BTreeSet::new(), proofs: BTreeSet::new(), specs: BTreeSet::new() };
-	let mut check = Check { proof: false, error: None, calls: vec![] };
+	let mut fns = Functions::default();
+	let mut check = Check { proof: false, error: None, calls: vec![], phases: vec![] };
 	for attr in &file.attrs {
 		check.visit_attribute(attr);
 	}
 	for item in &file.items {
 		match item {
 			Item::Use(u)
-				if u.attrs.is_empty()
+				if matches!(u.vis, syn::Visibility::Inherited)
+					&& u.attrs.is_empty()
 					&& matches!(
 						form(&u.tree).as_str(),
 						"crate :: kit :: *" | "crate :: outline :: *" | "crate :: trace :: *"
 					)
 					&& u.leading_colon.is_none() => {}
-			Item::Use(u) if proof_only(&u.attrs) && form(&u.tree) == "vstd :: prelude :: *" => (),
+			Item::Use(u)
+				if matches!(u.vis, syn::Visibility::Inherited)
+					&& u.leading_colon.is_none()
+					&& proof_only(&u.attrs)
+					&& form(&u.tree) == "vstd :: prelude :: *" => {}
+			Item::Use(u) => return Err(at(u.use_token.span, "expected a private contract import")),
 			Item::Fn(f) if matches!(f.sig.mode, FnMode::Default) => {
 				check.function(f)?;
 				fns.rules.insert(f.sig.ident.to_string());
@@ -214,6 +325,7 @@ pub fn parse(text: &str) -> Result<Functions> {
 			}
 		}
 	}
+	fns.phases = check.phases;
 	Ok(fns)
 }
 
@@ -221,6 +333,7 @@ struct Check {
 	proof: bool,
 	error: Option<Problem>,
 	calls: Vec<(String, Span)>,
+	phases: Vec<(String, Span)>,
 }
 
 impl Check {
@@ -230,6 +343,10 @@ impl Check {
 
 	fn function(&mut self, f: &syn::ItemFn) -> Result<()> {
 		let s = &f.sig;
+		author_name(&s.ident)?;
+		if matches!(f.vis, syn::Visibility::Restricted(_)) {
+			return Err(at(f.vis.span(), "expected pub or private visibility"));
+		}
 		if f.semi_token.is_some()
 			|| s.unsafety.is_some()
 			|| s.abi.is_some()
@@ -243,6 +360,7 @@ impl Check {
 		{
 			return Err(at(s.span(), "expected an ordinary function signature"));
 		}
+		let mut dual_spec = false;
 		let mut specified = false;
 		for a in &f.attrs {
 			if self.proof || !a.path().is_ident("cfg_attr") {
@@ -253,12 +371,14 @@ impl Check {
 				return Err(at(a.span(), "expected a verus_only attribute"));
 			}
 			let Meta::List(meta) = &args[1] else { return Err(at(a.span(), "expected verus_spec")) };
-			if meta.path.is_ident("verus_verify") {
+			if meta.path.is_ident("verus_verify") && !dual_spec {
 				let dual = meta.parse_args::<Meta>().map_err(parse_error)?;
 				if let Meta::List(dual) = dual
 					&& dual.path.is_ident("dual_spec")
-					&& dual.parse_args::<syn::Ident>().is_ok()
+					&& let Ok(id) = dual.parse_args::<syn::Ident>()
 				{
+					author_name(&id)?;
+					dual_spec = true;
 					continue;
 				}
 			}
@@ -336,11 +456,37 @@ impl<'ast> Visit<'ast> for Check {
 		}
 	}
 
+	fn visit_signature_spec(&mut self, s: &'ast syn::SignatureSpec) {
+		let syn::SignatureSpec {
+			prover: None,
+			atomic_spec: None,
+			default_ensures: None,
+			returns: None,
+			invariants: None,
+			unwind: None,
+			with: None,
+			requires: _,
+			recommends: _,
+			ensures: _,
+			decreases: _,
+		} = s
+		else {
+			self.reject(s);
+			return;
+		};
+		visit::visit_signature_spec(self, s);
+	}
+
 	fn visit_type(&mut self, ty: &'ast Type) {
 		match ty {
-			Type::Path(_) | Type::Reference(_) | Type::Tuple(_) | Type::Paren(_) | Type::Infer(_) => {
+			Type::Path(p)
+				if p.qself.is_none()
+					&& p.path.segments.len() == 1
+					&& TYPES.contains(&p.path.segments[0].ident.to_string().as_str()) =>
+			{
 				visit::visit_type(self, ty)
 			}
+			Type::Reference(_) | Type::Tuple(_) | Type::Paren(_) | Type::Infer(_) => visit::visit_type(self, ty),
 			_ => self.reject(ty),
 		}
 	}
@@ -364,6 +510,10 @@ impl<'ast> Visit<'ast> for Check {
 	}
 
 	fn visit_path(&mut self, path: &'ast syn::Path) {
+		if path.segments.len() == 2 && path.segments[0].ident == "Phase" {
+			let id = &path.segments[1].ident;
+			self.phases.push((id.to_string(), id.span()));
+		}
 		let simple = match path.segments.len() {
 			1 => true,
 			2 => member(&path.segments[0].ident.to_string(), &path.segments[1].ident.to_string()),
@@ -389,7 +539,7 @@ impl<'ast> Visit<'ast> for Check {
 					if p.path.segments.len() == 1 {
 						let id = &p.path.segments[0].ident;
 						let name = id.to_string();
-						if !CALLS.contains(&name.as_str()) {
+						if !library_call(&name) {
 							self.calls.push((name, id.span()));
 						}
 					}
@@ -400,7 +550,6 @@ impl<'ast> Visit<'ast> for Check {
 			Expr::MethodCall(m) if METHODS.contains(&m.method.to_string().as_str()) => (),
 			Expr::Assign(_)
 			| Expr::Binary(_)
-			| Expr::Block(_)
 			| Expr::Cast(_)
 			| Expr::Field(_)
 			| Expr::If(_)
@@ -415,8 +564,9 @@ impl<'ast> Visit<'ast> for Check {
 			| Expr::Struct(_)
 			| Expr::Tuple(_)
 			| Expr::Unary(_) => (),
-			Expr::Assert(_)
-			| Expr::AssertForall(_)
+			Expr::Block(b) if b.label.is_none() => (),
+			Expr::Assert(a) if self.proof && a.prover.is_none() => (),
+			Expr::AssertForall(_)
 			| Expr::BigAnd(_)
 			| Expr::BigOr(_)
 			| Expr::Closure(_)
@@ -477,6 +627,7 @@ mod tests {
 			}
 		};
 	}
+
 	in_body!(unsafe_body, "unsafe {}");
 	in_body!(nested_module, "mod other;");
 	in_body!(nested_attribute, "#[cfg(verus_only)] let a = 1;");
@@ -490,6 +641,43 @@ mod tests {
 	in_body!(invoke_macro, "print!(\"hello\");");
 	in_body!(include_bytes, "include_bytes!(\"other.rs\");");
 	in_body!(unknown_expression, "async {}");
+
+	#[test]
+	fn refused_patterns() {
+		for pat in ["1..=4", "[x]", "const { 1 }", "m!()"] {
+			refused(
+				&format!("#[cfg_attr(verus_only, verus_spec(ensures true))]\nfn f() {{\n    let {pat} = x;\n}}"),
+				3,
+				9,
+			);
+		}
+	}
+
+	#[test]
+	fn every_public_kit_definition_is_reserved() {
+		fn check(file: syn::File) {
+			for item in file.items {
+				let (vis, id) = match item {
+					Item::Macro(m) if m.mac.path.is_ident("verus") => {
+						check(syn::parse2(m.mac.tokens).unwrap());
+						continue;
+					}
+					Item::Fn(f) => (f.vis, f.sig.ident),
+					Item::Const(c) => (c.vis, c.ident),
+					Item::Enum(e) => (e.vis, e.ident),
+					Item::Struct(s) => (s.vis, s.ident),
+					Item::Use(_) => continue,
+					_ => panic!("check the kit item {}", form(&item)),
+				};
+				if matches!(vis, syn::Visibility::Public(_)) {
+					assert!(author_name(&id).is_err(), "unreserved name {id}");
+				}
+			}
+		}
+		for text in [crate::KIT, crate::STATE, crate::TRACE, crate::WIRE, crate::VALIDATE] {
+			check(syn::parse_str(text).unwrap());
+		}
+	}
 
 	#[test]
 	fn checks_proof_tokens() {

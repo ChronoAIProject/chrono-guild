@@ -16,6 +16,7 @@ pub enum Val {
 	Flag(bool),
 	Choice(u32),
 	Hidden,
+	Absent,
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -97,7 +98,7 @@ pub enum Order {
 	Work { step: Step, role: Role, after: Vec<OrderNo> },
 	Check { step: Step, of: OrderNo },
 	Review { step: Step, role: Role, of: OrderNo },
-	Decide { step: Step, role: Role },
+	Decide { step: Step, role: Role, of: OrderNo },
 	End { outcome: Outcome, of: Option<OrderNo> },
 }
 

@@ -3,6 +3,12 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use guild_contract::{contracts::*, values::ValueType};
+use guild_contract_kit::state::decode_state;
+use guild_contract_kit::validate::{Limits as TurnLimits, StepRule, check_turn};
+use guild_contract_kit::{
+	kit::*,
+	wire::{decode_turn, encode_next, encode_start},
+};
 use program_engine::{Engine, Export, Limits, Module};
 use serde_json::{Value, json};
 
@@ -12,37 +18,39 @@ fn bad() -> Problem {
 	problem(PROGRAM, 1, 1, "example received an invalid turn, reference or order for this outline")
 }
 
-fn inputs(o: &Outline) -> (BTreeMap<String, Value>, Vec<u64>) {
+fn inputs(o: &Outline) -> (BTreeMap<String, Value>, Needs) {
 	let mut values = BTreeMap::new();
-	let mut words = vec![o.needs.len() as u64];
+	let mut encoded = vec![];
 	for n in &o.needs {
-		let (value, encoded): (_, &[u64]) = match n.kind {
-			NeedType::Text => (json!("Example"), &[0]),
-			NeedType::Url => (json!("https://example.org"), &[0]),
-			NeedType::Commit => (json!("a".repeat(40)), &[0]),
-			NeedType::Number => (json!(1), &[1, 1]),
-			NeedType::YesNo => (json!(true), &[2, 1]),
-			NeedType::Choice => (json!(n.choices[0]), &[3, 1]),
+		let (value, item) = match n.kind {
+			NeedType::Text => (json!("Example"), Val::Hidden),
+			NeedType::Url => (json!("https://example.org"), Val::Hidden),
+			NeedType::Commit => (json!("a".repeat(40)), Val::Hidden),
+			NeedType::Number => (json!(1), Val::Number(1)),
+			NeedType::YesNo => (json!(true), Val::Flag(true)),
+			NeedType::Choice => (json!(n.choices[0]), Val::Choice(1)),
 			NeedType::Unknown => unreachable!(),
 		};
 		values.insert(n.name.clone(), value);
-		words.extend(encoded);
+		encoded.push(item);
 	}
-	(values, words)
+	(values, Needs { values: encoded })
 }
 
-struct Words<'a>(&'a [u64]);
-
-impl<'a> Words<'a> {
-	fn take(&mut self, n: usize) -> Result<&'a [u64]> {
-		let (part, rest) = self.0.split_at_checked(n).ok_or_else(bad)?;
-		self.0 = rest;
-		Ok(part)
-	}
-
-	fn number(&mut self) -> Result<u32> {
-		self.take(1)?[0].try_into().map_err(|_| bad())
-	}
+fn rules(o: &Outline) -> Vec<StepRule> {
+	o.steps
+		.iter()
+		.map(|s| {
+			let role = || Role(outline::role(o, s.role.as_ref().unwrap()));
+			match s.kind {
+				StepKind::Work => StepRule::Work(role()),
+				StepKind::Check => StepRule::Check,
+				StepKind::Review => StepRule::Review(role()),
+				StepKind::Decide => StepRule::Decide(role()),
+				StepKind::Unknown => unreachable!(),
+			}
+		})
+		.collect()
 }
 
 fn node(number: u32, kind: NodeKind, name: &str, wave: u32) -> GraphNode {
@@ -70,139 +78,104 @@ fn node(number: u32, kind: NodeKind, name: &str, wave: u32) -> GraphNode {
 	}
 }
 
-fn answer(step: &StepOutline, what: &mut GraphNode, of: u32, change: &mut bool) -> Vec<u64> {
-	let (words, outcome) = match step.kind {
+fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bool) -> What {
+	let by = Who(node.number);
+	let (what, outcome) = match step.kind {
 		StepKind::Work => {
-			let mut words = vec![1, step.gives.len() as u64];
-			for v in &step.gives {
-				let encoded: &[u64] = match v.kind {
-					ValueType::Text => &[0],
-					ValueType::Number => &[1, 1],
-					ValueType::Boolean => &[2, 1],
-					ValueType::Choice => &[3, 1],
+			let values = step
+				.gives
+				.iter()
+				.map(|v| match v.kind {
+					ValueType::Text => Val::Hidden,
+					ValueType::Number => Val::Number(1),
+					ValueType::Boolean => Val::Flag(true),
+					ValueType::Choice => Val::Choice(1),
 					ValueType::Unknown => unreachable!(),
-				};
-				words.extend(encoded);
-			}
-			(words, NodeOutcome::Done)
+				})
+				.collect();
+			(What::Worked { values }, NodeOutcome::Done)
 		}
-		StepKind::Check => (vec![2, of.into(), 1], NodeOutcome::Passed),
+		StepKind::Check => (What::Checked { of, passed: true }, NodeOutcome::Passed),
 		StepKind::Review => {
 			let approved = !std::mem::take(change);
-			(
-				vec![3, of.into(), approved.into(), what.number.into()],
-				if approved { NodeOutcome::Approved } else { NodeOutcome::Changes },
-			)
+			(What::Reviewed { of, approved, by }, if approved { NodeOutcome::Approved } else { NodeOutcome::Changes })
 		}
-		StepKind::Decide => (vec![4, 1, what.number.into()], NodeOutcome::Chosen),
+		StepKind::Decide => (What::Decided { choice: outline::release(step), by }, NodeOutcome::Chosen),
 		StepKind::Unknown => unreachable!(),
 	};
-	what.outcome = Some(outcome);
-	words
+	node.outcome = Some(outcome);
+	what
 }
 
 struct Script<'a> {
 	outline: &'a Outline,
 	graph: ContractGraph,
-	pending: VecDeque<(u32, Vec<u64>)>,
-	answered: Vec<bool>,
+	pending: VecDeque<(u32, What)>,
 	change: bool,
 	wave: u32,
 }
 
 impl Script<'_> {
-	fn edge(&mut self, from: u32, to: u32, kind: EdgeKind) -> Result<()> {
-		if self.answered.get(from as usize) != Some(&true) || (from == 0 && kind != EdgeKind::Order) {
-			return Err(bad());
-		}
+	fn edge(&mut self, from: u32, to: u32, kind: EdgeKind) {
 		self.graph.edges.push(GraphEdge { from: from.to_string(), to: to.to_string(), kind });
-		Ok(())
 	}
 
-	fn order(&mut self, words: &mut Words<'_>, cause: u32, phase: &StateOutline) -> Result<bool> {
+	fn order(&mut self, order: &Order, cause: u32, phase: &StateOutline) -> Result<bool> {
 		let number = self.graph.nodes.len() as u32;
-		self.edge(cause, number, EdgeKind::Order)?;
-		let tag = words.number()?;
-		if tag == 5 {
-			let done = match words.number()? {
-				1 => true,
-				0 => false,
-				_ => return Err(bad()),
-			};
-			let of = words.number()?;
-			if !self.pending.is_empty() {
-				return Err(bad());
+		self.edge(cause, number, EdgeKind::Order);
+		let (id, kind, subject) = match order {
+			Order::End { outcome, of } => {
+				let done = *outcome == Outcome::Done;
+				let mut end = node(number, NodeKind::End, if done { "Done" } else { "Stopped" }, self.wave);
+				end.ordered_in = Some(phase.number);
+				if let Some(OrderNo(of)) = *of {
+					self.edge(of, number, EdgeKind::Result);
+					end.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
+				}
+				end.outcome = Some(if done { NodeOutcome::Done } else { NodeOutcome::Canceled });
+				self.graph.nodes.push(end);
+				return Ok(true);
 			}
-			let mut end = node(number, NodeKind::End, if done { "Done" } else { "Stopped" }, self.wave);
-			end.ordered_in = Some(phase.number);
-			if of != 0 {
-				self.edge(of, number, EdgeKind::Result)?;
-				end.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
+			Order::Work { step, after, .. } => {
+				for q in after {
+					self.edge(q.0, number, EdgeKind::After);
+				}
+				(step, NodeKind::Work, None)
 			}
-			end.outcome = Some(if done { NodeOutcome::Done } else { NodeOutcome::Canceled });
-			self.graph.nodes.push(end);
-			return Ok(true);
-		}
-		let index = words.number()?.checked_sub(1).ok_or_else(bad)?;
-		let s = self.outline.steps.get(index as usize).ok_or_else(bad)?;
-		let kind = match (tag, s.kind) {
-			(1, StepKind::Work) => NodeKind::Work,
-			(2, StepKind::Check) => NodeKind::Check,
-			(3, StepKind::Review) => NodeKind::Review,
-			(4, StepKind::Decide) => NodeKind::Decide,
-			_ => return Err(bad()),
+			Order::Review { step, of, .. } => (step, NodeKind::Review, Some(*of)),
+			Order::Check { step, of } => (step, NodeKind::Check, Some(*of)),
+			Order::Decide { step, of, .. } => (step, NodeKind::Decide, Some(*of)),
 		};
-		if !phase.steps.contains(&s.number) {
-			return Err(bad());
-		}
+		let index = id.0.checked_sub(1).ok_or_else(bad)?;
+		let s = self.outline.steps.get(index as usize).ok_or_else(bad)?;
 		let mut step = node(number, kind, &s.name, self.wave);
 		step.ordered_in = Some(phase.number);
 		step.role = s.role.clone();
 		step.options = s.options.clone();
-		if tag != 2 && words.number()? != outline::role(self.outline, s.role.as_ref().ok_or_else(bad)?) {
-			return Err(bad());
+		if let Some(OrderNo(of)) = subject {
+			self.edge(of, number, EdgeKind::Result);
+			step.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
 		}
-		let mut of = 0;
-		match kind {
-			NodeKind::Work => {
-				for _ in 0..words.number()? {
-					self.edge(words.number()?, number, EdgeKind::After)?;
-				}
-			}
-			NodeKind::Check | NodeKind::Review => {
-				of = words.number()?;
-				self.edge(of, number, EdgeKind::Result)?;
-				if self.graph.nodes[of as usize].kind != NodeKind::Work {
-					return Err(bad());
-				}
-				step.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
-			}
-			_ => (),
-		}
-		self.pending.push_back((number, answer(s, &mut step, of, &mut self.change)));
-		self.answered.push(false);
+		self.pending.push_back((number, answer(s, &mut step, subject.unwrap_or(OrderNo(0)), &mut self.change)));
 		self.graph.nodes.push(step);
 		Ok(false)
 	}
 
 	fn run(mut self, engine: &Engine, module: &Module) -> Result<Option<Example>> {
 		let (needs, initial) = inputs(self.outline);
-		let mut input = initial.clone();
+		let mut input = encode_start(&initial).ok_or_else(bad)?;
 		let mut cause = 0;
+		let steps = rules(self.outline);
+		let mut issued = vec![];
+		let mut answers = vec![];
 		let mut previous: Option<&StateOutline> = None;
 		loop {
 			let export = if cause == 0 { Export::Start } else { Export::Next };
-			let bytes: Vec<_> = input.iter().flat_map(|v| v.to_le_bytes()).collect();
 			let result = engine
-				.call(module, export, &bytes, Limits::CONTRACT)
+				.call(module, export, &input, Limits::CONTRACT)
 				.map_err(|e| problem(PROGRAM, 1, 1, format!("example call failed: {e}")))?;
-			let output: Vec<_> = result.value.as_chunks::<8>().0.iter().copied().map(u64::from_le_bytes).collect();
-			let mut turn = Words(&output);
-			let n = turn.number()?;
-			let state = turn.take(n as usize)?;
-			let [_, _, id, ..] = state else {
-				return Err(bad());
-			};
+			let Turn { state, orders } = decode_turn(&result.value).ok_or_else(bad)?;
+			let (id, _, _) = decode_state(&state).ok_or_else(bad)?;
 			let phase = self.outline.states.get(id.checked_sub(1).ok_or_else(bad)? as usize).ok_or_else(bad)?;
 			if let Some(old) = previous
 				&& old.number != phase.number
@@ -211,21 +184,20 @@ impl Script<'_> {
 				return Err(problem(PROGRAM, 1, 1, "example changed state outside the outline"));
 			}
 			previous = Some(phase);
-			let count = turn.number()?;
+			let count = orders.len() as u32;
 			if count > self.outline.limits.steps - (self.graph.nodes.len() as u32 - 1) {
 				return Err(problem(PROGRAM, 1, 1, "example exceeds the step limit"));
 			}
-			let mut ended = false;
-			self.wave += 1;
-			for _ in 0..count {
-				ended = self.order(&mut turn, cause, phase)?;
-				if ended && count != 1 {
-					return Err(bad());
-				}
-			}
-			if !turn.0.is_empty() || self.pending.len() > self.outline.limits.at_once as usize {
+			let limits = TurnLimits { steps: self.outline.limits.steps, at_once: self.outline.limits.at_once };
+			if !check_turn(&steps, &phase.steps, limits, &issued, &answers, &orders) {
 				return Err(bad());
 			}
+			let mut ended = false;
+			self.wave += 1;
+			for order in &orders {
+				ended = self.order(order, cause, phase)?;
+			}
+			issued.extend(orders);
 			if ended {
 				return Ok((!self.change).then(|| Example {
 					example: self.graph.example.unwrap(),
@@ -234,12 +206,10 @@ impl Script<'_> {
 				}));
 			}
 			let (order, what) = self.pending.pop_front().ok_or_else(bad)?;
-			self.answered[order as usize] = true;
 			cause = order;
-			input.clone_from(&initial);
-			input.extend(state);
-			input.extend([order as u64, (self.graph.nodes.len() - 1) as u64]);
-			input.extend(what);
+			let event = Event { order: OrderNo(order), issued: (self.graph.nodes.len() - 1) as u32, what };
+			input = encode_next(&initial, &state, &event).ok_or_else(bad)?;
+			answers.push(event);
 		}
 	}
 }
@@ -259,7 +229,6 @@ pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Re
 			outline: o,
 			graph,
 			pending: VecDeque::new(),
-			answered: vec![true],
 			change: example == ExampleKind::ChangesOnce,
 			wave: 0,
 		};

@@ -1,35 +1,95 @@
 //! Only indices, lengths and closed enums enter the generated source.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{common::name_problem, contracts::*, values::ValueType};
 
 use crate::{Result, problem, source::OUTLINE};
 
-// Look only at top-level keys. Both the limits and each state have a
-// nested "steps" field, and a display name can also contain a field name.
-fn key_offset(json: &str, name: &str) -> Option<usize> {
-	let mut rest = json.trim_start().strip_prefix('{')?.trim_start();
+// Wire readers tolerate future fields. For source files we also need the
+// exact input keys, including empty lists that serialization would omit.
+fn at(json: &str, offset: usize, message: &str) -> Problem {
+	let mut lines = json[..offset].split('\n');
+	let column = lines.next_back().unwrap().chars().count() + 1;
+	problem(OUTLINE, lines.count() + 1, column, message)
+}
+
+type Fields = BTreeMap<String, usize>;
+
+fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -> Result<Fields> {
+	let names: &[&str] = match section {
+		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands"],
+		"needs" => &["name", "type", "required", "about", "choices"],
+		"roles" => &["name", "about", "never", "apart", "person"],
+		"limits" => &["steps", "at_once", "days"],
+		"steps" => &["number", "name", "kind", "role", "gives", "run", "options", "release"],
+		"gives" => &["name", "type", "choices", "required", "description"],
+		"states" => &["number", "name", "steps", "next"],
+		"next" => &["to", "when"],
+		_ => unreachable!(),
+	};
+	let mut found = Fields::new();
+	take(json, rest, '{')?;
 	while !rest.starts_with('}') {
-		let mut keys = serde_json::Deserializer::from_str(rest).into_iter::<String>();
-		if keys.next()?.ok()? == name {
-			return Some(json.len() - rest.len());
+		let offset = json.len() - rest.len();
+		let key = token::<String>(json, rest)?;
+		if !names.contains(&key.as_str()) {
+			return Err(at(json, offset, &format!("unknown field {key}")));
 		}
-		rest = rest[keys.byte_offset()..].trim_start().strip_prefix(':')?.trim_start();
-		let mut values = serde_json::Deserializer::from_str(rest).into_iter::<serde::de::IgnoredAny>();
-		values.next()?.ok()?;
-		rest = rest[values.byte_offset()..].trim_start().strip_prefix(',')?.trim_start();
+		take(json, rest, ':')?;
+		match (section, key.as_str()) {
+			("outline", "limits") => {
+				fields(json, &key, rest, steps)?;
+			}
+			("outline", "needs" | "roles" | "steps" | "states") | ("steps", "gives") | ("states", "next") => {
+				take(json, rest, '[')?;
+				while !rest.starts_with(']') {
+					let item = fields(json, &key, rest, steps)?;
+					if key == "steps" {
+						steps.push(item);
+					}
+					if !rest.starts_with(',') {
+						break;
+					}
+					take(json, rest, ',')?;
+				}
+				take(json, rest, ']')?;
+			}
+			_ => {
+				token::<serde::de::IgnoredAny>(json, rest)?;
+			}
+		}
+		found.insert(key, offset);
+		if !rest.starts_with(',') {
+			break;
+		}
+		take(json, rest, ',')?;
 	}
-	None
+	take(json, rest, '}')?;
+	Ok(found)
+}
+
+fn take(json: &str, rest: &mut &str, ch: char) -> Result<()> {
+	*rest =
+		rest.strip_prefix(ch).ok_or_else(|| at(json, json.len() - rest.len(), &format!("expected {ch}")))?.trim_start();
+	Ok(())
+}
+
+fn token<T: serde::de::DeserializeOwned>(json: &str, rest: &mut &str) -> Result<T> {
+	let mut tokens = serde_json::Deserializer::from_str(rest).into_iter::<T>();
+	let value = tokens
+		.next()
+		.transpose()
+		.map_err(|e| at(json, json.len() - rest.len(), &e.to_string()))?
+		.ok_or_else(|| at(json, json.len(), "incomplete outline"))?;
+	*rest = rest[tokens.byte_offset()..].trim_start();
+	Ok(value)
 }
 
 pub fn parse(json: &str) -> Result<Outline> {
+	let mut steps = vec![];
+	let top = fields(json, "outline", &mut json.trim_start(), &mut steps)?;
 	let o: Outline = serde_json::from_str(json).map_err(|e| problem(OUTLINE, e.line(), e.column(), e.to_string()))?;
-	let invalid = |field: &str, message: &str| {
-		let at = key_offset(json, field).unwrap_or(0);
-		let mut lines = json[..at].split('\n');
-		let column = lines.next_back().unwrap().chars().count() + 1;
-		problem(OUTLINE, lines.count() + 1, column, message)
-	};
+	let invalid = |field: &str, message: &str| at(json, top[field], message);
 	if name_problem(&o.name).is_some() || o.name.chars().count() > 200 {
 		return Err(invalid("name", "expected a visible name on one line of at most 200 characters"));
 	}
@@ -44,6 +104,7 @@ pub fn parse(json: &str) -> Result<Outline> {
 		if !key(&n.name, 64)
 			|| !names.insert(&n.name)
 			|| n.kind == NeedType::Unknown
+			|| n.choices.len() > 50
 			|| n.about.as_ref().is_some_and(|a| a.chars().count() > 500)
 			|| !choices(&n.choices, n.kind == NeedType::Choice)
 		{
@@ -68,6 +129,23 @@ pub fn parse(json: &str) -> Result<Outline> {
 		return Err(invalid("commands", "expected distinct command names"));
 	}
 	for (i, s) in o.steps.iter().enumerate() {
+		let keys = &steps[i];
+		if let Some(&offset) = keys.get("gives")
+			&& (s.kind != StepKind::Work || s.gives.len() > 30)
+		{
+			return Err(at(json, offset, "only work can have gives, with at most 30 outputs"));
+		}
+		if s.kind == StepKind::Decide {
+			if !s.release.as_ref().is_some_and(|label| s.options.contains(label)) {
+				return Err(at(
+					json,
+					*keys.get("release").unwrap_or(&keys["kind"]),
+					"release must name one of the decision options",
+				));
+			}
+		} else if let Some(&offset) = keys.get("release") {
+			return Err(at(json, offset, "only decisions can have release"));
+		}
 		let mut outputs = BTreeSet::new();
 		if s.number as usize != i + 1
 			|| s.name.chars().count() > 200
@@ -130,11 +208,14 @@ pub fn role(o: &Outline, name: &str) -> u32 {
 
 fn value(v: &str, variant: &str, required: bool, choices: usize) -> String {
 	let mut test = format!("{v} is {variant}");
-	if choices > 0 {
+	if variant == "Number" {
+		let max = guild_contract_kit::wire::MAX_NUMBER;
+		test = format!("({v} matches Val::Number(x) && -{max} <= x <= {max})");
+	} else if choices > 0 {
 		test = format!("({v} matches Val::Choice(c) && 1 <= c <= {choices})");
 	}
-	if !required && variant != "Hidden" {
-		test = format!("({test} || {v} is Hidden)");
+	if !required {
+		test = format!("({test} || {v} is Absent)");
 	}
 	test
 }
@@ -145,13 +226,77 @@ fn any(cases: Vec<String>) -> String {
 
 // Only the kit's closed set of phase names can carry data. Give every
 // other display name a numeric variant, keeping user text out of Rust.
-fn phase(s: &StateOutline) -> String {
-	match s.name.as_str() {
-		"Planning" | "Building" | "Checking" | "Repairing" | "Deciding" | "Merging" | "Asking" | "Done" | "Stopped" => {
-			s.name.clone()
-		}
-		_ => format!("State{}", s.number),
+const PHASES: &[&str] =
+	&["Planning", "Building", "Checking", "Repairing", "Deciding", "Merging", "Asking", "Done", "Stopped"];
+
+pub fn phase(s: &StateOutline) -> String {
+	if PHASES.contains(&s.name.as_str()) { s.name.clone() } else { format!("State{}", s.number) }
+}
+
+// The history model names steps by their purpose. Bind them by phase and
+// kind, independently of display labels, author code and declaration order.
+pub fn release(step: &StepOutline) -> u32 {
+	(step.options.iter().position(|v| Some(v) == step.release.as_ref()).unwrap() + 1) as u32
+}
+
+pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
+	let state = |name: &str| o.states.iter().find(|s| s.name == name);
+	let code = state("Planning").is_some() || state("Merging").is_some();
+	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
+		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
 	}
+	let mut used = BTreeSet::new();
+	let mut fields = String::new();
+	for (field, name, kind, code_only) in [
+		("plan", "Planning", StepKind::Work, true),
+		("make", "Building", StepKind::Work, false),
+		("test", "Checking", StepKind::Check, true),
+		("review", "Checking", StepKind::Review, false),
+		("fix", "Repairing", StepKind::Work, false),
+		("vote", "Deciding", StepKind::Decide, false),
+		("merge", "Merging", StepKind::Work, true),
+		("ask", "Asking", StepKind::Decide, false),
+	] {
+		let (step, role) = if !code && code_only {
+			(0, 0)
+		} else {
+			let mut candidates = state(name)
+				.into_iter()
+				.flat_map(|s| &s.steps)
+				.map(|n| &o.steps[*n as usize - 1])
+				.filter(|s| s.kind == kind);
+			let Some(s) = candidates.next().filter(|s| candidates.next().is_none() && used.insert(s.number)) else {
+				return Err(problem(
+					OUTLINE,
+					1,
+					1,
+					format!("library promises need one distinct {kind:?} step in {name}"),
+				));
+			};
+			if field == "vote" {
+				fields.push_str(&format!("yes: {},\n", release(s)));
+				if let Some(p) = promises.iter_mut().find(|p| p.id == "person_said_yes") {
+					p.text = p.text.replace("{release}", s.release.as_deref().unwrap());
+				}
+			}
+			(s.number, s.role.as_ref().map_or(0, |r| role(o, r)))
+		};
+		if kind == StepKind::Check {
+			fields.push_str(&format!("test: Step({step}),\n"));
+		} else {
+			fields.push_str(&format!("{field}: (Step({step}), Role({role})),\n"));
+		}
+	}
+	Ok(format!(
+		"
+#[cfg(verus_only)]
+verus! {{
+pub open spec fn ids() -> Ids {{
+    Ids {{ code: {code}, {fields} }}
+}}
+}}
+"
+	))
 }
 
 pub fn generate(o: &Outline) -> (String, String) {
@@ -164,10 +309,10 @@ pub fn generate(o: &Outline) -> (String, String) {
 	for s in &o.states {
 		let name = phase(s);
 		let id = s.number;
-		let (ty, decode, pattern, encode) = match name.as_str() {
-			"Checking" => ("(Gate)", "(self.gate())", "(g)", "gate(&mut v, g);"),
-			"Deciding" | "Merging" => ("(OrderNo)", "(OrderNo(self.number()))", "(q)", "v.push(q.0);"),
-			_ => ("", "", "", ""),
+		let (ty, pattern, payload) = match name.as_str() {
+			"Checking" => ("(Gate)", "(g)", "Checking(g)"),
+			"Deciding" | "Merging" => ("(OrderNo)", "(q)", "Subject(q)"),
+			_ => ("", "", "Plain"),
 		};
 		for step in &s.steps {
 			states.push(format!("p == {id} && s.0 == {step}"));
@@ -178,8 +323,24 @@ pub fn generate(o: &Outline) -> (String, String) {
 		let field = if ty.is_empty() { "" } else { "(_)" };
 		numbers.push_str(&format!("Phase::{name}{field} => {id}u32,\n"));
 		variants.push_str(&format!("    {name}{ty},\n"));
-		read.push_str(&format!("            {id} => Phase::{name}{decode},\n"));
-		write.push_str(&format!("        Phase::{name}{pattern} => {{ v.push({id}); {encode} }}\n"));
+		read.push_str(&format!("            ({id}, Payload::{payload}) => Phase::{name}{pattern},\n"));
+		write.push_str(&format!("        Phase::{name}{pattern} => ({id}, Payload::{payload}),\n"));
+	}
+	// Keep the model's vocabulary even for partial outlines. No absent
+	// phase has a wire number or a constructor in the author's language.
+	for name in PHASES {
+		if !o.states.iter().any(|s| s.name == *name) {
+			let ty = match *name {
+				"Checking" => "(Gate)",
+				"Deciding" | "Merging" => "(OrderNo)",
+				_ => "",
+			};
+			variants.push_str(&format!("    {name}{ty},\n"));
+		}
+	}
+	if !PHASES.iter().all(|name| o.states.iter().any(|s| s.name == *name)) {
+		numbers.push_str("_ => 0u32,\n");
+		write.push_str("_ => unreachable!(),\n");
 	}
 	let mut valid = vec![format!("n.values@.len() == {}", o.needs.len())];
 	for (i, n) in o.needs.iter().enumerate() {

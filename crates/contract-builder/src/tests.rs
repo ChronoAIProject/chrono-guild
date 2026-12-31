@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::fs;
 
 use guild_contract::contracts::{ExampleKind, NodeKind, NodeOutcome};
 use tempfile::TempDir;
@@ -7,16 +7,12 @@ use wasmparser::{Operator, Parser, Payload};
 use super::*;
 
 const CONTRACTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts");
-fn example() -> Result<Artifact> {
-	build_with(&Path::new(CONTRACTS).join("builder/tests/small"), &library())
+fn example() -> BuildResult<Artifact> {
+	build(&Path::new(CONTRACTS).join("builder/tests/small"))
 }
 
 const JSON: &str = include_str!("../../../contracts/builder/tests/small/outline.json");
 const RUST: &str = include_str!("../../../contracts/builder/tests/small/contract.rs");
-
-fn library() -> PathBuf {
-	Path::new(CONTRACTS).join("builder/tests/library")
-}
 
 fn source_dir(outline: &str, rust: &str) -> TempDir {
 	let dir = tempfile::tempdir().unwrap();
@@ -26,7 +22,7 @@ fn source_dir(outline: &str, rust: &str) -> TempDir {
 }
 
 fn rejected(dir: &TempDir, expected: (&str, u32, u32)) {
-	let problem = build(dir.path(), &library()).err().unwrap().remove(0);
+	let Err(BuildError::Refused(problem)) = build(dir.path()) else { panic!("expected refusal") };
 	assert_eq!((problem.file.as_str(), problem.line, problem.column), expected);
 }
 
@@ -115,7 +111,7 @@ fn duplicate_promise() {
 #[test]
 fn refusal_has_problems_before_library_or_compiler_lookup() {
 	let dir = source_dir(JSON, "// promise test A claim\nunsafe fn bad() {}");
-	let artifact = build_with(dir.path(), &dir.path().join("absent")).unwrap();
+	let artifact = build(dir.path()).unwrap();
 	let record = artifact.version;
 	assert_eq!(record.state, VersionState::Refused);
 	assert_eq!(record.problems[0].line, 2);
@@ -173,11 +169,16 @@ fn built(artifact: Artifact) -> (ContractVersion, Vec<u8>) {
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
 	assert_eq!(v.hash, "ba9a3a06296883e90d53dd6aa003164899a76057c0f1f7f92b23c59e29f4bd79");
+	assert_eq!(digest(&wasm), "c4ad662ec6d4162b0e1ccf2694d11537d578cd980bbb11fa230852a83324f579");
 	inspect(&wasm);
 	let (again, bytes) = built(example().unwrap());
 	assert_eq!(wasm, bytes);
+	let library = &v.build.as_ref().unwrap().library;
+	assert_eq!(library, &again.build.as_ref().unwrap().library);
+	assert!(library.len() < 100);
+
 	assert_eq!(v.examples, again.examples);
-	assert!(v.proven && v.promises[0].proven);
+	assert!(!v.proven && !v.promises[0].proven);
 	assert_eq!(v.examples.len(), 2);
 	for e in &v.examples {
 		let good = e.example == ExampleKind::AllGood;
@@ -196,7 +197,7 @@ fn same_source_same_module_and_two_real_runs() {
 
 fn changed(source: &str) -> Artifact {
 	let dir = source_dir(JSON, source);
-	build_with(dir.path(), &library()).unwrap()
+	build(dir.path()).unwrap()
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn only_a_matching_checked_proof_counts() {
 	let (v, _) = built(changed(&format!("// promise absent A second claim\n{RUST}")));
-	assert!(!v.proven && !v.promises[0].proven && v.promises[1].proven);
+	assert!(!v.proven && !v.promises[0].proven && !v.promises[1].proven);
 	let (v, _) = built(changed(&RUST.replace("// promise ", "// ")));
 	assert!(!v.proven && v.promises.is_empty());
 }
@@ -270,7 +271,7 @@ fn full_outline_and_many_arms() {
 		.replace("rounds: s.rounds", &format!("rounds: rounds(match e.issued {{ {arms} _ => 0 }})"));
 	let rust = format!("{rust}{}", " ".repeat(96 * 1024 - json.len() - rust.len()));
 	let dir = source_dir(&json, &rust);
-	let (_, wasm) = built(build_with(dir.path(), &library()).unwrap());
+	let (_, wasm) = built(build(dir.path()).unwrap());
 	inspect(&wasm);
 }
 
@@ -297,7 +298,8 @@ fn tables_use_the_wire_indices_and_types() {
 	]);
 	let steps = o["steps"].as_array_mut().unwrap();
 	steps.push(json!({"number":3,"name":"Test","kind":"check","run":"test"}));
-	steps.push(json!({"number":4,"name":"Vote","kind":"decide","role":"reader","options":["yes","no"]}));
+	steps
+		.push(json!({"number":4,"name":"Vote","kind":"decide","role":"reader","options":["yes","no"],"release":"yes"}));
 	let rust = RUST.replace(
 		"pub proof fn one_order",
 		"
@@ -307,12 +309,13 @@ pub proof fn tables()
         command(Step(3)) == 2, human(Role(2)), owners(Role(2)), excludes(Role(2), Role(1)),
         choice(Step(4), 2), !choice(Step(4), 3), !choice(Step(4), 0),
         output(Step(1), seq![Val::Choice(1), Val::Number(0), Val::Flag(false), Val::Hidden]),
+        !output(Step(1), seq![Val::Choice(1), Val::Number(9007199254740992), Val::Flag(false), Val::Hidden]),
         !output(Step(1), seq![Val::Choice(3), Val::Number(0), Val::Flag(false), Val::Hidden]),
 {}
 pub proof fn one_order",
 	);
 	let dir = source_dir(&o.to_string(), &rust);
-	let (v, _) = built(build_with(dir.path(), &library()).unwrap());
+	let (v, _) = built(build(dir.path()).unwrap());
 	assert_eq!(v.examples[0].needs["color"], "red");
 }
 
@@ -331,7 +334,7 @@ fn phase_names_are_data() {
 	let o = outline::parse(&JSON.replace("Building", "}; unsafe fn f() {")).unwrap();
 	let (logic, adapter) = outline::generate(&o);
 	assert!(logic.contains("State1,"));
-	assert!(adapter.contains("1 => Phase::State1"));
+	assert!(adapter.contains("(1, Payload::Plain) => Phase::State1"));
 	assert!(!logic.contains("unsafe fn") && !adapter.contains("unsafe fn"));
 }
 
@@ -344,7 +347,7 @@ fn examples_check_state_and_step_limits() {
 		("\"steps\":3", "\"steps\":2", "step limit"),
 	] {
 		let dir = source_dir(&JSON.replace(from, to), RUST);
-		let artifact = build_with(dir.path(), &library()).unwrap();
+		let artifact = build(dir.path()).unwrap();
 		assert!(artifact.module.is_none());
 		assert!(artifact.version.problems[0].text.contains(expected), "{:?}", artifact.version.problems);
 	}
@@ -354,4 +357,271 @@ fn examples_check_state_and_step_limits() {
 fn invalid_step_points_at_the_steps_table() {
 	let p = outline::parse(&JSON.replace("\"role\":\"reader\"", "\"role\":\"stranger\"")).unwrap_err();
 	assert_eq!((p.line, p.column), (6, 3));
+}
+
+#[test]
+fn library_claims_have_the_library_sentence() {
+	let p = promises("// promise start_order").unwrap();
+	assert!(p[0].text.contains("first"));
+	assert!(promises("// promise start_order Something else.").is_err());
+}
+
+#[test]
+fn reserved_names_cannot_be_defined() {
+	for name in ["certified", "human", "claim_start_order", "encode_event", "ids", "r#history", "Order"] {
+		let rust = RUST.replace("fn one_order", &format!("fn {name}"));
+		assert!(syntax::parse(&rust).is_err(), "{name}");
+	}
+}
+
+#[test]
+fn proof_without_a_postcondition_cannot_help() {
+	let rust = RUST.replace("ensures r.t[0].orders@.len() == 1,", "");
+	assert!(syntax::parse(&rust).unwrap().claims.is_empty());
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn weaker_custom_statement_does_not_certify_the_sentence() {
+	let rust = RUST.replace("== 1", "<= 1");
+	let (v, _) = built(changed(&rust));
+	assert!(!v.proven && !v.promises[0].proven);
+	assert_eq!(v.promises[0].text, "The first turn issues one order.");
+}
+
+#[test]
+fn unknown_fields_point_to_the_key_at_every_depth() {
+	for anchor in [
+		"\"name\": \"Read",
+		"\"name\":\"draft",
+		"\"name\":\"writer",
+		"\"steps\":3",
+		"\"number\":1,\"name\":\"Write",
+		"\"name\":\"result",
+		"\"number\":1,\"name\":\"Building",
+		"\"to\":2",
+	] {
+		let json = JSON
+			.replace("\"role\":\"writer\"", "\"role\":\"writer\",\"gives\":[{\"name\":\"result\",\"type\":\"text\"}]");
+		let (prefix, _) = json.split_once(anchor).unwrap();
+		let json = json.replacen(anchor, &format!("\n    \"nevr\":[],{anchor}"), 1);
+		let p = outline::parse(&json).unwrap_err();
+		assert_eq!((p.file.as_str(), p.line, p.column), (source::OUTLINE, prefix.split('\n').count() as u32 + 1, 5));
+		assert!(p.text.contains("nevr"));
+	}
+}
+
+#[test]
+fn gives_only_on_work_and_at_most_thirty() {
+	use serde_json::json;
+	let mut o: serde_json::Value = serde_json::from_str(JSON).unwrap();
+	let outputs: Vec<_> = (1..=31).map(|i| json!({"name":format!("field{i}"),"type":"text"})).collect();
+	o["steps"][0]["gives"] = json!(outputs);
+	assert!(outline::parse(&o.to_string()).is_err());
+	o["steps"][0]["gives"] = json!(outputs[..30]);
+	outline::parse(&o.to_string()).unwrap();
+	o["commands"] = json!(["test"]);
+	for step in [
+		json!({"kind":"review","role":"reader"}),
+		json!({"kind":"decide","role":"reader","options":["yes"],"release":"yes"}),
+		json!({"kind":"check","run":"test"}),
+	] {
+		let s = &mut o["steps"][1];
+		*s = step;
+		s["number"] = json!(2);
+		s["name"] = json!("Step");
+		outline::parse(&o.to_string()).unwrap();
+		for gives in [json!([]), json!(outputs[..1])] {
+			o["steps"][1]["gives"] = gives;
+			assert!(outline::parse(&o.to_string()).is_err());
+		}
+	}
+}
+
+// These programs stop after the first draft or build. The outlines exercise
+// both shapes of the shared model without implementing either workflow.
+fn phases(code: bool) -> (String, String) {
+	use serde_json::json;
+	let mut steps = vec![];
+	let mut states = vec![];
+	for (name, kinds) in [
+		("Planning", &["work"][..]),
+		("Building", &["work"]),
+		("Checking", if code { &["check", "review"][..] } else { &["review"] }),
+		("Repairing", &["work"]),
+		("Deciding", &["decide"]),
+		("Merging", &["work"]),
+		("Asking", &["decide"]),
+		("Done", &[]),
+		("Stopped", &[]),
+	] {
+		if !code && matches!(name, "Planning" | "Merging") {
+			continue;
+		}
+		let mut here = vec![];
+		for &kind in kinds {
+			let n = steps.len() + 1;
+			let mut step = json!({"number":n,"name":name,"kind":kind});
+			if kind == "check" {
+				step["run"] = json!("test");
+			} else {
+				step["role"] = json!("writer");
+			}
+			if kind == "decide" {
+				step["options"] = json!(["No", "Yes"]);
+				step["release"] = json!("Yes");
+			}
+			steps.push(step);
+			here.push(n);
+		}
+		let next = match name {
+			"Planning" => json!([{"to":2}]),
+			"Building" => json!([{"to":if code {9} else {7}}]),
+			_ => json!([]),
+		};
+		states.push(json!({"name":name,"number":states.len()+1,"steps":here,"next":next}));
+	}
+	let mut o: serde_json::Value = serde_json::from_str(JSON).unwrap();
+	o["commands"] = json!(["test"]);
+	o["states"] = json!(states);
+	o["steps"] = json!(steps);
+	let mut rust = include_str!("../../../contracts/builder/tests/phases/contract.rs").to_string();
+	if code {
+		rust = rust
+			.replace("Phase::Building", "Phase::Planning")
+			.replace(
+				"return Turn { state: State { phase: Phase::Planning",
+				"return Turn { state: State { phase: Phase::Building",
+			)
+			.replace("if false", "if true");
+	}
+	(o.to_string(), rust)
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn both_phase_sets_prove_the_library_start_order() {
+	for code in [false, true] {
+		let (outline, rust) = phases(code);
+		let dir = source_dir(&outline, &rust);
+		let (v, _) = built(build(dir.path()).unwrap());
+		assert_eq!(v.outline.states.len(), if code { 9 } else { 7 });
+		assert!(v.proven && v.promises[0].proven);
+		assert_eq!(v.promises[0].text, sentence("start_order").unwrap());
+		assert_eq!(v.examples[0].graph.nodes.len(), if code { 4 } else { 3 });
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn empty_lemma_leaves_the_library_promise_unproven() {
+	let (outline, rust) = phases(false);
+	let rust = rust.replace("ensures claim_start_order(model(), ids(), r, i),", "");
+	let dir = source_dir(&outline, &rust);
+	let (v, _) = built(build(dir.path()).unwrap());
+	assert!(!v.proven && !v.promises[0].proven);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
+	let (outline, rust) = phases(false);
+	let rust = rust
+		.replace("a.len() == 1", "a.len() <= 1")
+		.replace("ensures claim_start_order(model(), ids(), r, i),", "ensures r.t[0].orders@.len() <= 1,");
+	let dir = source_dir(&outline, &rust);
+	let v = build(dir.path()).unwrap().version;
+	assert_eq!(v.state, VersionState::Refused);
+	assert!(!v.proven && !v.promises[0].proven);
+	assert_eq!(v.problems[0].file, "outline.rs");
+	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
+}
+
+#[test]
+fn narrow_types_proof_options_and_blocks() {
+	for (from, to, expected) in [
+		("let mut orders =", "let x: f64 = 1; let mut orders =", (28, 12)),
+		("let mut orders =", "let x: String = 1; let mut orders =", (28, 12)),
+		("let mut orders =", "let x: Box<u32> = 1; let mut orders =", (28, 12)),
+		("let mut orders =", "'block: {}; let mut orders =", (28, 5)),
+		("== 1,\n{}", "== 1,\n{ assert(true) by(bit_vector); }", (21, 3)),
+		("== 1,\n{}", "== 1,\n{ assert(true) by(anything); }", (21, 3)),
+		("ensures initial(n, out)", "ensures initial(n, out) no_unwind", (25, 5)),
+		("ensures initial(n, out)", "ensures initial(n, out) opens_invariants none", (25, 5)),
+		("ensures initial(n, out)", "ensures initial(n, out) returns out", (25, 5)),
+		("use crate::kit", "pub use crate::kit", (3, 5)),
+		("use vstd", "use ::vstd", (2, 1)),
+		("pub fn start", "pub(crate) fn start", (27, 1)),
+		(
+			"pub fn start",
+			"#[cfg_attr(verus_only, verus_verify(dual_spec(a)))]\n#[cfg_attr(verus_only, verus_verify(dual_spec(b)))]\npub fn start",
+			(28, 1),
+		),
+	] {
+		let rust = RUST.replacen(from, to, 1);
+		assert_ne!(rust, RUST);
+		let p = syntax::parse(&rust).err().unwrap_or_else(|| panic!("accepted {to}"));
+		assert_eq!(p.file, PROGRAM);
+		assert_eq!((p.line, p.column), expected, "{to} {p:?}");
+	}
+}
+
+#[test]
+fn release_is_a_label_from_this_decision() {
+	use serde_json::json;
+	let (json, _) = phases(false);
+	let mut o: serde_json::Value = serde_json::from_str(&json).unwrap();
+	let vote = 3;
+	assert_eq!(o["steps"][vote]["kind"], "decide");
+	for value in [json!("yes"), json!("Unknown"), json!(null)] {
+		o["steps"][vote]["release"] = value;
+		assert!(outline::parse(&o.to_string()).is_err());
+	}
+	o["steps"][vote].as_object_mut().unwrap().remove("release");
+	assert!(outline::parse(&o.to_string()).is_err());
+	o["steps"][vote]["release"] = json!("Yes");
+	o["steps"][0]["release"] = json!("Yes");
+	assert!(outline::parse(&o.to_string()).is_err());
+	let text = outline::parse(&json).unwrap();
+	let mut promises = promises("// promise person_said_yes\n// promise test_before_merge").unwrap();
+	assert!(outline::ids(&text, &mut promises).is_err());
+	promises.pop();
+	let ids = outline::ids(&text, &mut promises).unwrap();
+	assert!(ids.contains("yes: 2"));
+	assert!(promises[0].text.contains("“Yes”"));
+}
+
+#[test]
+fn proof_identity_changes_with_a_generated_predicate() {
+	let o = outline::parse(JSON).unwrap();
+	let (model, adapter) = outline::generate(&o);
+	let hash = |logic: &str, wire: &str, adapter: &str| {
+		tools::identity(&[("wire.rs", wire), ("outline.rs", logic), (PROGRAM, RUST)], adapter)
+	};
+	let base = hash(&model, WIRE, &adapter);
+	let changed = model.replace("r.0 == 2 && t.0 == 1", "r.0 == 2 && t.0 == 2");
+	assert_ne!(base, hash(&changed, WIRE, &adapter));
+	assert_ne!(base, hash(&model, "", &adapter));
+	assert_ne!(base, hash(&model, WIRE, ""));
+	assert!(base.len() < 100);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release"]
+fn the_kit_checks_concrete_histories() {
+	let dir = tempfile::tempdir().unwrap();
+	let root = dir.path();
+	let kit_root = include_str!("../../guild-contract-kit/src/lib.rs");
+	fs::write(root.join("lib.rs"), format!("{kit_root}\npub mod claims;\n")).unwrap();
+	for (file, text) in [
+		("kit.rs", KIT),
+		("state.rs", STATE),
+		("trace.rs", TRACE),
+		("wire.rs", WIRE),
+		("validate.rs", VALIDATE),
+		("claims.rs", include_str!("../../guild-contract-kit/tests/proofs/claims.rs")),
+	] {
+		fs::write(root.join(file), text).unwrap();
+	}
+	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default()).unwrap();
 }

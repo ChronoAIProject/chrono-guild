@@ -107,8 +107,12 @@ jobs:
       - run: python3 scripts/check_deployment.py --mock restart runner viewer key
 
   proofs:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

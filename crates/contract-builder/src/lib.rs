@@ -6,7 +6,7 @@ mod source;
 mod syntax;
 mod tools;
 
-use std::{fs, path::Path};
+use std::{io, path::Path};
 
 use guild_contract::{
 	common::{Actor, Timestamp},
@@ -18,9 +18,35 @@ use source::{PROGRAM, digest};
 
 pub use source::source_hash;
 
-const ROOT: &str = "pub mod kit;\npub mod trace;\npub mod contract;\npub mod outline;\n";
+const KIT: &str = include_str!("../../guild-contract-kit/src/kit.rs");
+const STATE: &str = include_str!("../../guild-contract-kit/src/state.rs");
+const TRACE: &str = include_str!("../../guild-contract-kit/src/trace.rs");
+const WIRE: &str = include_str!("../../guild-contract-kit/src/wire.rs");
+const VALIDATE: &str = include_str!("../../guild-contract-kit/src/validate.rs");
+const ROOT: &str = "#![cfg_attr(verus_only, feature(proc_macro_hygiene))]\npub mod kit;\npub mod state;\npub mod trace;\npub mod wire;\npub mod validate;\npub mod contract;\npub mod outline;\n";
 
 type Result<T> = std::result::Result<T, Problem>;
+
+/// A refusal before a version can be assembled, or a failure of the build environment.
+#[derive(Debug)]
+pub enum BuildError {
+	Refused(Problem),
+	Tool(io::Error),
+}
+
+impl From<Problem> for BuildError {
+	fn from(p: Problem) -> Self {
+		Self::Refused(p)
+	}
+}
+
+impl From<io::Error> for BuildError {
+	fn from(e: io::Error) -> Self {
+		Self::Tool(e)
+	}
+}
+
+type BuildResult<T> = std::result::Result<T, BuildError>;
 
 fn problem(file: &str, line: usize, column: usize, text: impl AsRef<str>) -> Problem {
 	Problem {
@@ -45,11 +71,7 @@ pub struct Artifact {
 
 /// Build a repository contract with a trusted repository library. Before
 /// there is a valid outline a refusal can carry only the list of problems.
-pub fn build(dir: &Path, library: &Path) -> std::result::Result<Artifact, Vec<Problem>> {
-	build_with(dir, library).map_err(|p| vec![p])
-}
-
-fn build_with(dir: &Path, library: &Path) -> Result<Artifact> {
+pub fn build(dir: &Path) -> BuildResult<Artifact> {
 	let pair = source::pair(dir)?;
 	let mut version = ContractVersion {
 		contract_id: None,
@@ -67,9 +89,10 @@ fn build_with(dir: &Path, library: &Path) -> Result<Artifact> {
 		published_at: Timestamp(jiff::Timestamp::now()),
 		approval: None,
 	};
-	let module = match compile(&pair, library, &mut version) {
+	let module = match compile(&pair, &mut version) {
 		Ok(bytes) => Some(bytes),
-		Err(p) => {
+		Err(BuildError::Tool(e)) => return Err(e.into()),
+		Err(BuildError::Refused(p)) => {
 			version.problems.push(p);
 			None
 		}
@@ -80,11 +103,23 @@ fn build_with(dir: &Path, library: &Path) -> Result<Artifact> {
 	Ok(Artifact { outline_sha256, contract_sha256, version, module })
 }
 
+fn sentence(id: &str) -> Option<&'static str> {
+	TRACE
+		.lines()
+		.filter_map(|line| line.strip_prefix("// promise ")?.split_once(' '))
+		.find_map(|(name, text)| (name == id).then_some(text))
+}
+
 fn promises(text: &str) -> Result<Vec<Promise>> {
 	let mut promises = Vec::<Promise>::new();
 	for (i, line) in text.lines().enumerate() {
 		if let Some(claim) = line.strip_prefix("// promise ") {
-			let (id, description) = claim.split_once(' ').unwrap_or(("", ""));
+			let (id, supplied) = claim.trim_end().split_once(' ').unwrap_or((claim.trim_end(), ""));
+			let description = match sentence(id) {
+				Some(text) if supplied.is_empty() => text,
+				Some(_) => return Err(problem(PROGRAM, i + 1, 1, "use only the id for a library promise")),
+				None => supplied,
+			};
 			if !outline::identifier(id)
 				|| promises.iter().any(|p| p.id == id)
 				|| description.trim().is_empty()
@@ -94,7 +129,7 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 					PROGRAM,
 					i + 1,
 					1,
-					"expected a unique promise id and a description of 1–300 characters",
+					"expected a unique library id or a new id with a description of 1–300 characters",
 				));
 			}
 			promises.push(Promise { id: id.into(), text: description.into(), proven: false });
@@ -103,12 +138,16 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 	Ok(promises)
 }
 
-fn compile(pair: &Source, library: &Path, v: &mut ContractVersion) -> Result<Vec<u8>> {
+fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 	v.promises = promises(&pair.rust)?;
 	let names = syntax::parse(&pair.rust)?;
+	names.check_phases(&v.outline)?;
 	let (mut generated, adapter) = outline::generate(&v.outline);
 	// Requiring a call for an arbitrary valid prefix prevents a proof
 	// with stronger (possibly impossible) premises from certifying a claim.
+	if v.promises.iter().any(|p| sentence(&p.id).is_some()) {
+		generated.push_str(&outline::ids(&v.outline, &mut v.promises)?);
+	}
 	for p in &v.promises {
 		let id = &p.id;
 		if let Some(arity) = names.claims.get(id) {
@@ -116,7 +155,12 @@ fn compile(pair: &Source, library: &Path, v: &mut ContractVersion) -> Result<Vec
 				0 => "",
 				1 => "r",
 				2 => "r,i",
-				_ => return Err(problem(PROGRAM, 1, 1, "a promise proof takes (), (Trace) or (Trace, int)")),
+				_ => return Err(problem(PROGRAM, 1, 1, "a promise proof takes (), (Trace) or (Trace, int)").into()),
+			};
+			let post = if sentence(id).is_some() {
+				format!("ensures crate::trace::claim_{id}(model(), ids(), r, i),")
+			} else {
+				String::new()
 			};
 			generated.push_str(&format!(
 				"
@@ -124,6 +168,7 @@ fn compile(pair: &Source, library: &Path, v: &mut ContractVersion) -> Result<Vec
 verus! {{
 pub proof fn check_{id}(r: Trace, i: int)
     requires history(model(), r), 0 <= i < r.t.len(),
+    {post}
 {{
     contract::{id}({args});
 }}
@@ -132,17 +177,19 @@ pub proof fn check_{id}(r: Trace, i: int)
 			));
 		}
 	}
-	let read = |name: &str| {
-		fs::read_to_string(library.join(name))
-			.map_err(|e| problem(name, 1, 1, format!("could not read the contract library: {e}")))
-	};
-	let kit = read("kit.rs")?;
-	let trace = read("trace.rs")?;
-	let files =
-		[("lib.rs", ROOT), ("kit.rs", &kit), ("trace.rs", &trace), ("outline.rs", &generated), (PROGRAM, &pair.rust)];
+	let files = [
+		("lib.rs", ROOT),
+		("kit.rs", KIT),
+		("state.rs", STATE),
+		("trace.rs", TRACE),
+		("wire.rs", WIRE),
+		("validate.rs", VALIDATE),
+		("outline.rs", &generated),
+		(PROGRAM, &pair.rust),
+	];
 	let module = tools::Tools::installed()?.module(&files, &adapter, &names)?;
 	let error = |e: program_engine::Error| problem(PROGRAM, 1, 1, format!("module rejected by the engine: {e}"));
-	let engine = Engine::new().map_err(error)?;
+	let engine = Engine::new().map_err(io::Error::other)?;
 	let loaded = engine.load(&module).map_err(error)?;
 	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;
 	v.build = Some(BuildRecord {
@@ -150,12 +197,12 @@ pub proof fn check_{id}(r: Trace, i: int)
 		module_sha256: hex::encode(loaded.sha256()),
 		compiler: format!("rustc {}", tools::RUST),
 		verus: tools::VERUS.into(),
-		library: format!("{}+{}", env!("CARGO_PKG_VERSION"), digest(format!("{kit}\0{trace}").as_bytes())),
+		library: tools::identity(&files, &adapter),
 		built_by: Actor::System,
 		built_at: Timestamp(jiff::Timestamp::now()),
 	});
 	for promise in &mut v.promises {
-		promise.proven = names.claims.contains_key(&promise.id);
+		promise.proven = sentence(&promise.id).is_some() && names.claims.contains_key(&promise.id);
 	}
 	v.proven = !v.promises.is_empty() && v.promises.iter().all(|p| p.proven);
 	v.state = VersionState::Built;

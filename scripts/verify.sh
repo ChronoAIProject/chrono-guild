@@ -42,6 +42,6 @@ cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
 
 # Use the very same verifier and checksum for the generated logical crate.
 if [ "${1:-}" = "--contracts" ]; then
-    VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder --lib -- \
+    VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
         --include-ignored --test-threads 1 --nocapture
 fi

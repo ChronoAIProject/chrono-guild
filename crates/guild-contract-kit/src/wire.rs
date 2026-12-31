@@ -1,4 +1,4 @@
-//! An event or turn occupies one whole frame of little-endian words.
+//! Each input and output occupies one whole frame of little-endian words.
 //! Encoders return `None` if the frame exceeds [`MAX_BYTES`]. Decoders also reject
 //! unknown tags, out-of-range fields, missing data and trailing bytes.
 
@@ -6,6 +6,13 @@
 use vstd::prelude::*;
 
 use crate::kit::*;
+
+/// Store this with the module and history when starting a run.
+#[cfg_attr(verus_only, verus_verify)]
+pub const FORMAT_VERSION: u64 = 1;
+
+#[cfg_attr(verus_only, verus_verify)]
+pub const MAX_NUMBER: i64 = 9_007_199_254_740_991;
 
 /// The engine accepts at most 64 KiB in either direction.
 #[cfg_attr(verus_only, verus_verify)]
@@ -78,6 +85,22 @@ fn read_u32(b: &[u8], at: &mut usize) -> Option<u32> {
 }
 
 #[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(n) ==> n > 0 && *final(at) == *old(at) + 8 && *final(at) <= b.len()
+		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + le(n as u64)
+))]
+fn read_id(b: &[u8], at: &mut usize) -> Option<u32> {
+	let x = read_u32(b, at)?;
+	if x == 0 { None } else { Some(x) }
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o is Some ==> n > 0 && final(b).len() <= MAX_BYTES && final(b)@ == old(b)@ + le(n as u64)
+))]
+fn write_id(b: &mut Vec<u8>, n: u32) -> Option<()> {
+	if n == 0 { None } else { write_word(b, n as u64) }
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
 	ensures o matches Some(flag) ==> *final(at) == *old(at) + 8 && *final(at) <= b.len()
 		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + le(flag as u64)
 ))]
@@ -113,12 +136,21 @@ pub open spec fn value_bytes(v: Val) -> Seq<u8> {
 		Val::Flag(f) => le(1) + le(f as u64),
 		Val::Choice(c) => le(2) + le(c as u64),
 		Val::Hidden => le(3),
+		Val::Absent => le(4),
 	}
+}
+
+pub open spec fn values_bytes(v: Seq<Val>) -> Seq<u8> {
+	le(v.len() as u64) + fields(v, |x| value_bytes(x))
+}
+
+pub open spec fn state_bytes(s: Seq<u64>) -> Seq<u8> {
+	le(s.len() as u64) + fields(s, |x| le(x))
 }
 
 pub open spec fn event_bytes(e: Event) -> Seq<u8> {
 	le(e.order.0 as u64) + le(e.issued as u64) + match e.what {
-		What::Worked { values } => le(0) + le(values.len() as u64) + fields(values@, |x| value_bytes(x)),
+		What::Worked { values } => le(0) + values_bytes(values@),
 		What::Checked { of, passed } => le(1) + le(of.0 as u64) + le(passed as u64),
 		What::Reviewed { of, approved, by } => le(2) + le(of.0 as u64) + le(approved as u64) + le(by.0 as u64),
 		What::Decided { choice, by } => le(3) + le(choice as u64) + le(by.0 as u64),
@@ -133,6 +165,9 @@ pub open spec fn event_bytes(e: Event) -> Seq<u8> {
 fn write_value(b: &mut Vec<u8>, v: &Val) -> Option<()> {
 	match *v {
 		Val::Number(n) => {
+			if !(-MAX_NUMBER..=MAX_NUMBER).contains(&n) {
+				return None;
+			}
 			write_word(b, 0)?;
 			write_word(b, n as u64)
 		}
@@ -142,9 +177,10 @@ fn write_value(b: &mut Vec<u8>, v: &Val) -> Option<()> {
 		}
 		Val::Choice(c) => {
 			write_word(b, 2)?;
-			write_word(b, c as u64)
+			write_id(b, c)
 		}
 		Val::Hidden => write_word(b, 3),
+		Val::Absent => write_word(b, 4),
 	}
 }
 
@@ -158,117 +194,270 @@ fn read_value(b: &[u8], at: &mut usize) -> Option<Val> {
 			let x = read_word(b, at)?;
 			#[cfg(verus_only)]
 			proof! { assert((x as i64) as u64 == x) by(bit_vector); }
+			if !(-MAX_NUMBER..=MAX_NUMBER).contains(&(x as i64)) {
+				return None;
+			}
 			Val::Number(x as i64)
 		}
 		1 => Val::Flag(read_flag(b, at)?),
-		2 => Val::Choice(read_u32(b, at)?),
+		2 => Val::Choice(read_id(b, at)?),
 		3 => Val::Hidden,
+		4 => Val::Absent,
 		_ => return None,
 	})
 }
 
 #[cfg_attr(verus_only, verus_spec(o =>
-	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == event_bytes(*e)
+	ensures o is Some ==> final(b).len() <= MAX_BYTES && final(b)@ == old(b)@ + values_bytes(values@)
+))]
+fn write_values(b: &mut Vec<u8>, values: &[Val]) -> Option<()> {
+	write_word(b, values.len() as u64)?;
+	let mut i = 0;
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			i <= values.len(),
+			b.len() <= MAX_BYTES,
+			b@ == old(b)@ + le(values.len() as u64)
+				+ fields(values@.take(i as int), |x| value_bytes(x)),
+		decreases values.len() - i,
+	))]
+	while i < values.len() {
+		write_value(b, &values[i])?;
+		#[cfg(verus_only)]
+		proof! {
+			assert(values@.take(i + 1).drop_last() =~= values@.take(i as int));
+			assert(values@.take(i + 1).last() == values@[i as int]);
+		}
+		i += 1;
+	}
+	#[cfg(verus_only)]
+	proof! {
+		assert(values@.take(i as int) =~= values@);
+	}
+	Some(())
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(x) ==> *final(at) <= b.len()
+		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + values_bytes(x@)
+))]
+fn read_values(b: &[u8], at: &mut usize) -> Option<Vec<Val>> {
+	let n = read_count(b, at)?;
+	let mut values = Vec::new();
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			values.len() <= n, *at <= b.len(),
+			b@.take(*at as int) == b@.take(*old(at) as int)
+				+ le(n as u64) + fields(values@, |x| value_bytes(x)),
+		decreases n - values.len(),
+	))]
+	while values.len() < n {
+		let v = read_value(b, at)?;
+		#[cfg(verus_only)]
+		proof! {
+			assert(values@.push(v).drop_last() =~= values@);
+		}
+		values.push(v);
+	}
+	Some(values)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o is Some ==> final(b).len() <= MAX_BYTES && final(b)@ == old(b)@ + event_bytes(*e)
+))]
+fn write_event(b: &mut Vec<u8>, e: &Event) -> Option<()> {
+	if e.order.0 > e.issued {
+		return None;
+	}
+	write_id(b, e.order.0)?;
+	write_id(b, e.issued)?;
+	match &e.what {
+		What::Worked { values } => {
+			write_word(b, 0)?;
+			write_values(b, values)?;
+		}
+		What::Checked { of, passed } => {
+			write_word(b, 1)?;
+			write_id(b, of.0)?;
+			write_word(b, *passed as u64)?;
+		}
+		What::Reviewed { of, approved, by } => {
+			write_word(b, 2)?;
+			write_id(b, of.0)?;
+			write_word(b, *approved as u64)?;
+			write_word(b, by.0 as u64)?;
+		}
+		What::Decided { choice, by } => {
+			write_word(b, 3)?;
+			write_id(b, *choice)?;
+			write_word(b, by.0 as u64)?;
+		}
+		What::Failed => write_word(b, 4)?,
+	}
+	Some(())
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(x) ==> *final(at) <= b.len()
+		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + event_bytes(x)
+))]
+fn read_event(b: &[u8], at: &mut usize) -> Option<Event> {
+	let order = OrderNo(read_id(b, at)?);
+	let issued = read_id(b, at)?;
+	if order.0 > issued {
+		return None;
+	}
+	let what = match read_word(b, at)? {
+		0 => What::Worked { values: read_values(b, at)? },
+		1 => What::Checked { of: OrderNo(read_id(b, at)?), passed: read_flag(b, at)? },
+		2 => What::Reviewed { of: OrderNo(read_id(b, at)?), approved: read_flag(b, at)?, by: Who(read_u32(b, at)?) },
+		3 => What::Decided { choice: read_id(b, at)?, by: Who(read_u32(b, at)?) },
+		4 => What::Failed,
+		_ => return None,
+	};
+	Some(Event { order, issued, what })
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o is Some ==> final(b).len() <= MAX_BYTES && final(b)@ == old(b)@ + state_bytes(state@)
+))]
+fn write_state(b: &mut Vec<u8>, state: &[u64]) -> Option<()> {
+	write_word(b, state.len() as u64)?;
+	let mut i = 0;
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			i <= state.len(), b.len() <= MAX_BYTES,
+			b@ == old(b)@ + le(state.len() as u64) + fields(state@.take(i as int), |x| le(x)),
+		decreases state.len() - i,
+	))]
+	while i < state.len() {
+		write_word(b, state[i])?;
+		#[cfg(verus_only)]
+		proof! {
+			assert(state@.take(i + 1).drop_last() =~= state@.take(i as int));
+			assert(state@.take(i + 1).last() == state@[i as int]);
+		}
+		i += 1;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(state@.take(i as int) =~= state@); }
+	Some(())
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(x) ==> *final(at) <= b.len()
+		&& b@.take(*final(at) as int) == b@.take(*old(at) as int) + state_bytes(x@)
+))]
+fn read_state(b: &[u8], at: &mut usize) -> Option<Vec<u64>> {
+	let words = read_count(b, at)?;
+	let mut state = Vec::new();
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			state.len() <= words, *at <= b.len(),
+			b@.take(*at as int) == b@.take(*old(at) as int) + le(words as u64) + fields(state@, |x| le(x)),
+		decreases words - state.len(),
+	))]
+	while state.len() < words {
+		let x = read_word(b, at)?;
+		#[cfg(verus_only)]
+		proof! { assert(state@.push(x).drop_last() =~= state@); }
+		state.push(x);
+	}
+	Some(state)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + event_bytes(*e)
 ))]
 pub fn encode_event(e: &Event) -> Option<Vec<u8>> {
 	let mut b = Vec::new();
-	write_word(&mut b, e.order.0 as u64)?;
-	write_word(&mut b, e.issued as u64)?;
-	match &e.what {
-		What::Worked { values } => {
-			write_word(&mut b, 0)?;
-			write_word(&mut b, values.len() as u64)?;
-			let mut i = 0;
-			#[cfg_attr(verus_only, verus_spec(
-				invariant
-					i <= values.len(),
-					b.len() <= MAX_BYTES,
-					b@ == le(e.order.0 as u64) + le(e.issued as u64) + le(0) + le(values.len() as u64)
-						+ fields(values@.take(i as int), |x| value_bytes(x)),
-				decreases values.len() - i,
-			))]
-			while i < values.len() {
-				write_value(&mut b, &values[i])?;
-				#[cfg(verus_only)]
-				proof! {
-					assert(values@.take(i + 1).drop_last() =~= values@.take(i as int));
-					assert(values@.take(i + 1).last() == values@[i as int]);
-				}
-				i += 1;
-			}
-			#[cfg(verus_only)]
-			proof! {
-				assert(values@.take(i as int) =~= values@);
-			}
-		}
-		What::Checked { of, passed } => {
-			write_word(&mut b, 1)?;
-			write_word(&mut b, of.0 as u64)?;
-			write_word(&mut b, *passed as u64)?;
-		}
-		What::Reviewed { of, approved, by } => {
-			write_word(&mut b, 2)?;
-			write_word(&mut b, of.0 as u64)?;
-			write_word(&mut b, *approved as u64)?;
-			write_word(&mut b, by.0 as u64)?;
-		}
-		What::Decided { choice, by } => {
-			write_word(&mut b, 3)?;
-			write_word(&mut b, *choice as u64)?;
-			write_word(&mut b, by.0 as u64)?;
-		}
-		What::Failed => write_word(&mut b, 4)?,
-	}
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_event(&mut b, e)?;
 	Some(b)
 }
 
 #[cfg_attr(verus_only, verus_spec(o =>
-	ensures o matches Some(e) ==> b.len() <= MAX_BYTES && b@ == event_bytes(e)
+	ensures o matches Some(x) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + event_bytes(x)
 ))]
 pub fn decode_event(b: &[u8]) -> Option<Event> {
 	if b.len() > MAX_BYTES {
 		return None;
 	}
 	let mut at = 0;
-	let order = OrderNo(read_u32(b, &mut at)?);
-	let issued = read_u32(b, &mut at)?;
-	let what = match read_word(b, &mut at)? {
-		0 => {
-			let n = read_count(b, &mut at)?;
-			let mut values = Vec::new();
-			#[cfg_attr(verus_only, verus_spec(
-				invariant
-					values.len() <= n, at <= b.len(),
-					b@.take(at as int) == le(order.0 as u64) + le(issued as u64) + le(0)
-						+ le(n as u64) + fields(values@, |x| value_bytes(x)),
-				decreases n - values.len(),
-			))]
-			while values.len() < n {
-				let v = read_value(b, &mut at)?;
-				#[cfg(verus_only)]
-				proof! {
-					assert(values@.push(v).drop_last() =~= values@);
-				}
-				values.push(v);
-			}
-			What::Worked { values }
-		}
-		1 => What::Checked { of: OrderNo(read_u32(b, &mut at)?), passed: read_flag(b, &mut at)? },
-		2 => What::Reviewed {
-			of: OrderNo(read_u32(b, &mut at)?),
-			approved: read_flag(b, &mut at)?,
-			by: Who(read_u32(b, &mut at)?),
-		},
-		3 => What::Decided { choice: read_u32(b, &mut at)?, by: Who(read_u32(b, &mut at)?) },
-		4 => What::Failed,
-		_ => return None,
-	};
+	if read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
+	}
+	let event = read_event(b, &mut at)?;
 	if at != b.len() {
 		return None;
 	}
 	#[cfg(verus_only)]
 	proof! { assert(b@.take(at as int) =~= b@); }
-	Some(Event { order, issued, what })
+	Some(event)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + values_bytes(n.values@)
+))]
+pub fn encode_start(n: &Needs) -> Option<Vec<u8>> {
+	let mut b = Vec::new();
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_values(&mut b, &n.values)?;
+	Some(b)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(x) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + values_bytes(x.values@)
+))]
+pub fn decode_start(b: &[u8]) -> Option<Needs> {
+	if b.len() > MAX_BYTES {
+		return None;
+	}
+	let mut at = 0;
+	if read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
+	}
+	let values = read_values(b, &mut at)?;
+	if at != b.len() {
+		return None;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(b@.take(at as int) =~= b@); }
+	Some(Needs { values })
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(b) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + values_bytes(n.values@) + state_bytes(state@) + event_bytes(*e)
+))]
+pub fn encode_next(n: &Needs, state: &[u64], e: &Event) -> Option<Vec<u8>> {
+	let mut b = Vec::new();
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_values(&mut b, &n.values)?;
+	write_state(&mut b, state)?;
+	write_event(&mut b, e)?;
+	Some(b)
+}
+
+#[cfg_attr(verus_only, verus_spec(o =>
+	ensures o matches Some(x) ==> b.len() <= MAX_BYTES && b@ == le(FORMAT_VERSION) + values_bytes(x.0.values@) + state_bytes(x.1@) + event_bytes(x.2)
+))]
+pub fn decode_next(b: &[u8]) -> Option<(Needs, Vec<u64>, Event)> {
+	if b.len() > MAX_BYTES {
+		return None;
+	}
+	let mut at = 0;
+	if read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
+	}
+	let values = read_values(b, &mut at)?;
+	let state = read_state(b, &mut at)?;
+	let event = read_event(b, &mut at)?;
+	if at != b.len() {
+		return None;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(b@.take(at as int) =~= b@); }
+	Some((Needs { values }, state, event))
 }
 
 #[cfg(verus_only)]
@@ -279,16 +468,43 @@ pub open spec fn order_bytes(o: Order) -> Seq<u8> {
 			+ le(after.len() as u64) + fields(after@, |q: OrderNo| le(q.0 as u64)),
 		Order::Check { step, of } => le(1) + le(step.0 as u64) + le(of.0 as u64),
 		Order::Review { step, role, of } => le(2) + le(step.0 as u64) + le(role.0 as u64) + le(of.0 as u64),
-		Order::Decide { step, role } => le(3) + le(step.0 as u64) + le(role.0 as u64),
+		Order::Decide { step, role, of } => le(3) + le(step.0 as u64) + le(role.0 as u64) + le(of.0 as u64),
 		Order::End { outcome, of } => le(4) + le(if outcome is Done { 0 } else { 1 })
 			+ match of { None => le(0), Some(q) => le(1) + le(q.0 as u64) },
 	}
 }
 
 pub open spec fn turn_bytes(t: Turn<Vec<u64>>) -> Seq<u8> {
-	le(t.state.len() as u64) + fields(t.state@, |x| le(x))
+	le(FORMAT_VERSION) + state_bytes(t.state@)
 		+ le(t.orders.len() as u64) + fields(t.orders@, |x| order_bytes(x))
 }
+}
+
+#[cfg_attr(verus_only, verus_spec(r =>
+	ensures r is Some ==> final(b).len() <= MAX_BYTES && final(b)@ == old(b)@
+		+ le(after.len() as u64) + fields(after@, |q: OrderNo| le(q.0 as u64))
+))]
+fn write_after(b: &mut Vec<u8>, after: &[OrderNo]) -> Option<()> {
+	write_word(b, after.len() as u64)?;
+	let mut i = 0;
+	#[cfg_attr(verus_only, verus_spec(
+		invariant
+			i <= after.len(), b.len() <= MAX_BYTES,
+			b@ == old(b)@ + le(after.len() as u64) + fields(after@.take(i as int), |q: OrderNo| le(q.0 as u64)),
+		decreases after.len() - i,
+	))]
+	while i < after.len() {
+		write_id(b, after[i].0)?;
+		#[cfg(verus_only)]
+		proof! {
+			assert(after@.take(i + 1).drop_last() =~= after@.take(i as int));
+			assert(after@.take(i + 1).last() == after@[i as int]);
+		}
+		i += 1;
+	}
+	#[cfg(verus_only)]
+	proof! { assert(after@.take(i as int) =~= after@); }
+	Some(())
 }
 
 #[cfg_attr(verus_only, verus_spec(r =>
@@ -298,44 +514,26 @@ fn write_order(b: &mut Vec<u8>, o: &Order) -> Option<()> {
 	match o {
 		Order::Work { step, role, after } => {
 			write_word(b, 0)?;
-			write_word(b, step.0 as u64)?;
-			write_word(b, role.0 as u64)?;
-			write_word(b, after.len() as u64)?;
-			let mut i = 0;
-			#[cfg_attr(verus_only, verus_spec(
-				invariant
-					i <= after.len(), b.len() <= MAX_BYTES,
-					b@ == old(b)@ + le(0) + le(step.0 as u64) + le(role.0 as u64)
-						+ le(after.len() as u64) + fields(after@.take(i as int), |q: OrderNo| le(q.0 as u64)),
-				decreases after.len() - i,
-			))]
-			while i < after.len() {
-				write_word(b, after[i].0 as u64)?;
-				#[cfg(verus_only)]
-				proof! {
-					assert(after@.take(i + 1).drop_last() =~= after@.take(i as int));
-					assert(after@.take(i + 1).last() == after@[i as int]);
-				}
-				i += 1;
-			}
-			#[cfg(verus_only)]
-			proof! { assert(after@.take(i as int) =~= after@); }
+			write_id(b, step.0)?;
+			write_id(b, role.0)?;
+			write_after(b, after)?;
 		}
 		Order::Check { step, of } => {
 			write_word(b, 1)?;
-			write_word(b, step.0 as u64)?;
-			write_word(b, of.0 as u64)?;
+			write_id(b, step.0)?;
+			write_id(b, of.0)?;
 		}
 		Order::Review { step, role, of } => {
 			write_word(b, 2)?;
-			write_word(b, step.0 as u64)?;
-			write_word(b, role.0 as u64)?;
-			write_word(b, of.0 as u64)?;
+			write_id(b, step.0)?;
+			write_id(b, role.0)?;
+			write_id(b, of.0)?;
 		}
-		Order::Decide { step, role } => {
+		Order::Decide { step, role, of } => {
 			write_word(b, 3)?;
-			write_word(b, step.0 as u64)?;
-			write_word(b, role.0 as u64)?;
+			write_id(b, step.0)?;
+			write_id(b, role.0)?;
+			write_id(b, of.0)?;
 		}
 		Order::End { outcome, of } => {
 			write_word(b, 4)?;
@@ -346,7 +544,7 @@ fn write_order(b: &mut Vec<u8>, o: &Order) -> Option<()> {
 			write_word(b, tag)?;
 			write_word(b, of.is_some() as u64)?;
 			if let Some(q) = of {
-				write_word(b, q.0 as u64)?;
+				write_id(b, q.0)?;
 			}
 		}
 	}
@@ -360,8 +558,8 @@ fn write_order(b: &mut Vec<u8>, o: &Order) -> Option<()> {
 fn read_order(b: &[u8], at: &mut usize) -> Option<Order> {
 	Some(match read_word(b, at)? {
 		0 => {
-			let step = Step(read_u32(b, at)?);
-			let role = Role(read_u32(b, at)?);
+			let step = Step(read_id(b, at)?);
+			let role = Role(read_id(b, at)?);
 			let n = read_count(b, at)?;
 			let mut after = Vec::new();
 			#[cfg_attr(verus_only, verus_spec(
@@ -372,25 +570,23 @@ fn read_order(b: &[u8], at: &mut usize) -> Option<Order> {
 				decreases n - after.len(),
 			))]
 			while after.len() < n {
-				let q = OrderNo(read_u32(b, at)?);
+				let q = OrderNo(read_id(b, at)?);
 				#[cfg(verus_only)]
 				proof! { assert(after@.push(q).drop_last() =~= after@); }
 				after.push(q);
 			}
 			Order::Work { step, role, after }
 		}
-		1 => Order::Check { step: Step(read_u32(b, at)?), of: OrderNo(read_u32(b, at)?) },
-		2 => {
-			Order::Review { step: Step(read_u32(b, at)?), role: Role(read_u32(b, at)?), of: OrderNo(read_u32(b, at)?) }
-		}
-		3 => Order::Decide { step: Step(read_u32(b, at)?), role: Role(read_u32(b, at)?) },
+		1 => Order::Check { step: Step(read_id(b, at)?), of: OrderNo(read_id(b, at)?) },
+		2 => Order::Review { step: Step(read_id(b, at)?), role: Role(read_id(b, at)?), of: OrderNo(read_id(b, at)?) },
+		3 => Order::Decide { step: Step(read_id(b, at)?), role: Role(read_id(b, at)?), of: OrderNo(read_id(b, at)?) },
 		4 => {
 			let outcome = match read_word(b, at)? {
 				0 => Outcome::Done,
 				1 => Outcome::Stopped,
 				_ => return None,
 			};
-			let of = if read_flag(b, at)? { Some(OrderNo(read_u32(b, at)?)) } else { None };
+			let of = if read_flag(b, at)? { Some(OrderNo(read_id(b, at)?)) } else { None };
 			Order::End { outcome, of }
 		}
 		_ => return None,
@@ -403,31 +599,14 @@ fn read_order(b: &[u8], at: &mut usize) -> Option<Order> {
 ))]
 pub fn encode_turn(t: &Turn<Vec<u64>>) -> Option<Vec<u8>> {
 	let mut b = Vec::new();
-	write_word(&mut b, t.state.len() as u64)?;
-	let mut i = 0;
-	#[cfg_attr(verus_only, verus_spec(
-		invariant
-			i <= t.state.len(), b.len() <= MAX_BYTES,
-			b@ == le(t.state.len() as u64) + fields(t.state@.take(i as int), |x| le(x)),
-		decreases t.state.len() - i,
-	))]
-	while i < t.state.len() {
-		write_word(&mut b, t.state[i])?;
-		#[cfg(verus_only)]
-		proof! {
-			assert(t.state@.take(i + 1).drop_last() =~= t.state@.take(i as int));
-			assert(t.state@.take(i + 1).last() == t.state@[i as int]);
-		}
-		i += 1;
-	}
-	#[cfg(verus_only)]
-	proof! { assert(t.state@.take(i as int) =~= t.state@); }
+	write_word(&mut b, FORMAT_VERSION)?;
+	write_state(&mut b, &t.state)?;
 	write_word(&mut b, t.orders.len() as u64)?;
 	let mut j = 0;
 	#[cfg_attr(verus_only, verus_spec(
 		invariant
 			j <= t.orders.len(), b.len() <= MAX_BYTES,
-			b@ == le(t.state.len() as u64) + fields(t.state@, |x| le(x))
+			b@ == le(FORMAT_VERSION) + state_bytes(t.state@)
 				+ le(t.orders.len() as u64) + fields(t.orders@.take(j as int), |x| order_bytes(x)),
 		decreases t.orders.len() - j,
 	))]
@@ -453,26 +632,16 @@ pub fn decode_turn(b: &[u8]) -> Option<Turn<Vec<u64>>> {
 		return None;
 	}
 	let mut at = 0;
-	let words = read_count(b, &mut at)?;
-	let mut state = Vec::new();
-	#[cfg_attr(verus_only, verus_spec(
-		invariant
-			state.len() <= words, at <= b.len(),
-			b@.take(at as int) == le(words as u64) + fields(state@, |x| le(x)),
-		decreases words - state.len(),
-	))]
-	while state.len() < words {
-		let x = read_word(b, &mut at)?;
-		#[cfg(verus_only)]
-		proof! { assert(state@.push(x).drop_last() =~= state@); }
-		state.push(x);
+	if read_word(b, &mut at)? != FORMAT_VERSION {
+		return None;
 	}
+	let state = read_state(b, &mut at)?;
 	let n = read_count(b, &mut at)?;
 	let mut orders = Vec::new();
 	#[cfg_attr(verus_only, verus_spec(
 		invariant
 			orders.len() <= n, at <= b.len(),
-			b@.take(at as int) == le(state.len() as u64) + fields(state@, |x| le(x))
+			b@.take(at as int) == le(FORMAT_VERSION) + state_bytes(state@)
 				+ le(n as u64) + fields(orders@, |x| order_bytes(x)),
 		decreases n - orders.len(),
 	))]
