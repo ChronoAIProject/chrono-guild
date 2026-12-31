@@ -299,8 +299,18 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let (theirs, own) = (full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?);
 	let nowhere = missing(&theirs);
-	let kinds =
-		["work_items", "agents", "members", "connections", "departments", "triggers", "contracts", "contract_versions"];
+	let kinds = [
+		"work_items",
+		"agents",
+		"members",
+		"connections",
+		"departments",
+		"triggers",
+		"contracts",
+		"contract_versions",
+		"contract_runs",
+		"contract_history",
+	];
 	let before = guild.snapshot(kinds).await?;
 
 	let callers = [
@@ -443,6 +453,8 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 		"triggers",
 		"contracts",
 		"contract_versions",
+		"contract_runs",
+		"contract_history",
 	];
 	let before = until("the queue is held", 20, async || {
 		let now = guild.snapshot(kinds).await?;

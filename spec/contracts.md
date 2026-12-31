@@ -2,13 +2,13 @@
 
 A contract describes how work moves from one step to the next. Its outline names the inputs, roles, limits, steps and states. A builder turns the program into a module and records which promises it proves. The server never builds the program.
 
-**Availability.** With `GUILD_CONTRACTS` off, all 15 calls return `404 not_found`. They save nothing and send no event. With it on, callers can create, publish, read and approve contracts and revoke approval. The six [run calls](#run-the-work) still return `404 not_found`. The built-in catalog is empty in this build.
+**Availability.** With `GUILD_CONTRACTS` off, all 15 calls return `404 not_found`. They save nothing and send no event. With it on, callers can create, publish, read and approve contracts and revoke approval. Callers can [start a run](#run-the-work), read its state and graph, list its history and verify it. Moving a run is not available yet. Use `listBuiltInContracts` to see the contracts packaged with this build.
 
 ## Choose a version
 
 | Call | What it does |
 | --- | --- |
-| `listBuiltInContracts` | Shows every signed-in caller the key, name and version of each built-in contract |
+| `listBuiltInContracts` | Lists the key, name and version of each built-in contract. An agent key works only inside its workspace, so it cannot read this catalog |
 | `createContract` | Adds a contract to a workspace from a built-in key or a pair of files |
 | `publishContractVersion` | Adds a version to a contract from the same choice of inputs |
 | `listContracts` | Lists contracts in the workspace. Filter by state or search with `q` |
@@ -18,13 +18,13 @@ A contract describes how work moves from one step to the next. Its outline names
 
 Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. A runtime can do this only for an agent. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB.
 
-In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs. At most one output per step can have type `commit`. A check uses that commit to identify the result.
-
 For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256 digest of the original UTF-8 bytes of the outline JSON followed by the Rust source, with each file prefixed by its own byte count as an unsigned 8-byte big-endian integer and no normalization of either file.
 
-A version from files starts as `submitted`. This server never builds it. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. The builder always proves the outline and lists it first. A version has `proven` set to true only when every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs. At most one output per step can have type `commit`. A check uses that commit to identify the result.
 
-[Erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
+A version from files starts as `submitted`. You can read its files and publish a new version. This server cannot approve or run submitted source. Choose a built-in contract to start a run. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+
+For a version from files, [erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
@@ -34,28 +34,48 @@ When the builder reports `build.logic_sha256`, it covers exactly the files the p
 
 ## Approve a version
 
-A workspace admin signs in as a person to approve a version, revoke approval or move a run. An approval on a page cannot stand in for that sign-in.
+A workspace admin signs in as a person to approve a version or revoke approval. The application must be one that Guild trusts to attest to that sign-in. An approval on a page cannot stand in for it.
 
 - `approveContract` approves the version with the given hash. Assign each role to a person, agent or department and each check to an agent. Errors point to `/roles/<name>` or `/checks/<name>`.
 - `revokeContractApproval` removes approval for that version. A successful reply has no body.
 
-Only a `built` version can have approval. Approving another version replaces the current approval. Publishing a version leaves it in place. Revoking a different version leaves it in place too.
+Only a `built` version can have approval. Approving another version replaces the current approval. Publishing a version leaves it in place. Revoking the approved version blocks new starts. A run already in progress keeps the version and assignments it started with.
 
-A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later.
+A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later. An exclusion applies in both directions, with the `apart` rule of the role that declared it. It covers fixed assignments from the start. In a department it covers the person or agent who holds or has answered the other role's order. Canceling someone else's step does not count as working on it.
 
 Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
 
 ## Run the work
 
-`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. Contract numbers must be whole numbers from −9,007,199,254,740,991 to 9,007,199,254,740,991. An error in one input points to `/needs/<name>`. The caller needs permission to create work. The run is a root of its own: `originator_subject`, `creator_ref` and `follows_id` have the same rules as in `createWorkItem`, and `Acting-Run` is refused.
+`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. The compact UTF-8 JSON object `{"needs":…}` must fit in 32 KiB. The other 32 KiB of the work item's input are available for dependencies, the subject and details added to later orders. Contract numbers must be whole numbers from −9,007,199,254,740,991 to 9,007,199,254,740,991. An error in one input points to `/needs/<name>`. The caller needs permission to create work. The run is a root of its own. The fields `originator_subject`, `creator_ref` and `follows_id` have the same rules as in `createWorkItem`, and `Acting-Run` is refused.
 
-A decision stands alone. Finish all open orders before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. Only the `release` choice lets work continue. Any other answer stops the run. A successful end adopts the latest successful work in answer order. An example can show the assumed `choice` without a decision time (`at`).
+A connected application can start work with the rights of the signed-in member. An agent can start a run with its own key or through its runtime. It needs both `work_perform` and `work_create`. A runtime with `work_create` can also start a run without an agent. It names itself in `Acting-As` and the member in `originator_subject`. A self-calling agent loses authority when its last key is removed. Reading the resulting run follows the work item's visibility rules even without `workspace_read`. Guild checks the starter's authority again before applying later turns. If the starter loses that authority, the current result stays in the history. The run ends with `reason` set to `"access_lost"`. Its `detail` says whether the starter lost membership or the right to give work.
+
+Approval checks all assignments for the person approving them. Starting checks every assignment again for the starter, including roles needed only in later turns. A fixed worker cannot also review or check their own work. Assign a decision to a named person. A named agent must be active and able to take work from the starter and the originator under its current `access`. An agent that must return values needs `expected_values` in `supports`. A check also needs `commands` there and the exact capability `command:<name>`. An agent that is temporarily silent keeps its assignment until it can take the work. Guild checks the assignment again before issuing each later order. If an assignment fails then, the run ends with `reason` set to `"order_refused"`. The history names the role or check, and no order from that turn goes out.
+
+The root and every child have the same `originator`, the member who started the run or on whose behalf it was started. Each answer records its own authenticated actor. Guild refuses to start if the stored module is missing or its digest differs from `build.module_sha256`.
+
+A decision stands alone. Finish every open order before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. In the outline, a `decide` step can name in `release` the one option that lets work go on, exactly as it appears in `options`. For every other answer the program must end the run as stopped. Without `release`, every answer requires that end. A signed-in person answers the question. To cancel the question, close its step instead of declining it. A failed decision also requires the program to stop. If it tries to continue or report success, the turn is invalid. A successful end adopts the latest successful work in answer order.
+
+A worker returns the declared values in `result.output.values`. A review or check names the exact result in `input.subject`. When a result gives a commit, the goal and `input.commit` give its full id. They also give the branch in the goal and `input.branch` if the worker returned `branch` or received one. Work that depends on a single such result gets the same details, even when the dependency names a decision or review of that result.
+
+A review lists a required boolean `approved` and optional text `findings` in `expected_values`. Return `true` for approval and `false` to request changes. A check goes to the agent approved for `input.check.run`. The agent returns `command`, `exit_code`, `duration_ms` and `output_sha256`. A timeout or nonzero exit never counts as a pass.
+
+For a review or check ordered for a commit, `commit` is also a required expected value. Guild refuses a different id even on a negative verdict. The order stays open for a corrected answer. For a check, `input.check.commit` also contains the requested id.
+
+A result above a spend limit waits for a decision. Accepting it delivers the original worker's answer. If a fixed assignee leaves, the step fails with `assignee_gone`. Guild cancels an unanswered decision question and stops the run without answering on behalf of the person. For other steps the program receives the failure. When a worker chosen from a department leaves or declines, the step returns to that department.
+
+The outline's step limit sets the run item's limit on children. Explicit workspace and department ceilings still apply. The count in `steps.ordered` includes End. Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
+
+An example can show the assumed `choice` without a decision time (`at`).
 
 A check records the command, exit code and duration in milliseconds. If the agent stops the command at its time limit, `timed_out` is true. Otherwise the field is absent, even if the command itself exits with code 124. The evidence gives the full id of the commit that the command ended on, if known. A check ordered for a commit passes only if the two ids match.
 
 `output_sha256` covers the raw bytes of standard output and standard error in arrival order. The agent can also report `output_bytes`, the number of bytes it hashed, and `argv_sha256`, the SHA-256 of the program and arguments as UTF-8 with a zero byte after each.
 
 The run item carries `contract`. Each step is a child work item with `step` pointing back to the run item. When a question has `closed` set to true, the answer must equal one of its choices. A question without that field still accepts free text.
+
+A workspace stop adds a `stopped` entry to every live run. The run stays `running` and `ended_at` is absent. A worker can still report an outcome under the [ordinary stop rules](workers.md#when-a-workspace-is-stopped). The history includes that event and its turn. New work cannot be claimed during the stop. Resuming the workspace adds `continued` to each live run. Both entries record `workspace` as the reason and identify the actor in `by`. The operator's explanation stays in the platform audit. When the program itself ends a run as stopped, `ended_at` is present and a workspace resume leaves the run closed.
 
 Anyone who can read the run item can make these calls.
 
@@ -76,15 +96,15 @@ The run has an `ended_at` time exactly when its state is no longer `running`.
 
 | State | Meaning |
 | --- | --- |
-| `running` | The run is still open. If it hits a limit or loses a right, the run item waits for a person's decision like any other work item. The history records `stopped` and, when work resumes, `continued` |
+| `running` | The run is still open. The history records `stopped` and, when work resumes, `continued` |
 | `done` | The contract ends with a result |
-| `stopped` | The contract itself ends the run without a result |
+| `stopped` | The program stops without a result or the person assigned to a decision leaves |
 | `failed` | A fault ends the run. For example, the contract fails to answer within its limits or gives an order outside its outline |
 | `canceled` | Someone closes the run item |
 
 ### Read the graph
 
-A node's `id` is its order number as text. The start has number 0, id `"0"` and wave 0. Each turn that gives one or more orders starts a new `wave`, counting from 1 without gaps. Nodes come in order by wave, then by number. Start and end have no `step`. A node omits `version` when it matches the graph's contract version.
+A node's `id` is its order number as text. The start has number 0, id `"0"` and wave 0. Each turn that gives one or more orders starts a new `wave`, counting from 1 without gaps. Nodes come in order by wave, then by number. Start and end have no `step`. Guild includes the version on every order.
 
 Each pair of nodes has at most one edge. Use the first rule that fits.
 
@@ -101,13 +121,13 @@ Each pair of nodes has at most one edge. Use the first rule that fits.
 | Step that ends without a result | `failed` or `canceled` |
 | End | `done` with a result, `canceled` when the contract ends without one |
 
-A node becomes `stale` when a newer result replaces its result or when it checks or reviews a replaced result. It keeps its `outcome`. The field `replaced_by` gives the id of the node that takes its place. In an example every node is `planned` and carries the outcome the example assumes.
+A check, review or decision becomes `stale` when the same step of the outline is ordered again for a later result. Work becomes `stale` when later work in the same role finishes successfully. A plan or a merge does not by itself make evidence stale. A stale node keeps its `outcome`. The field `replaced_by` gives the id of the node that takes its place. In an example every node is `planned` and carries the outcome the example assumes.
+
+The graph sets `partial` when the caller cannot see all steps or the saved program state was erased. It omits hidden work and edges to or from it.
 
 ### Move a run
 
-Only a workspace admin signed in as a person can call `moveContractRun`. Guild runs the newer version named by `to_version` from the start with the same inputs and events. Every batch of orders must match the recorded batch byte for byte. If one differs, the reply names the first entry that differs and nothing changes.
-
-On a match, the `moved` entry records the state the newer version reaches. The next call takes that state as input. Verification checks each earlier entry against the version it names in `contract`.
+`moveContractRun` is not available yet. It returns `404 not_found`.
 
 ## Check the history
 
@@ -125,6 +145,7 @@ The draft input is present and hidden. Work order 1 returns no output fields.
 Reviewer 2 approves that result and the last turn adopts it. Each call has a budget of
 25,000,000 fuel units. The bytes and fuel come from the
 [engine run](../crates/contract-builder/src/tests.rs). The assignments and times illustrate how to record it.
+The service also records delivery `facts` on each event.
 
 ```json
 [
@@ -262,12 +283,25 @@ Reviewer 2 approves that result and the last turn adopts it. Each call has a bud
 
 | Kind | Fields of the body |
 | --- | --- |
-| `started` | `version`, `module_sha256`, `approval` as in `getContractVersion`, `needs`, `engine`, `limits` and `format` |
-| `event` | `order`, the number of the order that it answers, and `event` |
+| `started` | `version`, `module_sha256`, `logic_sha256` when the builder supplies it, `approval` as in `getContractVersion`, `needs`, `engine`, `limits` and `format` |
+| `event` | `order`, the number of the order that it answers, `event` and the delivery `facts`, with `reason` set to `assignee_gone` if a fixed assignee left |
 | `turn` | `state`, `orders` and `fuel` |
 | `moved` | `from_version`, `to_version`, `by`, and for the new version `state`, `module_sha256`, `approval`, `engine`, `limits` and `format` |
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
-| `ended` | `outcome`, `reason`, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
+| `ended` | `outcome`, `reason`, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
+
+The `reason` in an `ended` entry tells you why the run ended.
+
+| Reason | Meaning |
+| --- | --- |
+| `"contract"` | The program ordered a successful end or a stop. |
+| `"closed"` | The run item was closed. |
+| `"assignee_gone"` | The person assigned to an open decision left. |
+| `"access_lost"` | The starter lost membership or permission to give work. |
+| `"order_refused"` | A later order could no longer be issued. |
+| `"invalid_turn"` | The program failed to return an allowed turn within its limits. |
+| `"work_limit"` | The next orders would exceed a work tree limit. |
+| `"time_limit"` | The run reached its deadline. |
 
 Store `needs`, `event`, `state` and `orders` as padded base64 of complete
 [format 1 frames](../docs/decisions/0015-contract-kit.md#format-1). Each word is an
@@ -282,10 +316,29 @@ unsigned 64-bit little-endian integer. This byte order applies inside frames onl
   without their first eight bytes to the complete needs frame. Each reconstructed
   frame must fit in 65,536 bytes.
 
-`format` is the version of that data. `engine` holds `release`, `runtime`, `metering`, `profile` and `abi` as text, and `limits` the limits of the engine under its own names. A field without a value is left out. A later version of Guild can add fields to a body, and the hash covers them.
+`format` 1 covers the frames, the delivery facts and the rules of a turn together. A change to any of these raises the format number. `engine` holds `release`, `runtime`, `metering`, `profile` and `abi` as text, and `limits` the limits of the engine under its own names. A field without a value is left out. A later version of Guild can add fields to a body, and the hash covers them.
 
 In `started` and `moved`, `module_sha256` is the SHA-256 digest of the module in lowercase hexadecimal.
 
-Verification runs the module again with the stored inputs, states and events, and compares every byte. It compares the fuel only if `metering` is the same. An entry is `erased` if a body that it needs is gone.
+The `facts` on an event record the checks that depend on the workspace at the time of the answer. They contain flags and numbers for the delivery rule. A principal number identifies the same actor or owner within one run. A change of department membership after the answer leaves those facts unchanged.
 
-Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version, start a run or move one. Approval and revocation name the state you want and need no key.
+Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
+
+Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies and saved program state. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
+
+Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version or start a run. Approval and revocation name the state you want and need no key.
+
+### Replay a turn
+
+The [test module](../crates/guild-service/tests/contract_fixture/guest.rs) takes the number 3 as its only input here. It orders one piece of work. The worker completes it with no declared output values. The next turn adopts that result.
+
+| Entry | Field | Complete frame in base64 |
+| --- | --- | --- |
+| 1 | needs | `AQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAA=` |
+| 2 | state | `AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA==` |
+| 2 | orders | `AQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAAAAAAAAAAA` |
+| 3 | event | `AQAAAAAAAAABAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==` |
+| 4 | state | `AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAA==` |
+| 4 | orders | `AQAAAAAAAAABAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAA` |
+
+Decode each frame separately. Words inside a frame are unsigned 64-bit integers in little-endian order. Give the whole `needs` frame to `start`. For `next`, append the state from entry 2 and the event from entry 3 to that same input, dropping the first eight bytes of each appended frame. Each input and each complete turn must fit in 65,536 bytes.

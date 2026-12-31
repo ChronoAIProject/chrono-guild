@@ -695,7 +695,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 				{"number":1,"kind":"work","name":text,"role":"role","gives":value(text.into())},
 				{"number":2,"kind":"decide","name":text,"role":"role","options":[text],"release":text}
 			],
-			"states":[{"number":1,"name":text,"steps":[1,2],"next":[{"to":1,"when":text}]}]
+			"states":[{"number":1,"name":text,"phase":text,"steps":[1,2],"next":[{"to":1,"when":text}]}]
 		})
 		.to_string(),
 		source: text.into(),
@@ -705,7 +705,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
 	let wanted = ApproveContract {
 		hash: version.hash.clone(),
-		roles: [("role".into(), Assignee::Agent(office.agents[0].id.clone()))].into(),
+		roles: [("role".into(), Assignee::Member(office.workspace.escalation_contact.clone()))].into(),
 		checks: [("lint".into(), office.agents[0].id.clone())].into(),
 	};
 	let approved = bob.approve_contract(id, &contract.id, 1, &wanted).await?;
@@ -729,7 +729,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"work_items/creator_ref",
 		"work_items/key",
 		"work_items/review/role",
-		// A step has a name in the wire format, but no step is stored yet.
+		// The run fixture checks the removal of step names and closed questions in contract_runs.rs.
 		"work_items/step/name",
 	];
 	assert_eq!(unwritten(&guild).await?, none.map(str::to_owned).into());

@@ -587,7 +587,7 @@ impl<'a> Cx<'a> {
 		self.connection_of(&runtime).await
 	}
 
-	async fn connection_of(&mut self, runtime: &Runtime) -> Result<Connection, Fault> {
+	pub async fn connection_of(&mut self, runtime: &Runtime) -> Result<Connection, Fault> {
 		// First, because a runtime from outside may not learn that the workspace exists.
 		let key = within(&self.workspace_id(), &runtime.id);
 		let doc: Option<ConnectionDoc> = self.tx.get(&key).await?;

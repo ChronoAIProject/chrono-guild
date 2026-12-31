@@ -1,8 +1,10 @@
 use std::{collections::BTreeMap, sync::LazyLock};
 
 use axum::{extract::State, response::Response};
+use base64::{Engine as _, prelude::BASE64_STANDARD};
 use guild_contract::{
 	common::{Actor, Assignee, Page, PageQuery, Revision},
+	confirmation::body_digest,
 	contracts::*,
 	error::ErrorCode,
 	event::{Changed, ContractChanged, EventBody},
@@ -27,29 +29,52 @@ use crate::{
 // A format change needs a reader for runs pinned to the earlier version.
 const _: () = assert!(guild_contract_kit::wire::FORMAT_VERSION == 1);
 
-pub const RUN_CALLS: &[&str] = &[
-	"startContract",
-	"getContractRun",
-	"getContractGraph",
-	"listContractHistory",
-	"verifyContractRun",
-	"moveContractRun",
-];
+mod answers;
+mod facts;
+pub mod graph;
+mod history;
+mod orders;
+pub mod runs;
+mod turn;
+pub mod verify;
+
+pub const RUN_CALLS: &[&str] = &["moveContractRun"];
 
 pub async fn unavailable(State(app): State<Shared>) -> Response {
-	let why = if app.contracts { "Contracts are not available yet." } else { "Contracts are switched off." };
+	let why = if app.contracts { "Moving a contract run is not available yet." } else { "Contracts are switched off." };
 	http::answer(Err(refuse(ErrorCode::NotFound, why)))
 }
 
-static BUILT_INS: LazyLock<Vec<BuiltInContract>> = LazyLock::new(|| {
-	vec![
-		#[cfg(test)]
-		tests::example(),
-	]
+// Only the catalog entry is public. Copy the matching bytes into each
+// workspace version so a later catalog update cannot change a live run.
+struct BuiltIn {
+	entry: BuiltInContract,
+	module: &'static [u8],
+}
+
+fn built_in(key: &str, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
+	let mut version: ContractVersion = serde_json::from_slice(record).ok()?;
+	if !runs::built(&version) || version.build.as_ref()?.module_sha256 != body_digest(module) {
+		return None;
+	}
+	graph::examples(&mut version);
+	let entry = BuiltInContract { key: key.into(), name: version.outline.name.clone(), version };
+	Some(BuiltIn { entry, module })
+}
+
+type Package = (&'static str, &'static [u8], &'static [u8]);
+const PACKAGES: &[Package] = include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
+
+static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
+	let catalog =
+		PACKAGES.iter().map(|&(key, record, module)| built_in(key, record, module).expect("invalid built-in contract"));
+	#[cfg(test)]
+	let catalog = catalog.chain(built_in("example", &tests::example(), tests::MODULE));
+	catalog.collect()
 });
 
 pub async fn list_built_in_contracts(_: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let mut items = BUILT_INS.clone();
+	let mut items: Vec<_> = BUILT_INS.iter().map(|built| built.entry.clone()).collect();
 	for entry in &mut items {
 		entry.version.source = None;
 	}
@@ -120,11 +145,13 @@ impl ContractDoc {
 		Ok(())
 	}
 
-	async fn store_version(&self, cx: &mut Cx<'_>, version: ContractVersion) -> Result<ContractVersion, Fault> {
+	async fn store_version(&self, cx: &mut Cx<'_>, submission: Submission) -> Result<ContractVersion, Fault> {
 		let mut doc = ContractVersionDoc {
+			built_in: Some(submission.built_in.is_some()),
+			module: submission.built_in.map(|built| BASE64_STANDARD.encode(built.module)),
 			workspace_id: self.contract.workspace_id.clone(),
 			contract_id: self.contract.id.clone(),
-			version,
+			version: submission.version,
 		};
 		cx.tx.put(&doc).await?;
 		doc.version.source = None;
@@ -164,26 +191,27 @@ fn source_hash(outline: &str, source: &str) -> String {
 	sha256(&[outline.as_bytes(), source.as_bytes()])
 }
 
-fn submission(
-	cx: &Cx<'_>,
-	id: &ContractId,
-	number: u32,
-	by: Actor,
-) -> Result<(Option<String>, ContractVersion), Fault> {
+struct Submission {
+	built_in: Option<&'static BuiltIn>,
+	version: ContractVersion,
+}
+
+fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Submission, Fault> {
 	match cx.body()? {
 		CreateContract::BuiltIn { built_in } => {
-			let entry = BUILT_INS
+			let built = BUILT_INS
 				.iter()
-				.find(|c| c.key == built_in)
+				.find(|c| c.entry.key == built_in)
 				.ok_or_else(|| Fault::field("/built_in", "is not a built-in contract"))?;
-			let version = ContractVersion {
+			let mut version = ContractVersion {
 				contract_id: Some(id.clone()),
 				number,
 				published_by: by,
 				published_at: cx.time(),
-				..entry.version.clone()
+				..built.entry.version.clone()
 			};
-			Ok((Some(built_in), version))
+			graph::examples(&mut version);
+			Ok(Submission { built_in: Some(built), version })
 		}
 		CreateContract::Source { outline, source } => {
 			if outline.len() > MAX_OUTLINE_BYTES || outline.len() + source.len() > MAX_CONTRACT_BYTES {
@@ -215,7 +243,7 @@ fn submission(
 				published_at: cx.time(),
 				approval: None,
 			};
-			Ok((None, version))
+			Ok(Submission { built_in: None, version })
 		}
 	}
 }
@@ -224,14 +252,14 @@ pub async fn create_contract(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let created_by = author(cx).await?;
 	cx.open_workspace()?;
 	let id = cx.id();
-	let (built_in, version) = submission(cx, &id, 1, created_by.clone())?;
+	let submitted = submission(cx, &id, 1, created_by.clone())?;
 	let contract = Contract {
 		id,
 		workspace_id: cx.workspace_id(),
 		revision: Revision(1),
-		name: version.outline.name.clone(),
+		name: submitted.version.outline.name.clone(),
 		state: Lifecycle::Active,
-		built_in,
+		built_in: submitted.built_in.map(|b| b.entry.key.clone()),
 		newest_version: 1,
 		approved_version: None,
 		created_by,
@@ -240,7 +268,7 @@ pub async fn create_contract(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	};
 	cx.target = Some(contract.id.to_string());
 	let mut doc = ContractDoc { contract, approval: None };
-	doc.store_version(cx, version).await?;
+	doc.store_version(cx, submitted).await?;
 	doc.save(cx, &[]).await?;
 	Reply::json(201, &doc.contract)
 }
@@ -254,43 +282,51 @@ pub async fn publish(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		.newest_version
 		.checked_add(1)
 		.ok_or_else(|| refuse(ErrorCode::InvalidState, "This contract has no more version numbers."))?;
-	let (_, version) = submission(cx, &doc.contract.id, number, by)?;
+	let version = submission(cx, &doc.contract.id, number, by)?;
 	doc.contract.newest_version = number;
 	let answer = doc.store_version(cx, version).await?;
 	doc.save(cx, &["newest_version"]).await?;
 	Reply::json(201, &answer)
 }
 
-async fn assignments(cx: &mut Cx<'_>, outline: &Outline, wanted: &ApproveContract) -> Result<(), Fault> {
+fn independence_error(field: String, message: impl Into<String>) -> Fault {
+	let mut fault = Fault::field(field, message);
+	if let Fault::Refused(r) = &mut fault {
+		r.code = ErrorCode::NotIndependent;
+	}
+	fault
+}
+
+async fn assignments(
+	cx: &mut Cx<'_>,
+	who: &Who,
+	originator: &MemberId,
+	outline: &Outline,
+	roles: &BTreeMap<String, Assignee>,
+	checks: &BTreeMap<String, AgentId>,
+) -> Result<(), Fault> {
 	let mut owners = BTreeMap::new();
 	for role in &outline.roles {
 		let field = format!("/roles/{}", role.name);
 		if role.apart == Some(Apart::Unknown) {
 			return Err(Fault::field(field, "has an unknown independence rule"));
 		}
-		let assignee = wanted.roles.get(&role.name).ok_or_else(|| Fault::field(&field, "needs an assignee"))?;
+		let assignee = roles.get(&role.name).ok_or_else(|| Fault::field(&field, "needs an assignee"))?;
 		if role.person && !matches!(assignee, Assignee::Member(_)) {
 			return Err(Fault::field(field, "needs a person"));
 		}
+		let mut values = false;
+		for step in outline.steps.iter().filter(|s| s.role.as_ref() == Some(&role.name)) {
+			if step.kind == StepKind::Decide && !matches!(assignee, Assignee::Member(_)) {
+				return Err(Fault::field(field, "choose a person to answer this question"));
+			}
+			values |= step.kind == StepKind::Review || guild_contract::values::requires_values(&step.gives);
+		}
+		orders::available(cx, who, originator, assignee, &field, values, None).await?;
 		let owner = match assignee {
-			Assignee::Member(id) => {
-				if !cx.able(id).await? {
-					return Err(Fault::field(field, "needs an active member who can work here"));
-				}
-				AgentOwner::Member(id.clone())
-			}
-			Assignee::Agent(id) => {
-				let agent = cx.active_agent(id, &field).await?;
-				cx.can_be_chosen(&agent, &field).await?;
-				agent.owner
-			}
-			Assignee::Department { id, role } => {
-				cx.open_department(id, &field).await?;
-				if let Some(role) = role {
-					cx.role_is_there(id, role, &field).await?;
-				}
-				continue;
-			}
+			Assignee::Member(id) => AgentOwner::Member(id.clone()),
+			Assignee::Agent(id) => cx.agent(id).await?.agent.owner,
+			Assignee::Department { .. } => continue,
 		};
 		owners.insert(&role.name, cx.effective_owner(owner).await?);
 	}
@@ -298,30 +334,65 @@ async fn assignments(cx: &mut Cx<'_>, outline: &Outline, wanted: &ApproveContrac
 		let Some(owner) = owners.get(&role.name) else { continue };
 		for other in &role.never {
 			let Some(another) = owners.get(other) else { continue };
-			if wanted.roles[&role.name] == wanted.roles[other]
-				|| (role.apart == Some(Apart::Owners) && owner == another)
-			{
-				let mut error =
-					Fault::field(format!("/roles/{}", role.name), format!("must be independent of {other}"));
-				if let Fault::Refused(refusal) = &mut error {
-					refusal.code = ErrorCode::NotIndependent;
-				}
-				return Err(error);
+			if roles[&role.name] == roles[other] || (role.apart == Some(Apart::Owners) && owner == another) {
+				return Err(independence_error(
+					format!("/roles/{}", role.name),
+					format!("must be independent of {other}"),
+				));
 			}
 		}
 	}
-	for name in wanted.roles.keys() {
+	for name in roles.keys() {
 		if !outline.roles.iter().any(|r| r.name == *name) {
 			return Err(Fault::field(format!("/roles/{name}"), "is not a role in this version"));
 		}
 	}
 	for name in &outline.commands {
 		let field = format!("/checks/{name}");
-		let id = wanted.checks.get(name).ok_or_else(|| Fault::field(&field, "needs a check agent"))?;
-		let agent = cx.active_agent(id, &field).await?;
-		cx.can_be_chosen(&agent, &field).await?;
+		let id = checks.get(name).ok_or_else(|| Fault::field(&field, "needs a check agent"))?;
+		let used = outline.steps.iter().any(|s| s.run.as_ref() == Some(name));
+		orders::available(
+			cx,
+			who,
+			originator,
+			&Assignee::Agent(id.clone()),
+			&field,
+			used,
+			used.then_some(name.as_str()),
+		)
+		.await?;
 	}
-	for name in wanted.checks.keys() {
+	// A fixed reviewer or command runner cannot check their own work.
+	let mut work = BTreeMap::new();
+	for step in &outline.steps {
+		if step.kind != StepKind::Work {
+			continue;
+		}
+		let name = step.role.as_ref().ok_or_else(runs::invalid)?;
+		let worker = roles.get(name).ok_or_else(runs::invalid)?;
+		if !matches!(worker, Assignee::Department { .. }) {
+			work.insert(crate::docs::assignee_id(worker), name);
+		}
+	}
+	for step in &outline.steps {
+		let (field, worker) = match step.kind {
+			StepKind::Review => {
+				let name = step.role.as_ref().ok_or_else(runs::invalid)?;
+				let worker = roles.get(name).ok_or_else(runs::invalid)?;
+				(format!("/roles/{name}"), crate::docs::assignee_id(worker))
+			}
+			StepKind::Check => {
+				let name = step.run.as_ref().ok_or_else(runs::invalid)?;
+				let worker = checks.get(name).ok_or_else(runs::invalid)?;
+				(format!("/checks/{name}"), worker.as_str())
+			}
+			_ => continue,
+		};
+		if let Some(name) = work.get(worker) {
+			return Err(independence_error(field, format!("choose someone who does not do the work of {name}")));
+		}
+	}
+	for name in checks.keys() {
 		if !outline.commands.contains(name) {
 			return Err(Fault::field(format!("/checks/{name}"), "is not a command in this version"));
 		}
@@ -340,9 +411,12 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(Fault::field("/hash", "does not match this version"));
 	}
 	if version.state != VersionState::Built {
-		return Err(refuse(ErrorCode::InvalidState, "Only a built version can be approved."));
+		return Err(refuse(
+			ErrorCode::InvalidState,
+			"Only built versions can be approved. This server does not run submitted source.",
+		));
 	}
-	assignments(cx, &version.outline, &wanted).await?;
+	assignments(cx, &Who::Member(member.clone()), &member.id, &version.outline, &wanted.roles, &wanted.checks).await?;
 	version.source = None;
 	if version
 		.approval
@@ -385,27 +459,40 @@ mod tests {
 
 	use super::*;
 
-	pub(super) fn example() -> BuiltInContract {
+	pub(super) const MODULE: &[u8] = include_bytes!("../tests/contract_fixture/guest.wasm");
+
+	pub(super) fn example() -> Vec<u8> {
 		let by = Actor::System;
 		let at = "2026-01-01T00:00:00Z";
-		let outline = json!({"name":"Example","needs":[],"roles":[],
-			"limits":{"steps":1,"at_once":1,"days":1},"steps":[],"states":[],"commands":[]});
-		let rust = "fn example() {}";
+		let outline = json!({"name":"Example","needs":[{"name":"part","type":"number","required":true}],
+			"roles":[{"name":"writer","about":"Write"}],"limits":{"steps":2,"at_once":1,"days":1},
+			"steps":[{"number":1,"kind":"work","name":"Draft","role":"writer"}],
+			"states":[{"number":1,"name":"Drafting","steps":[1],"next":[{"to":4}]},
+				{"number":2,"name":"Review","steps":[],"next":[]},
+				{"number":3,"name":"Choose","steps":[],"next":[]},
+				{"number":4,"name":"End","steps":[],"next":[]}],"commands":[]});
+		let rust = include_str!("../tests/contract_fixture/guest.rs");
 		let hash = source_hash(&outline.to_string(), rust);
-		serde_json::from_value(json!({
-			"key":"example","name":"Example",
-			"version":{
-				"number":1,"hash":hash,"state":"built","published_by":by,"published_at":at,
-				"outline":outline,"source":{"outline":outline.to_string(),"rust":rust},
-				"promises":[{"id":"ends","text":"The run ends.","proven":true}],"proven":true,
-				"build":{"source_sha256":hash,"module_sha256":"cd".repeat(32),
-					"compiler":"1","verus":"1","library":"1","built_by":by,"built_at":at},
-				"examples":[{"example":"all_good","needs":{},"graph":{
-					"contract":{"name":"Example","version":1,"hash":hash},"partial":false,"nodes":[],"edges":[]
-				}}]
-			}
+		serde_json::to_vec(&json!({
+			"outline_sha256":body_digest(outline.to_string().as_bytes()),"contract_sha256":body_digest(rust.as_bytes()),
+			"number":1,"hash":hash,"state":"built","published_by":by,"published_at":at,
+			"outline":outline,"source":{"outline":outline.to_string(),"rust":rust},
+			"promises":[{"id":"ends","text":"The run ends.","proven":true}],"proven":true,
+			"build":{"source_sha256":hash,"module_sha256":body_digest(MODULE),
+				"compiler":"1","verus":"1","library":"1","built_by":by,"built_at":at},
+			"examples":[{"example":"all_good","needs":{"part":3},"graph":{
+				"contract":{"name":"Example","version":1,"hash":hash},"partial":false,"nodes":[],"edges":[]
+			}}]
 		}))
 		.unwrap()
+	}
+
+	#[test]
+	fn a_built_in_requires_the_matching_module() {
+		let record = example();
+		assert!(built_in("example", &record, MODULE).is_some());
+		assert!(built_in("example", &record, b"other").is_none());
+		assert!(built_in("example", b"{}", MODULE).is_none());
 	}
 
 	#[cfg(feature = "mock")]
@@ -433,9 +520,10 @@ mod tests {
 		let token = Credential::Bearer("dev-person-owner".into());
 		let person = Client::new(reqwest::Client::new(), &url, Some(token));
 		let space = json!({"owner":{"type":"person","id":"owner"},"name":"Test","key_prefix":"EX"});
-		let id = person.create_workspace(&serde_json::from_value(space).unwrap(), "workspace").await.unwrap().id;
+		let workspace = person.create_workspace(&serde_json::from_value(space).unwrap(), "workspace").await.unwrap();
+		let id = workspace.id;
 		let catalog = person.list_built_in_contracts().await.unwrap();
-		let entry = &catalog.items[0];
+		let entry = catalog.items.iter().find(|entry| entry.key == "example").unwrap();
 		assert!(entry.version.source.is_none());
 		let from_key = CreateContract::BuiltIn { built_in: entry.key.clone() };
 		let contract = person.create_contract(&id, &from_key, "contract").await.unwrap();
@@ -445,12 +533,35 @@ mod tests {
 		let files = built.source.unwrap();
 		assert_eq!(built.hash, source_hash(&files.outline, &files.rust));
 		assert_eq!(built.build.unwrap().source_sha256, built.hash);
-		assert_eq!(built.examples, entry.version.examples);
+		let mut examples = entry.version.examples.clone();
+		examples[0].graph.contract.id = Some(contract.id.clone());
+		assert_eq!(built.examples, examples);
+		let second = person.publish_contract_version(&id, &contract.id, &from_key, "again").await.unwrap();
+		assert_eq!(second.examples[0].graph.contract.version, 2);
 		assert_eq!(built.promises, entry.version.promises);
 		assert!(built.proven);
-		let request = ApproveContract { hash: built.hash, roles: Default::default(), checks: Default::default() };
+		let roles = [("writer".into(), Assignee::Member(workspace.escalation_contact))].into();
+		let request = ApproveContract { hash: built.hash, roles, checks: Default::default() };
 		let approved = person.approve_contract(&id, &contract.id, 1, &request).await.unwrap();
 		assert!(approved.approval.is_some());
+		let start = serde_json::from_value(json!({"needs":{"part":3}})).unwrap();
+		let root = person.start_contract(&id, &contract.id, &start, "start").await.unwrap();
+		let graph = person.get_contract_graph(&id, &root.id).await.unwrap();
+		let child = graph.nodes[1].work_item_id.as_ref().unwrap();
+		let claim = guild_contract::work::Claim { lease_seconds: None, accepts_guidance: false };
+		let held = person.claim_work_item(&id, child, &claim, "claim").await.unwrap();
+		let result = serde_json::from_value(json!({"result":{"summary":"Ready"}})).unwrap();
+		person.submit_run(&guild_client::Held::from(&held), &result, "submit").await.unwrap();
+		assert_eq!(person.get_contract_run(&id, &root.id).await.unwrap().state, ContractRunState::Done);
+		assert!(person.verify_contract_run(&id, &root.id).await.unwrap().ok);
+		let history = person.list_contract_history(&id, &root.id, &PageQuery::default()).await.unwrap();
+		let guide = include_str!("../../../spec/contracts.md");
+		let mut lines = guide.split_once("### Replay a turn").unwrap().1.lines().filter(|l| l.starts_with("| "));
+		for (n, key) in [(1, "needs"), (2, "state"), (2, "orders"), (3, "event"), (4, "state"), (4, "orders")] {
+			let frame = history.items[n - 1].body.as_ref().unwrap()[key].as_str().unwrap();
+			let row = format!("| {n} | {key} | `{frame}` |");
+			assert!(lines.any(|line| line == row));
+		}
 		server.abort();
 	}
 }

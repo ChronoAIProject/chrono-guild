@@ -655,15 +655,17 @@ impl Job<'_> {
 		let records = Query::default().is("workspace", here.as_str());
 		each!(self, Some(here), records.clone(), AT_ONCE, |cx, doc: ContractDoc| {
 			let mut doc = doc;
-			if own.did(&doc.contract.created_by) && doc.contract.name != GONE {
+			if doc.contract.built_in.is_none() && own.did(&doc.contract.created_by) && doc.contract.name != GONE {
 				doc.contract.name = GONE.into();
 				doc.save(cx, &["name"]).await?;
 			}
 		});
-		each!(self, Some(here), records, AT_ONCE, |cx, doc: ContractVersionDoc| {
+		each!(self, Some(here), records.clone(), AT_ONCE, |cx, doc: ContractVersionDoc| {
 			let mut doc = doc;
+			let builtin = doc.is_catalog_version();
 			let version = &mut doc.version;
-			if own.did(&version.published_by) && version.source.take().is_some() {
+			if !builtin && own.did(&version.published_by) && version.source.take().is_some() {
+				doc.module = None;
 				let outline = &mut version.outline;
 				outline.name = GONE.into();
 				outline.needs.clear();
@@ -690,6 +692,20 @@ impl Job<'_> {
 				contract.save(cx, fields).await?;
 			}
 		});
+		each!(self, Some(here), records.clone(), 1, |cx, doc: ContractRunDoc| {
+			boxed(|| own.forget_contract_run(cx, doc)).await?;
+		});
+		each!(self, Some(here), records.clone(), AT_ONCE, |cx, doc: ContractEntryDoc| {
+			if !doc.entry.erased
+				&& cx.tx.get::<ContractRunDoc>(&within(here, &doc.root)).await?.is_some_and(|run| run.erased)
+			{
+				let mut doc = doc;
+				doc.entry.body = None;
+				doc.entry.erased = true;
+				cx.tx.put(&doc).await?;
+			}
+		});
+
 		Ok(())
 	}
 
@@ -700,6 +716,7 @@ impl Job<'_> {
 		let agents = step!(self, None, |cx| cx.tx.keys_of::<AgentDoc>(theirs.clone()).await)?;
 		let agents = agents.iter().map(|key| id_of(key).to_owned());
 		let own = Own(agents.chain(runtimes.iter().map(ToString::to_string)).chain([id.to_string()]).collect());
+		boxed(|| self.contracts(&own)).await?;
 		let items = Query::default().is("workspace", here.as_str());
 		let mut after = None;
 		loop {
@@ -714,7 +731,6 @@ impl Job<'_> {
 			}
 			tokio::time::sleep(BREATH).await;
 		}
-		boxed(|| self.contracts(&own)).await?;
 		let questions = Query::default().is("item", here.as_str());
 		each!(self, Some(here), questions, AT_ONCE, |cx, doc: AskDoc| {
 			own.forget_ask(cx, doc, &Traces::default()).await?;
@@ -819,6 +835,112 @@ impl Own {
 
 	fn did(&self, actor: &Actor) -> bool {
 		actor_id(actor).is_some_and(|id| self.has(id))
+	}
+
+	// Keep the identifiers needed to repeat an erasure. Cancel before
+	// removing the frames so a concurrent answer cannot restore the text.
+	async fn forget_contract_run(&self, cx: &mut Cx<'_>, mut doc: ContractRunDoc) -> Result<(), Fault> {
+		let key = ContractVersionDoc::key_for(&doc.workspace_id, &doc.run.contract_id, doc.run.version);
+		let version: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(not_found)?;
+		let author = !version.is_catalog_version()
+			&& self.did(&version.version.published_by)
+			&& (version.version.source.is_some() || version.version.outline.name == GONE);
+		let starter = self.did(&doc.run.started_by);
+		let wrote = |s: &OrderedStep| {
+			s.by.as_ref().is_some_and(|p| self.has(party_id(p)))
+				|| matches!(&s.owner,Some(AgentOwner::Member(id)) if self.has(id.as_str()))
+		};
+		if !author && !starter && !doc.steps.iter().any(wrote) {
+			return Ok(());
+		}
+		let id = doc.run.work_item_id.clone();
+		if doc.run.ended_at.is_none() {
+			let root = cx.item(&id).await?;
+			boxed(|| cx.close(root, guild_contract::lifecycle::Cause::Cancel, None)).await?;
+			doc = cx.tx.get(&doc.key()).await?.ok_or_else(not_found)?;
+		}
+		doc.erased = true;
+		doc.approval.roles.clear();
+		doc.approval.checks.clear();
+		doc.needs.clear();
+		doc.state.clear();
+		doc.events.clear();
+		doc.batches.clear();
+		doc.principals.clear();
+		for step in &mut doc.steps {
+			step.subject = None;
+		}
+		cx.tx.put(&doc).await
+	}
+
+	// Copies on items are removed in the ordinary per-item erasure pass. It
+	// advances the revision and emits an update without saving the old text.
+	async fn forget_contract_fields(&self, cx: &mut Cx<'_>, item: &mut StoredItem) -> Result<(), Fault> {
+		let root = if let Some(link) = &item.step {
+			&link.run_item_id
+		} else if item.contract.is_some() {
+			&item.id
+		} else {
+			return Ok(());
+		};
+		let doc: ContractRunDoc = cx.tx.get(&within(&cx.workspace_id(), root)).await?.ok_or_else(not_found)?;
+		if !doc.erased {
+			return Ok(());
+		}
+		let key = ContractVersionDoc::key_for(&doc.workspace_id, &doc.run.contract_id, doc.run.version);
+		let version: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(not_found)?;
+		let author = !version.is_catalog_version()
+			&& self.did(&version.version.published_by)
+			&& version.version.outline.name == GONE;
+		if let Some(step) = &item.step
+			&& item.goal.starts_with(&step.name)
+		{
+			item.goal.clone_from(&step.name);
+		}
+		if author || self.did(&doc.run.started_by) {
+			item.input = None;
+		} else if let Some(input) = &mut item.input {
+			let mut copy: Value = serde_json::from_str(input.get()).map_err(Fault::internal)?;
+			if let Some(fields) = copy.as_object_mut() {
+				fields.remove("subject");
+				fields.remove("check");
+				fields.remove("branch");
+				fields.remove("commit");
+			}
+			*input = serde_json::value::to_raw_value(&copy).map_err(Fault::internal)?;
+		}
+		if author {
+			if item.step.is_some() || item.title == item.goal {
+				item.title = GONE.into();
+			}
+			item.goal = GONE.into();
+			item.expected_values.clear();
+			if let Some(link) = &mut item.step {
+				link.name = GONE.into();
+				link.role = None;
+				let ask =
+					link.number.checked_sub(1).and_then(|i| doc.steps.get(i as usize)).and_then(|s| s.ask.as_ref());
+				if let Some(id) = ask {
+					let mut ask = cx.ask(id).await?;
+					if let AskBody::Question { text, choices, .. } = &mut ask.ask.body {
+						*text = GONE.into();
+						choices.clear();
+					}
+					if let Some(Answer::Question { text }) = &mut ask.ask.answer {
+						*text = GONE.into();
+					}
+					cx.tx.put(&ask).await?;
+				}
+			}
+		}
+		let n = item.step.as_ref().map(|s| s.number).or(doc.adopted);
+		if let Some(step) = n.and_then(|n| n.checked_sub(1)).and_then(|n| doc.steps.get(n as usize))
+			&& (step.by.as_ref().is_some_and(|p| self.has(party_id(p)))
+				|| matches!(&step.owner,Some(AgentOwner::Member(id)) if self.has(id.as_str())))
+		{
+			item.result.iter_mut().for_each(forget_result);
+		}
+		Ok(())
 	}
 
 	/// Takes out what they wrote in the ask and what it repeats of theirs.
@@ -1023,17 +1145,18 @@ impl Own {
 	async fn forget_in_item(&self, cx: &mut Cx<'_>, mut doc: ItemDoc, traces: &Traces) -> Result<(), Fault> {
 		let before = serde_json::to_value(&doc).map_err(Fault::internal)?;
 		let item = &mut doc.item;
+		self.forget_contract_fields(cx, item).await?;
 		let theirs = |field: &str| traces.wrote[field];
-		if theirs("title") {
+		if item.step.is_none() && theirs("title") {
 			item.title = GONE.into();
 		}
-		if theirs("goal") {
+		if item.step.is_none() && theirs("goal") {
 			item.goal = GONE.into();
 		}
 		if theirs("acceptance_criteria") {
 			item.acceptance_criteria.clear();
 		}
-		if theirs("expected_values") {
+		if item.step.is_none() && theirs("expected_values") {
 			item.expected_values.clear();
 		}
 		if theirs("labels") {
@@ -1067,7 +1190,7 @@ impl Own {
 		doc.item.revision = next(doc.item.revision);
 		doc.item.updated_at = cx.time();
 		cx.tx.put(&doc).await?;
-		let fields = TEXT.into_iter().chain(["result", "failure", "waiting_for"]);
+		let fields = TEXT.into_iter().chain(["result", "failure", "waiting_for", "step"]);
 		let fields = fields.filter(|field| before["item"].get(field) != after["item"].get(field));
 		let fields: Vec<String> = fields.map(str::to_owned).collect();
 		if !fields.is_empty() {

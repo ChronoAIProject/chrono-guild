@@ -135,6 +135,9 @@ pub async fn stop_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if old.as_ref() != Some(&stopped) {
 		cx.change_workspace().workspace.stopped = Some(stopped.clone());
 		cx.reason = Some(stopped.reason.clone());
+		if old.is_none() && cx.app.contracts {
+			cx.pause_contracts(true).await?;
+		}
 		changed(cx).await?;
 	}
 	Reply::json(200, &StoppedWorkspace { workspace_id: cx.workspace_id(), stopped })
@@ -148,6 +151,9 @@ pub async fn resume_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let doc = cx.change_workspace();
 		doc.workspace.stopped = None;
 		doc.stopped_ms = stopped_ms;
+		if cx.app.contracts {
+			cx.pause_contracts(false).await?;
+		}
 		cx.release_schedules().await?;
 		changed(cx).await?;
 	}

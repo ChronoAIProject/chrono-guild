@@ -1074,7 +1074,7 @@ pub const OPERATIONS: &[Operation] = &[
 	.notes("Exactly one claim succeeds for each offer. A runtime claims for one of its agents, which it names in `Acting-As`. Without the header, only a signed-in person can claim, for themselves. A repeat with the same key returns the briefing only while that run is active, and `stale_fence` after.")
 	.body(of::<Claim>)
 	.created(of::<Briefing>)
-	.errors(&[E::NotClaimable, E::StaleFence, E::PersonRequired]),
+	.errors(&[E::NotClaimable, E::StaleFence, E::PersonRequired, E::NotIndependent]),
 	op("listRuns", Get, "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/runs", RUNS, A::Viewer, R::Safe, "List a work item's runs")
 		.query(of::<PageQuery>)
 		.ok(of::<Page<Run>>),
@@ -1097,7 +1097,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.notes("Completes the work item, or sends it to review. The result is stored even if its usage uses up a limit. Then the work item waits for a decision that can accept it. If a stop of the workspace has ended the run, the result still counts while the stop lasts.")
 		.body(of::<Submit>)
 		.ok(of::<WorkItem>)
-		.errors(&[E::LimitReached, E::OpenChildren]),
+		.errors(&[E::LimitReached, E::OpenChildren, E::InvalidState, E::NotIndependent]),
 	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
 		.notes("If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
 		.body(of::<Pause>)
@@ -1544,7 +1544,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Read the steps of a run and how they connect",
 	)
 	.notes("Requires access to the work item.")
-	.ok(of::<ContractGraph>),
+	.ok(of::<ContractGraph>).errors(&[E::InvalidState]),
 	op(
 		"listContractHistory",
 		Get,

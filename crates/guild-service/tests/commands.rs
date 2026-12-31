@@ -64,7 +64,17 @@ async fn unavailable_contract_calls_leave_no_work_history_audit_or_replay() -> O
 		let approval = json!({"hash":"ab".repeat(32),"roles":{},"checks":{}});
 		let key = random();
 		let http = reqwest::Client::new();
-		let records = ["contracts", "contract_versions", "work_items", "events", "history", "audit", "replays"];
+		let records = [
+			"contracts",
+			"contract_versions",
+			"contract_runs",
+			"contract_history",
+			"work_items",
+			"events",
+			"history",
+			"audit",
+			"replays",
+		];
 		let before = guild.snapshot(records).await?;
 		let mut calls = vec![
 			(Method::GET, format!("{}/v1/built-in-contracts", guild.url), None),
@@ -76,18 +86,16 @@ async fn unavailable_contract_calls_leave_no_work_history_audit_or_replay() -> O
 			(Method::GET, format!("{versions}/1"), None),
 			(Method::PUT, format!("{versions}/1/approval"), Some(approval)),
 			(Method::DELETE, format!("{versions}/1/approval"), None),
+			(Method::POST, format!("{contract}/runs"), Some(json!({"needs":{}}))),
+			(Method::GET, run.clone(), None),
+			(Method::GET, format!("{run}/history"), None),
+			(Method::GET, format!("{run}/graph"), None),
+			(Method::GET, format!("{run}/verification"), None),
 		];
 		if enabled {
 			calls.clear();
 		}
-		calls.extend([
-			(Method::POST, format!("{contract}/runs"), Some(json!({"needs":{}}))),
-			(Method::GET, run.clone(), None),
-			(Method::GET, format!("{run}/graph"), None),
-			(Method::GET, format!("{run}/history"), None),
-			(Method::GET, format!("{run}/verification"), None),
-			(Method::POST, format!("{run}/move"), Some(json!({"to_version":2}))),
-		]);
+		calls.extend([(Method::POST, format!("{run}/move"), Some(json!({"to_version":2})))]);
 		for (method, url, body) in calls {
 			let mut request = http.request(method.clone(), &url).bearer_auth(token);
 			if method == Method::POST {

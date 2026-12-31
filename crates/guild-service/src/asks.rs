@@ -105,6 +105,15 @@ impl Cx<'_> {
 			Some(id) => Some(self.item(id).await?),
 			None => None,
 		};
+		if let Some(item) = &mut doc
+			&& item.item.step.is_some()
+			&& matches!(ask.ask.body, AskBody::Routing { .. })
+		{
+			self.cancel(Some(item), &mut ask).await?;
+			item.route_ask = None;
+			self.recheck.insert(crate::store::Doc::key(item));
+			return self.tx.put(item).await;
+		}
 		if ask.ask.from == Actor::Member(to.clone()) {
 			self.cancel(doc.as_ref(), &mut ask).await?;
 			return match &mut doc {
@@ -283,6 +292,11 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
+		if let (AskBody::Question { closed: true, choices, .. }, Answer::Question { text }) = (&ask.ask.body, &answer)
+			&& !choices.contains(text)
+		{
+			return Err(Fault::field("/answer/text", "must be one of the choices"));
+		}
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
@@ -449,6 +463,9 @@ pub async fn cancel_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if !matches!(ask.ask.body, AskBody::Question { .. }) || ask.ask.state != AskState::Open {
 		return Err(refuse(ErrorCode::InvalidState, "Only an open question can be withdrawn.").is(ask.ask.state));
+	}
+	if matches!(ask.ask.body, AskBody::Question { closed: true, .. }) {
+		return Err(refuse(ErrorCode::InvalidState, "Close the work item to cancel the decision."));
 	}
 	cx.cancel(Some(&doc), &mut ask).await?;
 	cx.look_at_wait(&mut doc).await?;

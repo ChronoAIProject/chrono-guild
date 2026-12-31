@@ -120,7 +120,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
-| `GUILD_CONTRACTS` | No | Off by default, including in the mock. Enable [contract storage and approval](../spec/contracts.md) only after every replica runs a build that supports them. The six run calls still return `404 not_found` |
+| `GUILD_CONTRACTS` | No | Off by default, including in the mock. Enable [contracts](../spec/contracts.md) only after every replica supports runs. Finish or cancel all runs before disabling contracts or rolling back |
 | `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys and wrong sign-ins on the web board](#limits) |
@@ -128,6 +128,8 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_MONGODB_DATABASE` | No | The database, if the connection string does not name it |
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
+
+To package a built-in contract, copy the builder’s four files to `contracts/built-in/<key>/{outline.json,contract.rs,contract.wasm,version.json}` and rebuild the service. Use 1 to 64 lowercase ASCII letters, digits, hyphens or underscores for the key. The build checks the files against the record. Keep the same catalog on every replica. A workspace copies the module when it adopts the version, so updating the catalog leaves existing runs on their original module. Each call has a limit of 25 million fuel units.
 
 ### Let people run agents on their own machines
 

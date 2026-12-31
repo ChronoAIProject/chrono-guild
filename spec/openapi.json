@@ -7058,7 +7058,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_claimable`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_claimable`, `not_independent`, `stale_fence`"
           },
           "412": {
             "$ref": "#/components/responses/Problem",
@@ -7497,7 +7497,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `limit_reached`, `open_children`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `open_children`, `stale_fence`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -13274,7 +13274,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`limit_reached`"
+            "description": "`invalid_state`, `limit_reached`"
           },
           "429": {
             "$ref": "#/components/responses/Problem",
@@ -27713,7 +27713,7 @@
             ],
             "format": "uint32",
             "minimum": 1,
-            "description": "The version that gave this order, if different from the graph’s version.",
+            "description": "The contract version that gave this order.",
             "maximum": 4294967295
           },
           "kind": {

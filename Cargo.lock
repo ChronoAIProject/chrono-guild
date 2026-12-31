@@ -1234,6 +1234,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "mongodb",
  "nyxid-client",
+ "program-engine",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

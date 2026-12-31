@@ -20,10 +20,13 @@ const MAX_BLOCKERS: usize = 50;
 impl Cx<'_> {
 	/// The work item that the caller may plan and that is still open. While it waits for a decision, an agent
 	/// that changed it could take the question away from the person.
-	pub async fn planned(&mut self) -> Result<(Who, ItemDoc), Fault> {
+	pub async fn planned(&mut self, participants: bool) -> Result<(Who, ItemDoc), Fault> {
 		let who = self.enter().await?;
 		let doc = self.visible_item(&who).await?;
 		self.may_plan(&who, &doc).await?;
+		if !participants && (doc.item.contract.is_some() || doc.item.step.is_some()) {
+			return Err(refuse(ErrorCode::InvalidState, "A contract controls this work item."));
+		}
 		if doc.item.status.is_terminal() {
 			return Err(refuse(ErrorCode::InvalidState, "The work item is closed.").is(doc.item.status));
 		}
@@ -36,7 +39,7 @@ impl Cx<'_> {
 
 pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (mut wanted, sent): (UpdateWorkItem, _) = cx.body_with_fields()?;
-	let (who, mut doc) = cx.planned().await?;
+	let (who, mut doc) = cx.planned(false).await?;
 	cx.if_match(doc.item.revision)?;
 	if let Some(review) = &mut wanted.review {
 		crate::review::keep_role(review, &doc.item.review, &sent["review"]);
@@ -96,6 +99,9 @@ pub async fn start_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let mut doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
+	if doc.item.step.is_some() || doc.item.contract.is_some() {
+		return Err(refuse(ErrorCode::InvalidState, "A contract controls this work item."));
+	}
 	if doc.item.status == Status::Failed {
 		cx.need_member(&who)?;
 		if let Some(parent) = &doc.item.parent_id
@@ -119,6 +125,9 @@ pub async fn shelve_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(forbidden("Only the originator, the leader or an admin may do this."));
 	}
 	cx.may_plan(&who, &doc).await?;
+	if doc.item.contract.is_some() || doc.item.step.is_some() {
+		return Err(refuse(ErrorCode::InvalidState, "A contract controls this work item."));
+	}
 	cx.go(&mut doc, Cause::Shelve, None).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }
@@ -138,12 +147,18 @@ pub async fn decline_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if doc.item.status != Status::Queued {
 		return Err(refuse(ErrorCode::InvalidState, "Only queued work can be declined.").is(doc.item.status));
 	}
+	if doc.item.step.as_ref().is_some_and(|s| s.kind == guild_contract::contracts::StepKind::Decide) {
+		return Err(refuse(
+			ErrorCode::InvalidState,
+			"Answer the contract question or close the work item to cancel it.",
+		));
+	}
 	cx.send_back(&mut doc, Back { declined_reason: Some(wanted.reason), unclaimed: false }).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }
 
 pub async fn put_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, mut doc) = cx.planned().await?;
+	let (who, mut doc) = cx.planned(false).await?;
 	let id: WorkItemId = cx.path_id("blocker_id")?;
 	let blocker = cx.item(&id).await?;
 	if !cx.may_see(&who, &blocker).await? {
@@ -167,7 +182,7 @@ pub async fn put_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub async fn remove_blocker(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let (who, mut doc) = cx.planned().await?;
+	let (who, mut doc) = cx.planned(false).await?;
 	let id: WorkItemId = cx.path_id("blocker_id")?;
 	if doc.item.blocked_by.contains(&id) {
 		let by_agent = doc.agent_blockers.contains(id.as_str());
@@ -190,6 +205,9 @@ pub async fn list_history(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn hand_off_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let (who, run, mut doc) = cx.held().await?;
 	let wanted: HandOff = cx.body()?;
+	if doc.item.step.is_some() {
+		return Err(refuse(ErrorCode::InvalidState, "A contract controls this assignment."));
+	}
 	cx.may_give_as(&who, &doc, &wanted.to, "/to/id").await?;
 	let most = cx.limits(&doc.item).await?.max_handoffs;
 	let tree = Query::default().is("root", doc.item.root_id.as_str());

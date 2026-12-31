@@ -1,0 +1,446 @@
+use guild_contract::{
+	ask::{Answer, AskState},
+	common::{Actor, Assignee, Party},
+	contracts::*,
+	error::ErrorCode,
+	lifecycle::Status,
+	runtime::AgentOwner,
+	values::{commit_id, wrong_values},
+	work::{Run, RunState},
+};
+use guild_contract_kit::{
+	kit::{Event, Order, OrderNo, What, Who},
+	validate::{AnswerFacts, Identity, check_answer},
+};
+use serde_json::Value;
+
+use super::{orders::step_of, runs::invalid, turn::value};
+use crate::{
+	cx::Cx,
+	docs::*,
+	fault::{Fault, refuse},
+};
+
+async fn members(cx: &mut Cx<'_>, assignment: &Assignee) -> Result<Vec<Party>, Fault> {
+	Ok(match assignment {
+		Assignee::Member(id) => vec![Party::Member(id.clone())],
+		Assignee::Agent(id) => vec![Party::Agent(id.clone())],
+		Assignee::Department { id, role: Some(role) } => cx.who_has(id, role).await?,
+		Assignee::Department { id, role: None } => cx.department(id).await?.department.members,
+	})
+}
+
+async fn owner(cx: &mut Cx<'_>, party: &Party) -> Result<AgentOwner, Fault> {
+	Ok(match party {
+		Party::Member(id) => AgentOwner::Member(id.clone()),
+		Party::Agent(id) => {
+			let agent = cx.agent(id).await?.agent;
+			cx.effective_owner(agent.owner).await?
+		}
+	})
+}
+
+fn principal(party: &Party, owner: &AgentOwner, owners: bool) -> String {
+	if !owners {
+		return format!("actor/{}", party_id(party));
+	}
+	match owner {
+		AgentOwner::Member(id) => format!("owner/{id}"),
+		AgentOwner::Workspace => "owner/workspace".into(),
+	}
+}
+
+fn bad(field: &str) -> Fault {
+	Fault::field(format!("/result/output/values/{field}"), "does not match the contract step")
+}
+
+fn command(outline: &Outline, name: Option<&str>) -> u32 {
+	outline.commands.iter().position(|n| Some(n.as_str()) == name).map_or(0, |i| i as u32 + 1)
+}
+
+impl ContractRunDoc {
+	fn number(&mut self, key: String) -> Who {
+		if let Some(i) = self.principals.iter().position(|k| *k == key) {
+			return Who(i as u32 + 1);
+		}
+		self.principals.push(key);
+		Who(self.principals.len() as u32)
+	}
+
+	// A department names a pool of candidates. Only the holder and the
+	// party who returned a result count as workers for the other roles.
+	async fn excluded(
+		&mut self,
+		cx: &mut Cx<'_>,
+		outline: &Outline,
+		role: &RoleOutline,
+		subject: Option<&NodeSubject>,
+		candidate: Option<(&Party, &AgentOwner)>,
+		current: Option<usize>,
+	) -> Result<Vec<Who>, Fault> {
+		let owners = role.apart == Some(Apart::Owners);
+		let mut peers = vec![];
+		let mut conflicts = std::collections::BTreeMap::new();
+		for other in &outline.roles {
+			let forward = role.never.contains(&other.name);
+			let reverse = other.never.contains(&role.name);
+			if !forward && !reverse {
+				continue;
+			}
+			let by_owner = (forward && owners) || (reverse && other.apart == Some(Apart::Owners));
+			conflicts.insert(&other.name, by_owner);
+			let party = match self.approval.roles.get(&other.name).ok_or_else(invalid)? {
+				Assignee::Member(id) => Party::Member(id.clone()),
+				Assignee::Agent(id) => Party::Agent(id.clone()),
+				Assignee::Department { .. } => continue,
+			};
+			let held_by = owner(cx, &party).await?;
+			peers.push((party, held_by, by_owner));
+		}
+		if conflicts.is_empty() && subject.is_none() {
+			return Ok(vec![]);
+		}
+		let (orders, events) = super::turn::prefix(self).ok_or_else(invalid)?;
+		for (i, (order, saved)) in orders.iter().zip(&self.steps).enumerate() {
+			if current == Some(i) {
+				continue;
+			}
+			let step = step_of(outline, order)?;
+			let other_review = step.kind == StepKind::Review && subject.is_some() && saved.subject.as_ref() == subject;
+			let rule = step.role.as_ref().and_then(|name| conflicts.get(name));
+			if !other_review && rule.is_none() {
+				continue;
+			}
+			let by_owner = rule.copied().unwrap_or(false) || (other_review && owners);
+			if let (Some(by), Some(owner)) = (&saved.by, &saved.owner) {
+				peers.push((by.clone(), owner.clone(), by_owner));
+			} else if !events.iter().any(|e| e.order.0 as usize == i + 1)
+				&& let Some(id) = &cx.item(&saved.item).await?.item.run_id
+			{
+				let worker = cx.run(id).await?.run.holder.clone();
+				peers.push((worker.clone(), owner(cx, &worker).await?, by_owner));
+			}
+		}
+		let mut excluded = vec![];
+		for (by, held_by, by_owner) in peers {
+			let key = principal(&by, &held_by, by_owner);
+			excluded.push(self.number(key));
+			// The other role can exclude an owner even when this role
+			// identifies answers by actor (and conversely).
+			if let Some((party, owner)) = candidate
+				&& (party == &by || (by_owner && owner == &held_by))
+			{
+				excluded.push(self.number(principal(party, owner, owners)));
+			}
+		}
+		excluded.sort_unstable_by_key(|v| v.0);
+		excluded.dedup();
+		Ok(excluded)
+	}
+
+	pub(super) async fn independent(
+		&mut self,
+		cx: &mut Cx<'_>,
+		outline: &Outline,
+		role: &RoleOutline,
+		party: &Party,
+		subject: Option<&NodeSubject>,
+	) -> Result<(), Fault> {
+		let owner = owner(cx, party).await?;
+		let by = self.number(principal(party, &owner, role.apart == Some(Apart::Owners)));
+		if self.excluded(cx, outline, role, subject, Some((party, &owner)), None).await?.contains(&by) {
+			return Err(super::independence_error(
+				format!("/roles/{}", role.name),
+				"choose an independent worker for this step",
+			));
+		}
+		Ok(())
+	}
+
+	pub(super) async fn checked_answer(
+		&mut self,
+		cx: &mut Cx<'_>,
+		outline: &Outline,
+		orders: &[Order],
+		events: &[Event],
+		item: &ItemDoc,
+		run: Option<&Run>,
+	) -> Result<(Event, AnswerFacts), Fault> {
+		let n = item.item.step.as_ref().ok_or_else(invalid)?.number;
+		let index = n.checked_sub(1).ok_or_else(invalid)? as usize;
+		let order = orders.get(index).ok_or_else(invalid)?;
+		let (what, facts) = self.answer(cx, outline, order, item, run).await?;
+		let event = Event { order: OrderNo(n), issued: orders.len() as u32, what };
+		if !check_answer(orders, events, &event, &facts) {
+			return Err(refuse(ErrorCode::InvalidRequest, "The answer does not match the issued order."));
+		}
+		Ok((event, facts))
+	}
+
+	async fn answer(
+		&mut self,
+		cx: &mut Cx<'_>,
+		outline: &Outline,
+		order: &Order,
+		item: &ItemDoc,
+		run: Option<&Run>,
+	) -> Result<(What, AnswerFacts), Fault> {
+		let step = step_of(outline, order)?;
+		let i = item.item.step.as_ref().ok_or_else(invalid)?.number as usize - 1;
+		let submitted = run.filter(|r| r.state == RunState::Submitted);
+		let success = item.item.status == Status::Completed || submitted.is_some();
+		let party = if step.kind == StepKind::Decide {
+			match &cx.actor {
+				Actor::Member(id) => Some(Party::Member(id.clone())),
+				_ => None,
+			}
+		} else {
+			run.filter(|r| matches!(r.state, RunState::Submitted | RunState::Failed)).map(|r| r.holder.clone())
+		};
+		if success
+			&& step.kind != StepKind::Decide
+			&& submitted.is_none_or(|r| {
+				r.work_item_id != item.item.id || r.result != item.item.result || Some(r.fence) != item.item.fence
+			}) {
+			return Err(invalid());
+		}
+		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref());
+		let actor_owner = match party.as_ref() {
+			Some(p) if submitted.is_some() && self.steps[i].by.as_ref() == Some(p) => self.steps[i].owner.clone(),
+			Some(p) => Some(owner(cx, p).await?),
+			None => None,
+		};
+		let identity = if let (Some(role), Some(actor), Some(owner)) = (role, &party, &actor_owner) {
+			let assignment = self.approval.roles.get(&role.name).ok_or_else(invalid)?;
+			let member = members(cx, assignment).await?.contains(actor);
+			Identity {
+				member,
+				human: role.person || step.kind == StepKind::Decide,
+				person: matches!(actor, Party::Member(_)) && cx.call.is_some_and(|c| c.caller.person_present),
+				by: self.number(principal(actor, owner, role.apart == Some(Apart::Owners))),
+			}
+		} else {
+			Identity { member: false, human: false, person: false, by: Who(0) }
+		};
+		if success
+			&& matches!(step.kind, StepKind::Work | StepKind::Decide)
+			&& let Some(role) = role
+			&& self
+				.excluded(cx, outline, role, None, party.as_ref().zip(actor_owner.as_ref()), Some(i))
+				.await?
+				.contains(&identity.by)
+		{
+			return Err(refuse(ErrorCode::NotIndependent, "This step needs an independent worker."));
+		}
+		let saved = &mut self.steps[i];
+		let answered = success || run.is_some_and(|r| r.state == RunState::Failed);
+		saved.by = party.clone().filter(|_| answered);
+		saved.owner = actor_owner.clone().filter(|_| answered);
+		saved.run_id = run.map(|r| r.id.clone());
+		let ask = saved.ask.clone();
+		let target = saved.subject.clone();
+		let output = item.item.result.as_ref().and_then(|r| r.output.as_ref());
+		let values = output.and_then(|v| v.get("values")).unwrap_or(&Value::Null);
+		let subject = match order {
+			Order::Work { .. } => {
+				if success && identity.human && !identity.person {
+					return Err(refuse(ErrorCode::PersonRequired, "This step needs a signed-in person."));
+				}
+				if success && let Some(target) = &target {
+					let q = OrderNo(target.of.parse().map_err(|_| invalid())?);
+					if self.result(cx, q).await?.1 != *target {
+						return Err(invalid());
+					}
+				}
+				let facts = AnswerFacts::Work {
+					member: identity.member,
+					output_valid: wrong_values(&step.gives, output).is_empty(),
+				};
+				if !success {
+					return Ok((What::Failed, facts));
+				}
+				let values = step
+					.gives
+					.iter()
+					.map(|v| value(&v.kind, &v.choices, &values[&v.name]).ok_or_else(|| bad(&v.name)))
+					.collect::<Result<_, _>>()?;
+				return Ok((What::Worked { values }, facts));
+			}
+			Order::Check { of, .. } | Order::Review { of, .. } | Order::Decide { of, .. } => *of,
+			Order::End { .. } => return Err(invalid()),
+		};
+		let (original, current) = self.result(cx, subject).await?;
+		let same_result = target.as_ref() == Some(&current);
+		let commit = values.get("commit");
+		let matches_commit = current.commit.as_deref().is_none_or(|id| commit.and_then(Value::as_str) == Some(id));
+		match order {
+			Order::Check { of, .. } => {
+				let name = step.run.as_ref().ok_or_else(invalid)?;
+				let bound = self.approval.checks.get(name).ok_or_else(invalid)?.clone();
+				let bound = self.number(format!("actor/{bound}")).0 as u64;
+				let runner = match party {
+					Some(Party::Agent(id)) => self.number(format!("actor/{id}")).0 as u64,
+					_ => 0,
+				};
+				let ran = command(outline, values["command"].as_str());
+				let exit = values["exit_code"].as_u64().and_then(|n| u32::try_from(n).ok());
+				let facts = AnswerFacts::Check {
+					command: command(outline, Some(name)),
+					ran,
+					bound,
+					runner,
+					// The runner reports all 32 bits. The kit uses a signed word and tests for zero.
+					exit: exit.map_or(-1, u32::cast_signed),
+					same_result: same_result && matches_commit,
+				};
+				if !success {
+					return Ok((What::Failed, facts));
+				}
+				if bound != runner || item.item.checks_id.as_ref() != Some(&original.item.id) || !same_result {
+					return Err(invalid());
+				}
+				if values["command"].as_str() != Some(name) {
+					return Err(bad("command"));
+				}
+				if !matches_commit || commit.is_some_and(|v| !v.as_str().is_some_and(commit_id)) {
+					return Err(bad("commit"));
+				}
+				let exit = exit.ok_or_else(|| bad("exit_code"))?;
+				if !values["output_sha256"].as_str().is_some_and(|s| s.len() == 64 && commit_id(s)) {
+					return Err(bad("output_sha256"));
+				}
+				if values.get("argv_sha256").is_some_and(|v| !v.as_str().is_some_and(|s| s.len() == 64 && commit_id(s)))
+				{
+					return Err(bad("argv_sha256"));
+				}
+				if values.get("output_bytes").is_some_and(|v| !v.is_u64()) {
+					return Err(bad("output_bytes"));
+				}
+				if values["duration_ms"].as_u64().is_none() {
+					return Err(bad("duration_ms"));
+				}
+				let timed_out = match values.get("timed_out") {
+					None => false,
+					Some(v) => v.as_bool().ok_or_else(|| bad("timed_out"))?,
+				};
+				Ok((What::Checked { of: *of, passed: exit == 0 && !timed_out }, facts))
+			}
+			Order::Review { of, .. } => {
+				let excluded = self
+					.excluded(
+						cx,
+						outline,
+						role.ok_or_else(invalid)?,
+						Some(&current),
+						party.as_ref().zip(actor_owner.as_ref()),
+						Some(i),
+					)
+					.await?;
+				let matches_commit = matches_commit && (current.commit.is_some() || commit.is_none());
+				let what = if success {
+					if !same_result || item.item.checks_id.as_ref() != Some(&original.item.id) {
+						return Err(invalid());
+					}
+					if !matches_commit {
+						return Err(bad("commit"));
+					}
+					if excluded.contains(&identity.by) {
+						return Err(refuse(ErrorCode::NotIndependent, "The reviewer must be independent."));
+					}
+					if values.get("findings").is_some_and(|v| !v.is_string()) {
+						return Err(bad("findings"));
+					}
+					What::Reviewed {
+						of: *of,
+						approved: values["approved"].as_bool().ok_or_else(|| bad("approved"))?,
+						by: identity.by,
+					}
+				} else {
+					What::Failed
+				};
+				Ok((what, AnswerFacts::Review { identity, same_result: same_result && matches_commit, excluded }))
+			}
+			Order::Decide { .. } => {
+				let what = if success {
+					let ask = cx.ask(&ask.ok_or_else(invalid)?).await?.ask;
+					if ask.state != AskState::Answered
+						|| ask.answered_by != party
+						|| ask.work_item_id.as_ref() != Some(&item.item.id)
+					{
+						return Err(invalid());
+					}
+					let Some(Answer::Question { text }) = ask.answer else { return Err(invalid()) };
+					let choice = step.options.iter().position(|v| *v == text).ok_or_else(invalid)? as u32 + 1;
+					What::Decided { choice, by: identity.by }
+				} else {
+					What::Failed
+				};
+				let options = step.options.len() as u32;
+				let facts = if step.release.is_some() {
+					AnswerFacts::Decide { identity, same_result, options }
+				} else {
+					AnswerFacts::Escalate { identity, same_result, options }
+				};
+				Ok((what, facts))
+			}
+			_ => Err(invalid()),
+		}
+	}
+}
+
+impl Cx<'_> {
+	// Validate and retain the submitting run across a spend decision. No
+	// event is delivered until the person accepts this particular result.
+	pub async fn pending_step(&mut self, item: &ItemDoc, submitted: Option<&Run>) -> Result<(), Fault> {
+		let link = item.item.step.as_ref().ok_or_else(invalid)?;
+		let mut doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
+		let saved = doc.steps.get_mut(i).filter(|s| s.item == item.item.id).ok_or_else(invalid)?;
+		if let Some(run) = submitted {
+			let version = doc.version(self).await?;
+			let (orders, events) = super::turn::prefix(&doc).ok_or_else(invalid)?;
+			doc.checked_answer(self, &version.version.outline, &orders, &events, item, Some(run)).await?;
+		} else {
+			saved.run_id = None;
+			saved.by = None;
+			saved.owner = None;
+		}
+		self.tx.put(&doc).await
+	}
+
+	// A department can choose someone after approval. Neither routing nor a
+	// later change in membership can widen the role that was approved.
+	pub async fn contract_worker(&mut self, item: &ItemDoc, party: &Party) -> Result<(), Fault> {
+		let link = item.item.step.as_ref().ok_or_else(invalid)?;
+		let root = self.item(&link.run_item_id).await?;
+		if !self.app.contracts || root.wake_ms.is_some_and(|t| t <= self.now_ms()) {
+			return Err(invalid());
+		}
+		let mut doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		let (orders, _) = super::turn::prefix(&doc).ok_or_else(invalid)?;
+		let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
+		let step = step_of(outline, orders.get(i).ok_or_else(invalid)?)?;
+		let saved = doc.steps.get(i).ok_or_else(invalid)?;
+		if doc.run.ended_at.is_some() || saved.item != item.item.id {
+			return Err(invalid());
+		}
+		if let Some(command) = &step.run {
+			let Some(approved) = doc.approval.checks.get(command) else { return Err(invalid()) };
+			return if matches!(party, Party::Agent(id) if id == approved) { Ok(()) } else { Err(invalid()) };
+		}
+		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref()).ok_or_else(invalid)?;
+		let assignment = doc.approval.roles.get(&role.name).ok_or_else(invalid)?;
+		if !members(self, assignment).await?.contains(party) || (role.person && !matches!(party, Party::Member(_))) {
+			return Err(invalid());
+		}
+		if role.person {
+			self.need_person()?;
+		}
+		let subject = if step.kind == StepKind::Review { saved.subject.clone() } else { None };
+		doc.independent(self, outline, role, party, subject.as_ref()).await
+	}
+}

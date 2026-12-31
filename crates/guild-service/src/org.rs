@@ -381,6 +381,34 @@ impl Cx<'_> {
 	}
 
 	pub async fn take_away(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		if item.item.step.is_some() {
+			// An earlier removal in this batch may have ended the run
+			// and closed the other open orders.
+			if item.item.status.is_terminal() {
+				return Ok(());
+			}
+			if let Some(department) = self.step_department(&item.item).await? {
+				if item.item.run_id.is_some() {
+					self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
+				}
+				let giver = item.given_by.take();
+				self.set_assignee(&mut item, Some(department)).await?;
+				item.given_by = giver;
+				item.back = Some(Back { declined_reason: None, unclaimed: true });
+				if item.item.status == guild_contract::lifecycle::Status::Waiting {
+					if item.item.result.take().is_some() {
+						crate::boxed::boxed(|| self.pending_step(&item, None)).await?;
+					}
+					self.close_rest(&item, None).await?;
+				}
+				return self.go(&mut item, Cause::Reassign, Some(why.into())).await;
+			}
+			if item.item.status == guild_contract::lifecycle::Status::Waiting {
+				self.go(&mut item, Cause::Resume, None).await?;
+			}
+			item.item.failure = Some(Failure { code: "assignee_gone".into(), message: why.into() });
+			return self.close(item, Cause::PermanentFailure, Some(why.into())).await;
+		}
 		let router = self.router_for(&item.item).await?;
 		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());

@@ -1,0 +1,1436 @@
+mod support;
+
+#[path = "contract_fixture/repairs.rs"]
+mod repairs;
+
+use base64::{Engine, prelude::BASE64_STANDARD};
+use guild_client::contract::{
+	common::{Assignee, PageQuery},
+	confirmation::body_digest,
+	contracts::*,
+	error::ErrorCode,
+	ids::*,
+	lifecycle::Status,
+	runtime::Delivery,
+	values::ValueType,
+	work::*,
+};
+use serde_json::{Value, json};
+use support::*;
+
+const GUEST: &[u8] = include_bytes!("contract_fixture/guest.wasm");
+
+async fn setup(n: usize) -> Outcome<(Guild, Office)> {
+	let guild = Guild::with(n, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	Ok((guild, office))
+}
+
+fn outline() -> Value {
+	json!({
+		"name":"Publish a note", "needs":[{"name":"part","type":"number","required":true},
+			{"name":"topic","type":"text","required":false}],
+		"roles":[{"name":"writer","about":"Write a note"}],
+		"limits":{"steps":8,"at_once":3,"days":1},
+		"steps":[{"number":1,"kind":"work","name":"Draft","role":"writer",
+			"gives":[{"name":"note","type":"text","required":true}]}],
+		"states":[{"number":1,"name":"Drafting","steps":[1],"next":[]}], "commands":[]
+	})
+}
+
+async fn build(guild: &Guild, office: &Office, outline: Value) -> Outcome<(ContractId, ApproveContract)> {
+	let (id, person) = (&office.workspace.id, &office.person);
+	let files = CreateContract::Source {
+		outline: outline.to_string(),
+		source: include_str!("contract_fixture/guest.rs").into(),
+	};
+	let cid = person.create_contract(id, &files, &random()).await?.id;
+	let hash = person.get_contract_version(id, &cid, 1).await?.hash;
+	assert_eq!(body_digest(GUEST), &include_str!("contract_fixture/guest.sha256")[..64]);
+	guild
+		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			doc["module"] = json!(BASE64_STANDARD.encode(GUEST));
+			let version = &mut doc["version"];
+			version["state"] = json!("built");
+			version["build"] = json!({
+				"source_sha256":hash, "logic_sha256":"1".repeat(64),"module_sha256":body_digest(GUEST), "compiler":"1","verus":"1","library":"1",
+				"built_by":{"type":"system"},"built_at":version["published_at"]
+			});
+		})
+		.await?;
+	let member = person.list_members(id, &PageQuery::default()).await?.items.remove(0);
+	let roles = [("writer".into(), Assignee::Member(member.id))].into();
+	Ok((cid, ApproveContract { hash, roles, checks: Default::default() }))
+}
+
+fn start(part: i64) -> StartContract {
+	serde_json::from_value(json!({"needs":{"part":part,"topic":"A private subject"}})).unwrap()
+}
+
+async fn children(office: &Office, root: &WorkItemId) -> Outcome<Vec<WorkItem>> {
+	let query = WorkItemQuery { parent_id: Some(root.clone()), ..Default::default() };
+	let mut items = office.person.list_work_items(&office.workspace.id, &query).await?.items;
+	items.sort_by_key(|item| item.step.as_ref().unwrap().number);
+	Ok(items)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn first_turn_is_atomic_scoped_and_repeatable() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let (cid, approval) = build(&guild, &office, outline()).await?;
+	let error = person.start_contract(id, &cid, &start(1), &random()).await.unwrap_err();
+	assert_eq!(error.code(), Some(ErrorCode::InvalidState));
+	person.approve_contract(id, &cid, 1, &approval).await?;
+	for needs in [json!({}), json!({"part":1.5}), json!({"part":9007199254740992u64})] {
+		let bad = StartContract { needs: serde_json::from_value(needs)?, ..start(1) };
+		let result = person.start_contract(id, &cid, &bad, &random()).await;
+		let Err(guild_client::Error::Refused(error)) = result else { panic!() };
+		assert_eq!(error.problem.errors[0].field, "/needs/part");
+	}
+	let key = random();
+	let root = person.start_contract(id, &cid, &start(1), &key).await?;
+	assert_eq!(person.start_contract(id, &cid, &start(1), &key).await?, root);
+	assert_eq!(
+		person.start_contract(id, &cid, &start(2), &key).await.unwrap_err().code(),
+		Some(ErrorCode::IdempotencyConflict)
+	);
+	assert_eq!(root.contract.as_ref().unwrap().head, 2);
+	assert_eq!(root.root_id, root.id);
+	let run = person.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.steps, StepCounts { ordered: 1, open: 1, limit: 8 });
+	let steps = children(&office, &root.id).await?;
+	assert_eq!(steps.len(), 1);
+	let child = &steps[0];
+	assert_eq!(child.step.as_ref().unwrap().run_item_id, root.id);
+	assert_eq!(child.assignee.as_ref(), approval.roles.get("writer"));
+	assert_eq!(child.expected_values[0].name, "note");
+	assert_eq!(child.status, Status::Queued);
+	let mut page = PageQuery { limit: Some(1), ..Default::default() };
+	let first = person.list_contract_history(id, &root.id, &page).await?;
+	let entry = &first.items[0];
+	assert_eq!(entry.prev, "0".repeat(64));
+	assert_eq!(entry.kind, ChainKind::Started);
+	let body = entry.body.as_ref().unwrap();
+	assert_eq!(body["module_sha256"], body_digest(GUEST));
+	assert_eq!(body["logic_sha256"], "1".repeat(64));
+	assert_eq!(body["limits"]["fuel"], guild_contract_kit::FUEL_PER_CALL);
+	assert!(!serde_json::to_string(&body)?.contains("A private subject"));
+	page.cursor = Some(first.next_cursor.ok_or("missing cursor")?);
+	let second = person.list_contract_history(id, &root.id, &page).await?;
+	assert_eq!(second.items[0].kind, ChainKind::Turn);
+	assert_eq!(second.items[0].prev, entry.hash);
+	assert_eq!(second.items[0].hash, run.head.hash);
+	assert_eq!(office.worker(2).get_contract_run(id, &root.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+	for n in [2, -1] {
+		let (input, key) = (start(n), random());
+		let call = person.start_contract(id, &cid, &input, &key);
+		tokio::pin!(call);
+		if n == -1 {
+			let other = async {
+				tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+				person.list_built_in_contracts().await
+			};
+			tokio::select! {
+				response = other => { response?; }
+				_ = &mut call => panic!("the loop ended before another caller got through"),
+			}
+		}
+		let bad = call.await?;
+		assert_eq!(bad.contract.as_ref().unwrap().state, ContractRunState::Failed);
+		assert_eq!(bad.status, Status::Failed);
+		if n == 2 {
+			follows(&office, &bad.id).await?;
+		}
+		assert!(children(&office, &bad.id).await?.is_empty());
+	}
+	guild.clean().await
+}
+
+use guild_client::{
+	Client, Held,
+	contract::ask::{Answer, AnswerAsk, AskBody, AskQuery},
+};
+
+fn steps() -> Value {
+	let mut spec = outline();
+	spec["roles"] = json!([{"name":"writer","about":"Draft"},{"name":"reader","about":"Review","never":["writer"]},{"name":"owner","about":"Choose","person":true}]);
+	spec["commands"] = json!(["validate"]);
+	spec["steps"] = json!([
+		{"number":1,"kind":"work","name":"Draft","role":"writer",
+			"gives":[{"name":"note","type":"text","required":true},{"name":"revision","type":"commit","required":true},
+				{"name":"branch","type":"text","required":true}]},
+		{"number":2,"kind":"check","name":"Check","run":"validate"},
+		{"number":3,"kind":"review","name":"Review","role":"reader"},
+		{"number":4,"kind":"decide","name":"Publish?","role":"owner","options":["Publish","Stop"],"release":"Publish"}
+	]);
+	spec["states"] = json!([
+		{"number":1,"name":"Draft","steps":[1],"next":[{"to":2},{"to":3},{"to":4}]},
+		{"number":2,"name":"Check","steps":[2,3],"next":[{"to":5},{"to":6}]},
+		{"number":3,"name":"Choose","steps":[4],"next":[{"to":4}]},
+		{"number":4,"name":"End","steps":[],"next":[]},
+		{"number":5,"name":"Waiting","steps":[],"next":[{"to":1},{"to":3}]},
+		{"number":6,"name":"Changes","steps":[],"next":[{"to":1}]}
+	]);
+	spec
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_or_changed_modules_cannot_start_a_run() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let key = format!("{id}/{cid}/0000000001");
+	for missing in [true, false] {
+		guild
+			.edit("contract_versions", &key, |doc| {
+				if missing {
+					doc.as_object_mut().unwrap().remove("module");
+				} else {
+					doc["module"] = json!(BASE64_STANDARD.encode(b"other"));
+				}
+			})
+			.await?;
+		let error = office.person.start_contract(id, &cid, &start(1), &random()).await.unwrap_err();
+		assert_eq!(error.code(), Some(ErrorCode::InvalidState));
+		for kind in ["work_items", "contract_runs", "contract_history"] {
+			assert!(guild.all(kind).await?.is_empty());
+		}
+	}
+	guild.clean().await
+}
+
+async fn register(office: &Office, n: usize, options: Value) -> Outcome {
+	let mut agent = json!({"name":format!("worker {n}"),"owner":{"type":"person","id":"alice"},
+		"max_concurrent_runs":4,"access":"workspace","supports":["expected_values","commands"],
+		"capabilities":["command:validate"]});
+	agent.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+	office
+		.runtime
+		.put_agent(&office.workspace.id, &office.runtime_id, &format!("w{n}"), &serde_json::from_value(agent)?)
+		.await?;
+	Ok(())
+}
+
+async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<ContractId> {
+	let (cid, mut approval) = build(guild, office, spec).await?;
+	let id = &office.workspace.id;
+	for n in 0..2 {
+		register(office, n, json!({})).await?;
+	}
+	approval.roles.insert("owner".into(), approval.roles["writer"].clone());
+	approval.roles.insert("reader".into(), Assignee::Agent(office.agents[1].id.clone()));
+	approval.checks.insert("validate".into(), office.agents[0].id.clone());
+	office.person.approve_contract(id, &cid, 1, &approval).await?;
+	Ok(cid)
+}
+
+async fn take(client: &Client, item: &WorkItem) -> Outcome<Held> {
+	Ok(Held::from(&client.claim_work_item(&item.workspace_id, &item.id, &claim(None), &random()).await?))
+}
+
+fn submit(values: Value) -> Submit {
+	serde_json::from_value(json!({"result":{"summary":"Ready","output":{"values":values}}})).unwrap()
+}
+
+fn draft() -> Submit {
+	submit(json!({"note":"Short note","revision":"a".repeat(40),"branch":"draft/one"}))
+}
+
+fn target(item: &WorkItem, branch: &str, commit: &str) {
+	let input = item.input.as_ref().unwrap();
+	assert_eq!(input["branch"], branch);
+	assert_eq!(input["commit"], commit);
+	assert!(item.goal.contains(branch) && item.goal.contains(commit));
+	if item.step.as_ref().unwrap().kind == StepKind::Check {
+		assert_eq!(input["check"], json!({"run":"validate","commit":commit}));
+	}
+	if item.step.as_ref().unwrap().kind == StepKind::Review {
+		for (name, kind) in [("commit", ValueType::Commit), ("approved", ValueType::Boolean)] {
+			assert!(item.expected_values.iter().any(|v| v.required && v.name == name && v.kind == kind));
+		}
+	}
+}
+
+async fn write(office: &Office, step: &WorkItem) -> Outcome {
+	let run = take(&office.person, step).await?;
+	office.person.submit_run(&run, &draft(), &random()).await?;
+	Ok(())
+}
+
+fn report() -> Submit {
+	submit(json!({"command":"validate","exit_code":0,"duration_ms":18,"output_sha256":"3".repeat(64),
+		"commit":"a".repeat(40),"timed_out":false,"argv_sha256":"4".repeat(64),"output_bytes":11}))
+}
+
+async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
+	let id = &office.workspace.id;
+	let query = AskQuery { work_item_id: Some(step.id.clone()), ..Default::default() };
+	let asks = office.person.list_asks(id, &query).await?.items;
+	assert_eq!(asks.len(), 1);
+	let ask = &asks[0];
+	assert!(matches!(ask.body, AskBody::Question { closed: true, .. }));
+	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
+	let error = office.person.answer_ask(id, &ask.id, &answer("different"), &random()).await.unwrap_err();
+	let guild_client::Error::Refused(error) = error else { panic!() };
+	assert_eq!(error.problem.errors[0].field, "/answer/text");
+	let answered = office.person.answer_ask(id, &ask.id, &answer(choice), &random()).await?;
+	let link = step.step.as_ref().unwrap();
+	let graph = office.person.get_contract_graph(id, &link.run_item_id).await?;
+	let node = graph.nodes.iter().find(|n| n.number == link.number).unwrap();
+	let Some(Evidence::Decide { at, .. }) = node.evidence.as_ref() else { panic!("missing decision") };
+	assert!(at.is_some());
+	assert_eq!(*at, answered.answered_at);
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_replicas_serialize_answers_and_replay_each_once() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
+	let first = children(&office, &root.id).await?;
+	write(&office, &first[0]).await?;
+	let items = children(&office, &root.id).await?;
+	assert_eq!(items.len(), 3);
+	assert_eq!(items[1].checks_id.as_ref(), Some(&items[0].id));
+	assert_eq!(items[1].input.as_ref().unwrap()["check"]["commit"], "a".repeat(40));
+	let worker = |n: usize| client(&guild.replicas[n].url, "dev-service-svc").as_agent(&office.agents[n].id);
+	let (a, b) = (worker(0), worker(1));
+	let (check, review) = (take(&a, &items[1]).await?, take(&b, &items[2]).await?);
+	for (name, value) in [("commit", json!("b".repeat(40))), ("command", json!("other"))] {
+		let mut wrong = report();
+		wrong.result.output.as_mut().unwrap()["values"][name] = value;
+		assert!(a.submit_run(&check, &wrong, &random()).await.is_err());
+	}
+	let head = office.person.get_contract_run(id, &root.id).await?.head;
+	for wrong in [
+		json!({"approved":false,"commit":"b".repeat(40)}),
+		json!({"approved":true,"commit":"b".repeat(40)}),
+		json!({"approved":true}),
+	] {
+		let Err(guild_client::Error::Refused(error)) = b.submit_run(&review, &submit(wrong), &random()).await else {
+			panic!("a review without the requested commit counted");
+		};
+		assert_eq!(error.problem.errors[0].field, "/result/output/values/commit");
+		assert_eq!(office.person.get_contract_run(id, &root.id).await?.head, head);
+	}
+	let (yes, ok) = (submit(json!({"approved":true,"by":999,"commit":"a".repeat(40)})), report());
+	let (x, y) = (random(), random());
+	let (one, two) = tokio::try_join!(a.submit_run(&check, &ok, &x), b.submit_run(&review, &yes, &y))?;
+	assert_eq!(a.submit_run(&check, &ok, &x).await?, one);
+	assert_eq!(b.submit_run(&review, &yes, &y).await?, two);
+	let items = children(&office, &root.id).await?;
+	assert_eq!(items.len(), 4);
+	let waiting = office.person.get_contract_graph(id, &root.id).await?;
+	assert_eq!(waiting.nodes[4].waits_for, Some(WaitReason::Decision));
+	assert!(waiting.nodes[4].ask_id.is_some());
+	assert_eq!(waiting.nodes[4].wave, 3);
+	assert_eq!(waiting.edges.iter().filter(|e| e.to == "4").count(), 3);
+	choose(&office, &items[3], "Publish").await?;
+	let graph = office.person.get_contract_graph(id, &root.id).await?;
+	assert_eq!(graph.nodes.iter().map(|n| n.wave).collect::<Vec<_>>(), [0, 1, 2, 2, 3, 4]);
+	assert!(
+		matches!(&graph.nodes[2].evidence, Some(Evidence::Check { passed: true, timed_out:false, argv_sha256:Some(hash), output_bytes:Some(11),.. }) if *hash == "4".repeat(64))
+	);
+	assert_eq!(graph.nodes[2].step, Some(2));
+	assert!(graph.nodes.iter().all(|node| node.version == Some(1)));
+	assert!(matches!(graph.nodes[3].evidence, Some(Evidence::Review { approved: true, .. })));
+	assert!(matches!(&graph.nodes[4].evidence,Some(Evidence::Decide{choice,at:Some(_),..}) if choice=="Publish"));
+	assert_eq!(graph.nodes[5].subject, graph.nodes[2].subject);
+	assert_eq!(graph.nodes[5].outcome, Some(NodeOutcome::Done));
+	let run = office.person.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.state, ContractRunState::Done);
+	assert_eq!(run.steps.open, 0);
+	assert_eq!(run.steps.ordered, 5);
+	let item = office.person.get_work_item(id, root.id.as_str()).await?;
+	assert_eq!(item.result, Some(draft().result));
+	let entries = office.person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+	assert_eq!(entries.len(), 11);
+	assert!(entries.windows(2).all(|w| w[1].prev == w[0].hash));
+	let review = entries.iter().filter_map(|e| e.body.as_ref()).find(|body| body.get("order") == Some(&json!(3)));
+	let review = review.unwrap();
+	assert_eq!(review["facts"]["same_result"], true);
+	assert_eq!(review["facts"]["identity"]["person"], false);
+	let event = BASE64_STANDARD.decode(review["event"].as_str().unwrap())?;
+	let decoded = guild_contract_kit::wire::decode_event(&event).unwrap();
+	let guild_contract_kit::kit::What::Reviewed { by, .. } = decoded.what else { panic!() };
+	assert_ne!(by.0, 999);
+	assert!(matches!(&graph.nodes[3].evidence, Some(Evidence::Review {
+		by: Some(guild_client::contract::common::Party::Agent(id)), ..
+	}) if id == &office.agents[1].id));
+	let mut answers: Vec<_> = entries
+		.iter()
+		.filter(|e| e.kind == ChainKind::Event)
+		.map(|e| e.body.as_ref().unwrap()["order"].as_u64().unwrap())
+		.collect();
+	answers.sort();
+	assert_eq!(answers, [1, 2, 3, 4]);
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_step_or_negative_review_can_lead_to_another_attempt() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	for failed in [true, false] {
+		let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
+		write(&office, &children(&office, &root.id).await?[0]).await?;
+		let items = children(&office, &root.id).await?;
+		let a = office.worker(0);
+		let check = take(&a, &items[1]).await?;
+		if failed {
+			let body = Fail {
+				failure: Failure { code: "unavailable".into(), message: "Unavailable".into() },
+				retryable: false,
+				usage: None,
+			};
+			a.fail_run(&check, &body, &random()).await?;
+		} else {
+			a.submit_run(&check, &report(), &random()).await?;
+		}
+		let b = office.worker(1);
+		let review = take(&b, &items[2]).await?;
+		b.submit_run(&review, &submit(json!({"approved":failed,"commit":"a".repeat(40)})), &random()).await?;
+		let items = children(&office, &root.id).await?;
+		assert_eq!(items.len(), 4);
+		for item in &items[1..] {
+			target(item, "draft/one", &"a".repeat(40));
+		}
+		write(&office, &items[3]).await?;
+		let changed = office.person.get_contract_graph(id, &root.id).await?;
+		assert_eq!(changed.nodes[1].state, NodeState::Stale);
+		assert_eq!(changed.nodes[3].replaced_by, None);
+		assert_eq!(changed.nodes[3].state, NodeState::Done);
+		if !failed {
+			assert_eq!(changed.nodes[3].outcome, Some(NodeOutcome::Changes));
+		}
+		assert_eq!(changed.edges.iter().filter(|e| e.to == "4" && e.kind == EdgeKind::After).count(), 3);
+		choose(&office, &children(&office, &root.id).await?[4], "Stop").await?;
+		assert_eq!(office.person.get_contract_run(id, &root.id).await?.state, ContractRunState::Stopped);
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+async fn another_writer(guild: &Guild, office: &Office, cid: &ContractId) -> Outcome<Client> {
+	use guild_client::contract::org::{PutMember, Role};
+	let (id, person) = (&office.workspace.id, &office.person);
+	let member = person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let mut approved = person.get_contract_version(id, cid, 1).await?.approval.unwrap();
+	approved.roles.insert("writer".into(), Assignee::Member(member.id));
+	let wanted = ApproveContract { hash: approved.hash, roles: approved.roles, checks: approved.checks };
+	person.approve_contract(id, cid, 1, &wanted).await?;
+	Ok(client(&guild.url, "dev-person-bob"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let mut spec = steps();
+	spec["states"][2]["next"] = json!([{"to":4},{"to":7}]);
+	spec["states"].as_array_mut().unwrap().extend([
+		json!({"number":7,"name":"Combine","steps":[1],"next":[{"to":10}]}),
+		json!({"number":8,"name":"Checked","steps":[],"next":[{"to":4}]}),
+		json!({"number":9,"name":"Reviewed","steps":[],"next":[{"to":4}]}),
+		json!({"number":10,"name":"Inspect","steps":[2,3],"next":[{"to":8},{"to":9}]}),
+	]);
+	let cid = approve(&guild, &office, spec).await?;
+	let writer = another_writer(&guild, &office, &cid).await?;
+	let root = person.start_contract(id, &cid, &start(5), &random()).await?;
+	assert_eq!(root.originator, office.workspace.escalation_contact);
+	let first = take(&writer, &children(&office, &root.id).await?[0]).await?;
+	writer.submit_run(&first, &draft(), &random()).await?;
+	choose(&office, &children(&office, &root.id).await?[1], "Publish").await?;
+	let items = children(&office, &root.id).await?;
+	target(&items[2], "draft/one", &"a".repeat(40));
+	let combined = take(&writer, &items[2]).await?;
+	let commit = "b".repeat(64);
+	let updated = submit(json!({"note":"New note","revision":commit,"branch":"final/two"}));
+	writer.submit_run(&combined, &updated, &random()).await?;
+	let items = children(&office, &root.id).await?;
+	assert_eq!(items.len(), 5);
+	assert!(items.iter().all(|item| item.originator == root.originator));
+	for item in &items[3..] {
+		target(item, "final/two", &commit);
+		assert!(!item.goal.contains("draft/one"));
+	}
+	let (a, b) = (office.worker(0), office.worker(1));
+	let review = take(&b, &items[4]).await?;
+	let old = submit(json!({"commit":"a".repeat(40),"approved":true}));
+	assert!(b.submit_run(&review, &old, &random()).await.is_err());
+	b.submit_run(&review, &submit(json!({"commit":commit,"approved":true})), &random()).await?;
+	let check = take(&a, &items[3]).await?;
+	assert!(a.submit_run(&check, &report(), &random()).await.is_err());
+	let mut ok = report();
+	ok.result.output.as_mut().unwrap()["values"]["commit"] = json!(commit);
+	a.submit_run(&check, &ok, &random()).await?;
+	assert_eq!(person.get_work_item(id, root.id.as_str()).await?.result, Some(updated.result));
+	let graph = person.get_contract_graph(id, &root.id).await?;
+	assert_eq!(graph.nodes[5].ordered_in, Some(10));
+	assert_eq!(graph.nodes[5].subject.as_ref().unwrap().of, "3");
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reviews_of_text_need_only_a_verdict() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let mut spec = steps();
+	spec["steps"][0]["gives"] = outline()["steps"][0]["gives"].take();
+	let cid = approve(&guild, &office, spec).await?;
+	let id = &office.workspace.id;
+	let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
+	let first = take(&office.person, &children(&office, &root.id).await?[0]).await?;
+	office.person.submit_run(&first, &submit(json!({"note":"A note"})), &random()).await?;
+	let items = children(&office, &root.id).await?;
+	assert_eq!(items[2].expected_values.len(), 2);
+	assert_eq!(items[2].expected_values[1].name, "findings");
+	assert!(!items[2].expected_values[1].required);
+	assert_eq!(items[2].expected_values[0].name, "approved");
+	assert_eq!(items[2].goal, "Review");
+	let reader = office.worker(1);
+	let review = take(&reader, &items[2]).await?;
+	reader.submit_run(&review, &submit(json!({"approved":true})), &random()).await?;
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_batch_creates_no_child_even_if_its_first_order_fits() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	for field in ["steps", "at_once"] {
+		let mut spec = steps();
+		spec["limits"][field] = json!(if field == "steps" { 2 } else { 1 });
+		let id = &office.workspace.id;
+		let cid = approve(&guild, &office, spec).await?;
+		let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
+		write(&office, &children(&office, &root.id).await?[0]).await?;
+		assert_eq!(children(&office, &root.id).await?.len(), 1);
+		assert_eq!(office.person.get_contract_run(id, &root.id).await?.state, ContractRunState::Failed);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_during_the_history_write_leaves_the_previous_turn_intact() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let mut guild = Guild::with(
+		2,
+		vec![
+			("GUILD_CONTRACTS", "true".into()),
+			("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)),
+		],
+	)
+	.await?;
+	guild.settings.clear();
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let cid = approve(&guild, &office, steps()).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let held = take(person, &children(&office, &root.id).await?[0]).await?;
+	let key = random();
+	line.heard();
+	line.hold(Stall::With(b"contract_history"));
+	let cut = async {
+		until("the history write", 10, async || {
+			Ok(line
+				.heard()
+				.iter()
+				.any(|c| c.names("contract_history") || c.what.ends_with(" contract_history"))
+				.then_some(()))
+		})
+		.await?;
+		line.set(false);
+		assert_eq!(guild.all("contract_history").await?.len(), 2);
+		assert_eq!(guild.all("work_items").await?.len(), 2);
+		assert_eq!(guild.all("runs").await?[0]["run"]["state"], "active");
+		tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+		line.hold(Stall::Nothing);
+		line.set(true);
+		Outcome::Ok(())
+	};
+	let body = draft();
+	let ((), _) = tokio::try_join!(cut, async { Outcome::Ok(person.submit_run(&held, &body, &key).await) })?;
+	until("the repeated answer", 20, async || Ok(person.submit_run(&held, &body, &key).await.ok())).await?;
+	assert_eq!(person.get_contract_run(id, &root.id).await?.head.number, 4);
+	assert_eq!(children(&office, &root.id).await?.len(), 3);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_release_stops_and_a_deadline_cancels_outstanding_work() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let id = &office.workspace.id;
+	let mut spec = steps();
+	spec["steps"][3].as_object_mut().unwrap().remove("release");
+	let cid = approve(&guild, &office, spec).await?;
+	let root = office.person.start_contract(id, &cid, &start(4), &random()).await?;
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	choose(&office, &children(&office, &root.id).await?[1], "Stop").await?;
+	assert_eq!(office.person.get_contract_run(id, &root.id).await?.state, ContractRunState::Stopped);
+	follows(&office, &root.id).await?;
+	let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
+	let due = jiff::Timestamp::now() - std::time::Duration::from_secs(5);
+	guild
+		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", root.id), due, |doc| {
+			assert!(doc["wake_ms"].is_i64());
+			doc["wake_ms"] = json!(due.as_millisecond());
+		})
+		.await?;
+	until("the run expires", 20, async || {
+		Ok((office.person.get_contract_run(id, &root.id).await?.state == ContractRunState::Failed).then_some(()))
+	})
+	.await?;
+	assert_eq!(children(&office, &root.id).await?[0].status, Status::Canceled);
+	guild.clean().await
+}
+
+async fn follows(office: &Office, root: &WorkItemId) -> Outcome {
+	let checked = office.person.verify_contract_run(&office.workspace.id, root).await?;
+	assert!(checked.ok, "{checked:?}");
+	assert_eq!(checked.entries.len(), checked.head.number as usize);
+	assert!(checked.entries.iter().all(|e| e.result == VerificationResult::Follows));
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closing_a_step_delivers_failure_and_closing_the_root_ends_the_run() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	for close_root in [true, false] {
+		let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+		let child = &children(&office, &root.id).await?[0];
+		let held = take(person, child).await?;
+		let close = Close { outcome: CloseAs::Canceled, reason: "Withdrawn".into() };
+		let target = if close_root { &root.id } else { &child.id };
+		let key = random();
+		let closed = person.close_work_item(id, target, &close, &key).await?;
+		assert_eq!(person.close_work_item(id, target, &close, &key).await?, closed);
+		assert_eq!(
+			person.submit_run(&held, &draft(), &random()).await.unwrap_err().code(),
+			Some(ErrorCode::StaleFence)
+		);
+		let run = person.get_contract_run(id, &root.id).await?;
+		assert_eq!(run.steps.open, 0);
+		assert_eq!(run.state, if close_root { ContractRunState::Canceled } else { ContractRunState::Stopped });
+		assert_eq!(run.head.number, if close_root { 3 } else { 5 });
+		assert_eq!(children(&office, &root.id).await?[0].status, Status::Canceled);
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_result_can_arrive_while_the_workspace_is_stopped() -> Outcome {
+	use guild_client::contract::org::StopWorkspace;
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let held = take(person, &children(&office, &root.id).await?[0]).await?;
+	let admin = client(&guild.url, "dev-person-root");
+	admin.stop_workspace(id, &StopWorkspace { reason: "Pause the workspace".into() }).await?;
+	person.submit_run(&held, &draft(), &random()).await?;
+	let items = children(&office, &root.id).await?;
+	assert_eq!(items.len(), 3);
+	assert!(take(&office.worker(0), &items[1]).await.is_err());
+	follows(&office, &root.id).await?;
+	admin.resume_workspace(id).await?;
+	take(&office.worker(0), &items[1]).await?;
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_follows_stops_and_detects_a_changed_body() -> Outcome {
+	use guild_client::contract::org::StopWorkspace;
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(3), &random()).await?;
+	follows(&office, &root.id).await?;
+	let admin = client(&guild.url, "dev-person-root");
+	let stop = StopWorkspace { reason: "Pause the workspace".into() };
+	for _ in 0..2 {
+		admin.stop_workspace(id, &stop).await?;
+	}
+	let held = person.get_contract_run(id, &root.id).await?;
+	assert_eq!(held.state, ContractRunState::Running);
+	follows(&office, &root.id).await?;
+	assert!(held.ended_at.is_none());
+	for _ in 0..2 {
+		admin.resume_workspace(id).await?;
+	}
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	let run = person.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.state, ContractRunState::Done);
+	assert_eq!(run.head.number, 7);
+	let chain = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+	assert_eq!(chain[2].kind, ChainKind::Stopped);
+	assert_eq!(chain[3].kind, ChainKind::Continued);
+	follows(&office, &root.id).await?;
+	guild
+		.edit("contract_history", &format!("{id}/{}/{:020}", root.id, 6), |d| {
+			d["entry"]["body"]["orders"] = json!("Ag==");
+		})
+		.await?;
+	let result = person.verify_contract_run(id, &root.id).await?;
+	assert!(!result.ok);
+	assert_eq!(result.entries[5].result, VerificationResult::Differs);
+	assert_eq!(result.head, run.head);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn erasing_a_writer_removes_copies_from_other_workers_steps() -> Outcome {
+	use guild_client::contract::erasure::{CreateErasure, ErasureState};
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let writer = another_writer(&guild, &office, &cid).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let held = take(&writer, &children(&office, &root.id).await?[0]).await?;
+	writer.submit_run(&held, &draft(), &random()).await?;
+	let items = children(&office, &root.id).await?;
+	target(&items[2], "draft/one", &"a".repeat(40));
+	person.remove_member(id, "bob").await?;
+	let wanted = CreateErasure {
+		workspace_id: id.clone(),
+		member: "bob".into(),
+		erase_text: true,
+		erase_workspace: false,
+		new_owner: None,
+	};
+	let admin = client(&guild.url, "dev-person-root");
+	let erase = admin.create_erasure(&wanted, &random()).await?;
+	guild.age_erasure(&erase.id).await?;
+	until("erasure", 120, async || Ok((admin.get_erasure(&erase.id).await?.state == ErasureState::Done).then_some(())))
+		.await?;
+	for kind in ["work_items", "contract_runs", "contract_history"] {
+		let data = serde_json::to_string(&guild.all(kind).await?)?;
+		assert!(!data.contains("draft/one") && !data.contains(&"a".repeat(40)), "{kind}");
+	}
+	assert_eq!(person.get_contract_run(id, &root.id).await?.state, ContractRunState::Canceled);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn erasing_the_author_removes_bodies_and_keeps_the_chain() -> Outcome {
+	use guild_client::contract::{
+		erasure::{CreateErasure, ErasureState},
+		org::{PutMember, Role},
+	};
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(3), &random()).await?;
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	let continuing = person.start_contract(id, &cid, &start(4), &random()).await?;
+	write(&office, &children(&office, &continuing.id).await?[0]).await?;
+	let before = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+	let admin = client(&guild.url, "dev-person-root");
+	let other = client(&guild.url, "dev-person-bob");
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Owner)).await?;
+	other.remove_member(id, "alice").await?;
+	let wanted = CreateErasure {
+		workspace_id: id.clone(),
+		member: "alice".into(),
+		erase_text: true,
+		erase_workspace: false,
+		new_owner: None,
+	};
+	let erase = admin.create_erasure(&wanted, &random()).await?;
+	guild.age_erasure(&erase.id).await?;
+	until("erasure", 120, async || Ok((admin.get_erasure(&erase.id).await?.state == ErasureState::Done).then_some(())))
+		.await?;
+	let graph = other.get_contract_graph(id, &root.id).await?;
+	assert!(graph.partial && graph.nodes.len() == 1);
+	assert!(!serde_json::to_string(&graph)?.contains("Short note"));
+	let after = other.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+	assert_eq!(before.len(), after.len());
+	for (old, new) in before.iter().zip(after) {
+		assert_eq!(old.body_sha256, new.body_sha256);
+		assert_eq!(old.hash, new.hash);
+		assert!(new.erased && new.body.is_none());
+	}
+	let result = other.verify_contract_run(id, &root.id).await?;
+	assert!(!result.ok);
+	assert!(result.entries.iter().all(|e| e.result == VerificationResult::Erased));
+	assert_eq!(other.get_contract_run(id, &continuing.id).await?.state, ContractRunState::Stopped);
+	for kind in ["work_items", "contract_runs", "contract_versions", "contract_history", "asks"] {
+		let data = serde_json::to_string(&guild.all(kind).await?)?;
+		for gone in ["A private subject", "Publish?", "Short note", "Drafting", "Publish a note"] {
+			assert!(!data.contains(gone), "{kind} still includes {gone}");
+		}
+	}
+	guild.clean().await
+}
+
+fn rehash(entry: &mut ChainEntry) -> Outcome {
+	use sha2::{Digest, Sha256};
+	let kind = json!(&entry.kind);
+	let kind = kind.as_str().unwrap();
+	// The test bodies have only ASCII keys and no floating point numbers.
+	let mut body = json!(entry.body);
+	body.sort_all_objects();
+	let digest = Sha256::digest(serde_json::to_vec(&body)?);
+	entry.body_sha256 = digest.iter().map(|b| format!("{b:02x}")).collect();
+	let mut h = Sha256::new();
+	h.update(b"guild-contract-history-1\n");
+	h.update(entry.number.to_be_bytes());
+	for hash in [&entry.prev, &entry.contract] {
+		for i in (0..64).step_by(2) {
+			h.update([u8::from_str_radix(&hash[i..i + 2], 16)?]);
+		}
+	}
+	h.update((kind.len() as u64).to_be_bytes());
+	h.update(kind.as_bytes());
+	h.update(entry.at.0.as_millisecond().to_be_bytes());
+	h.update(digest);
+	entry.hash = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_membership_even_when_the_hashes_match() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	let mut entries = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+	let facts = entries[2].body.as_mut().unwrap().get_mut("facts").unwrap();
+	assert_eq!(facts["member"], true);
+	facts["member"] = json!(false);
+	let mut prev = entries[1].hash.clone();
+	for entry in &mut entries[2..] {
+		entry.prev = prev;
+		rehash(entry)?;
+		let key = format!("{id}/{}/{:020}", root.id, entry.number);
+		guild.edit("contract_history", &key, |doc| doc["entry"] = json!(entry)).await?;
+		prev = entry.hash.clone();
+	}
+	guild.edit("contract_runs", &format!("{id}/{}", root.id), |doc| doc["run"]["head"]["hash"] = json!(prev)).await?;
+	let result = person.verify_contract_run(id, &root.id).await?;
+	assert!(!result.ok);
+	assert_eq!(result.entries[1].result, VerificationResult::Follows);
+	assert_eq!(result.entries[2].result, VerificationResult::Differs);
+	assert!(result.entries[2].problem.as_ref().unwrap().contains("recorded run"));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn matching_hashes_do_not_hide_a_different_meter_reading() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let mut turn = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items.remove(1);
+	let body = turn.body.as_mut().unwrap();
+	let fuel = body["fuel"].as_u64().unwrap();
+	body.insert("fuel".into(), json!(fuel + 1));
+	rehash(&mut turn)?;
+	guild.edit("contract_history", &format!("{id}/{}/{:020}", root.id, 2), |doc| doc["entry"] = json!(turn)).await?;
+	guild
+		.edit("contract_runs", &format!("{id}/{}", root.id), |doc| doc["run"]["head"]["hash"] = json!(turn.hash))
+		.await?;
+	let result = person.verify_contract_run(id, &root.id).await?;
+	assert!(!result.ok);
+	assert_eq!(result.entries[0].result, VerificationResult::Follows);
+	assert_eq!(result.entries[1].result, VerificationResult::Differs);
+	assert!(result.entries[1].problem.as_ref().unwrap().contains("recorded run"));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn graph_uses_live_work_and_never_shows_private_children() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let read = async || person.get_contract_graph(id, &root.id).await;
+	let queued = read().await?;
+	assert!(!queued.partial);
+	assert_eq!(queued.nodes[1].state, NodeState::Queued);
+	assert_eq!(queued.edges[0], GraphEdge { from: "0".into(), to: "1".into(), kind: EdgeKind::Order });
+	let held = take(person, &children(&office, &root.id).await?[0]).await?;
+	let active = read().await?;
+	assert_eq!(active.nodes[1].state, NodeState::Working);
+	assert!(active.nodes[1].who.is_some() && active.nodes[1].started_at.is_some());
+	person.submit_run(&held, &draft(), &random()).await?;
+	let checked = read().await?;
+	assert_eq!(checked.nodes.len(), 4);
+	assert_eq!(checked.nodes[2].subject, checked.nodes[3].subject);
+	assert_eq!(checked.nodes[2].subject.as_ref().unwrap().commit, Some("a".repeat(40)));
+	assert_eq!(checked.edges.len(), 3);
+	assert_eq!(checked.edges[1].kind, EdgeKind::Result);
+	assert_eq!(checked.nodes[3].wave, 2);
+	assert!(matches!(checked.nodes[1].evidence, Some(Evidence::Work { .. })));
+	let guest = office.worker(2);
+	assert_eq!(guest.get_contract_graph(id, &root.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+	person.put_participant(id, &root.id, office.agents[2].id.as_str()).await?;
+	let partial = guest.get_contract_graph(id, &root.id).await?;
+	assert!(partial.partial);
+	assert_eq!(partial.nodes.len(), 1);
+	assert!(partial.edges.is_empty());
+	assert!(!serde_json::to_string(&partial)?.contains("Short note"));
+	guild.clean().await
+}
+
+async fn read_run(caller: &Client, root: &WorkItem, expected: ContractRunState) -> Outcome {
+	let (id, item) = (&root.workspace_id, &root.id);
+	let run = caller.get_contract_run(id, item).await?;
+	assert_eq!(run.state, expected);
+	let graph = caller.get_contract_graph(id, item).await?;
+	assert_eq!(graph.run.as_ref().unwrap().head, run.head.number);
+	let history = caller.list_contract_history(id, item, &PageQuery::default()).await?;
+	assert_eq!(history.items.last().unwrap().hash, run.head.hash);
+	let verified = caller.verify_contract_run(id, item).await?;
+	assert!(verified.ok);
+	assert_eq!(verified.head, run.head);
+	let moved = caller.move_contract_run(id, item, &MoveContractRun { to_version: 2 }, &random()).await;
+	let error = moved.unwrap_err();
+	assert_eq!(error.code(), Some(ErrorCode::NotFound));
+	let guild_client::Error::Refused(refusal) = error else { panic!("expected a refusal") };
+	assert!(refusal.problem.detail.contains("Moving a contract run"));
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_application_and_an_agent_key_keep_their_own_rights() -> Outcome {
+	use guild_client::contract::{
+		common::Actor,
+		runtime::{PutConnection, Scope},
+	};
+	use support::nyxid::NyxId;
+	let identity = NyxId::start().await?;
+	let mut guild = Guild::serve(&identity).await?;
+	for (key, value) in &mut guild.settings {
+		match *key {
+			"GUILD_NYXID_CLIENTS" => *value = "board, runner, reader".into(),
+			"GUILD_NYXID_PEOPLE_CLIENTS" => *value = "board, reader".into(),
+			_ => {}
+		}
+	}
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
+	guild.settings.push(("GUILD_SEAL_TEXT", "true".into()));
+	guild.add().await?;
+	guild.add().await?;
+	let callers = [
+		client(&guild.url, &identity.access_for("reader", "alice")),
+		client(&guild.url, &identity.access_for("runner", "svc")),
+	];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let (person, id) = (&office.person, &office.workspace.id);
+	let app = client(&guild.url, &identity.access_for("runner", "alice"));
+	let (token, key_id) = identity.agent_key("alice");
+	let agent = client(&guild.url, &token);
+	let worker = &office.agents[2].id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let approval = person.get_contract_version(id, &cid, 1).await?.approval.unwrap();
+	let wanted = ApproveContract { hash: approval.hash, roles: approval.roles, checks: approval.checks };
+	assert_eq!(
+		agent.start_contract(id, &cid, &start(3), &random()).await.unwrap_err().code(),
+		Some(ErrorCode::Unauthenticated)
+	);
+	person.put_agent_key(id, worker, &key_id).await?;
+	assert_eq!(
+		agent.start_contract(id, &cid, &start(3), &random()).await.unwrap_err().code(),
+		Some(ErrorCode::Forbidden)
+	);
+	for denied in [&agent, &app] {
+		assert_eq!(
+			denied.approve_contract(id, &cid, 1, &wanted).await.unwrap_err().code(),
+			Some(ErrorCode::PersonRequired)
+		);
+		assert_eq!(
+			denied.revoke_contract_approval(id, &cid, 1).await.unwrap_err().code(),
+			Some(ErrorCode::PersonRequired)
+		);
+	}
+	person.list_built_in_contracts().await?;
+	app.list_built_in_contracts().await?;
+	assert_eq!(agent.list_built_in_contracts().await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	let scopes = |extra: &[Scope]| PutConnection::new([&[Scope::WorkPerform, Scope::AgentsManage][..], extra].concat());
+	person.put_connection(id, &office.runtime_id, &scopes(&[Scope::WorkCreate, Scope::WorkspaceRead])).await?;
+	for author in [person, &app, &agent] {
+		let files = CreateContract::Source { outline: outline().to_string(), source: "fn start() {}".into() };
+		let made = author.create_contract(id, &files, &random()).await?;
+		author.publish_contract_version(id, &made.id, &files, &random()).await?;
+		assert_eq!(author.get_contract(id, &made.id).await?.newest_version, 2);
+		assert!(author.list_contracts(id, &ContractQuery::default()).await?.items.iter().any(|c| c.id == made.id));
+		assert_eq!(author.list_contract_versions(id, &made.id, &PageQuery::default()).await?.items.len(), 2);
+		assert_eq!(author.get_contract_version(id, &made.id, 2).await?.published_by, made.created_by);
+	}
+	let mut spec = steps();
+	spec["roles"][0]["person"] = json!(true);
+	let personal = approve(&guild, &office, spec).await?;
+	let named = person.start_contract(id, &personal, &start(3), &random()).await?;
+	let step = children(&office, &named.id).await?.remove(0);
+	let denial = app.claim_work_item(id, &step.id, &claim(None), &random()).await.unwrap_err();
+	assert_eq!(denial.code(), Some(ErrorCode::PersonRequired));
+	write(&office, &step).await?;
+	follows(&office, &named.id).await?;
+	let person_run = app.start_contract(id, &cid, &start(3), &random()).await?;
+	assert!(matches!(person_run.created_by, Actor::Member(_)));
+	write(&office, &children(&office, &person_run.id).await?[0]).await?;
+	read_run(&app, &person_run, ContractRunState::Done).await?;
+	read_run(person, &person_run, ContractRunState::Done).await?;
+	let (check_key, check_id) = identity.agent_key("alice");
+	let checker = client(&guild.url, &check_key);
+	person.put_agent_key(id, &office.agents[0].id, &check_id).await?;
+	let checked = person.start_contract(id, &cid, &start(1), &random()).await?;
+	write(&office, &children(&office, &checked.id).await?[0]).await?;
+	let items = children(&office, &checked.id).await?;
+	assert!(take(&agent, &items[1]).await.is_err());
+	let held = take(&checker, &items[1]).await?;
+	assert_eq!(
+		checker.during(&held).start_contract(id, &cid, &start(3), &random()).await.unwrap_err().code(),
+		Some(ErrorCode::InvalidRequest)
+	);
+	let mut negative = report();
+	negative.result.output.as_mut().unwrap()["values"]["exit_code"] = json!(u32::MAX);
+	checker.submit_run(&held, &negative, &random()).await?;
+	let graph = checker.get_contract_graph(id, &checked.id).await?;
+	assert!(matches!(&graph.nodes[2].evidence,
+		Some(Evidence::Check { passed: false, exit_code: u32::MAX, run_id: Some(run), .. }) if run == &held.run_id
+	));
+	follows(&office, &checked.id).await?;
+	person.put_connection(id, &office.runtime_id, &scopes(&[Scope::WorkCreate])).await?;
+	assert_eq!(agent.get_contract(id, &cid).await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	let acting = office.worker(2);
+	let key = random();
+	let body = StartContract { creator_ref: Some("local".into()), ..start(4) };
+	let root = agent.start_contract(id, &cid, &body, &key).await?;
+	assert_eq!(root.created_by, Actor::Agent(worker.clone()));
+	assert_eq!(root.originator, office.workspace.escalation_contact);
+	assert_eq!(root.creator_ref.as_deref(), Some("local"));
+	assert_eq!(agent.start_contract(id, &cid, &body, &key).await?, root);
+	for caller in [&acting, &agent] {
+		read_run(caller, &root, ContractRunState::Running).await?;
+		assert_eq!(caller.get_contract_run(id, &person_run.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+		assert_eq!(caller.get_contract_graph(id, &person_run.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+		assert_eq!(
+			caller.list_contract_history(id, &person_run.id, &PageQuery::default()).await.unwrap_err().code(),
+			Some(ErrorCode::NotFound)
+		);
+		assert_eq!(caller.verify_contract_run(id, &person_run.id).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+	}
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	let graph = agent.get_contract_graph(id, &root.id).await?;
+	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let close = Close { outcome: CloseAs::Canceled, reason: "No decision".into() };
+	let step = graph.nodes[2].work_item_id.as_ref().unwrap();
+	assert_eq!(
+		app.close_work_item(id, step, &close, &random()).await.unwrap_err().code(),
+		Some(ErrorCode::PersonRequired)
+	);
+	assert!(agent.answer_ask(id, ask, &answer, &random()).await.is_err());
+	assert_eq!(app.answer_ask(id, ask, &answer, &random()).await.unwrap_err().code(), Some(ErrorCode::PersonRequired));
+	person.answer_ask(id, ask, &answer, &random()).await?;
+	assert!(children(&office, &root.id).await?.iter().all(|item| item.originator == root.originator));
+	read_run(&agent, &root, ContractRunState::Done).await?;
+	let pending = agent.start_contract(id, &cid, &start(4), &random()).await?;
+	person.put_connection(id, &office.runtime_id, &PutConnection::new(vec![Scope::WorkCreate])).await?;
+	write(&office, &children(&office, &pending.id).await?[0]).await?;
+	assert_eq!(person.get_contract_run(id, &pending.id).await?.state, ContractRunState::Failed);
+	assert_eq!(children(&office, &pending.id).await?.len(), 1);
+	ended(&office, &pending.id, "access_lost", "right to give work").await?;
+	person.put_connection(id, &office.runtime_id, &scopes(&[])).await?;
+	assert_eq!(agent.start_contract(id, &cid, &body, &key).await.unwrap_err().code(), Some(ErrorCode::Forbidden));
+	person.revoke_contract_approval(id, &cid, 1).await?;
+	person.approve_contract(id, &cid, 1, &wanted).await?;
+	person.remove_agent_key(id, worker, &key_id).await?;
+	assert_eq!(agent.get_contract_run(id, &root.id).await.unwrap_err().code(), Some(ErrorCode::Unauthenticated));
+	use mongodb::bson::{Document, doc};
+	for name in ["contract_runs", "contract_history"] {
+		let row = guild.data().await?.collection::<Document>(name).find_one(doc! {}).await?.ok_or("missing record")?;
+		assert!(row.contains_key("s") && !row.contains_key("b"));
+		assert!(!row.get_document("i")?.to_string().contains("A private subject"));
+	}
+	guild.clean().await
+}
+
+#[cfg(guild_builtin = "write-a-text")]
+#[tokio::test(flavor = "multi_thread")]
+async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let catalog = person.list_built_in_contracts().await?;
+	let entry = catalog.items.iter().find(|c| c.key == "write-a-text").unwrap();
+	let request = CreateContract::BuiltIn { built_in: entry.key.clone() };
+	let cid = person.create_contract(id, &request, &random()).await?.id;
+	let version = person.get_contract_version(id, &cid, 1).await?;
+	assert_eq!(entry.version.build, version.build);
+	assert!(version.source.is_some());
+	for example in &version.examples {
+		assert_eq!(example.graph.contract.id.as_ref(), Some(&cid));
+		for node in &example.graph.nodes {
+			assert_eq!(node.version, Some(1));
+			assert_eq!(node.step.is_some(), !matches!(node.kind, NodeKind::Start | NodeKind::End));
+		}
+	}
+	for n in 0..2 {
+		register(&office, n, json!({"supports":["expected_values"],"capabilities":[]})).await?;
+	}
+	let roles = [
+		("writer".into(), Assignee::Agent(office.agents[0].id.clone())),
+		("reader".into(), Assignee::Agent(office.agents[1].id.clone())),
+		("approver".into(), Assignee::Member(office.workspace.escalation_contact.clone())),
+	]
+	.into();
+	let approval = ApproveContract { hash: version.hash, roles, checks: Default::default() };
+	person.approve_contract(id, &cid, 1, &approval).await?;
+	let (writer, reader) = (office.worker(0), office.worker(1));
+	let input = serde_json::from_value(json!({"needs":{"topic":"Opening hours"}}))?;
+	for (changes, choice) in [(0, "Approve"), (1, "Approve"), (0, "Stop"), (2, "Stop")] {
+		let root = person.start_contract(id, &cid, &input, &random()).await?;
+		for round in 0..=changes {
+			let items = children(&office, &root.id).await?;
+			let work = items.last().unwrap();
+			assert_eq!(work.step.as_ref().unwrap().step, Some(if round == 0 { 1 } else { 3 }));
+			assert_eq!(work.step.as_ref().unwrap().version, Some(1));
+			assert_eq!(work.expected_values[0].name, "text");
+			assert_eq!(work.input.as_ref().unwrap()["needs"]["topic"], "Opening hours");
+			let writing = writer.claim_work_item(id, &work.id, &claim(None), &random()).await?;
+			if round > 0 {
+				assert!(writing.related.iter().any(|item| {
+					let output = item.result.as_ref().and_then(|result| result.output.as_ref());
+					output.is_some_and(|v| v["values"]["findings"] == "Give the closing time")
+				}));
+			}
+			let draft = submit(json!({"text":format!("Draft {round}")}));
+			writer.submit_run(&Held::from(&writing), &draft, &random()).await?;
+			let items = children(&office, &root.id).await?;
+			let review = items.last().unwrap();
+			assert_eq!(review.checks_id.as_ref(), Some(&work.id));
+			assert_eq!(review.step.as_ref().unwrap().step, Some(2));
+			let reading = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+			let prior = reading.related.iter().find(|item| item.work_item_id == work.id).unwrap();
+			assert_eq!(prior.result.as_ref(), Some(&draft.result));
+			let held = Held::from(&reading);
+			let verdict = if changes < 2 && round == changes {
+				json!({"approved":true})
+			} else {
+				json!({"approved":false,"findings":"Give the closing time"})
+			};
+			reader.submit_run(&held, &submit(verdict), &random()).await?;
+		}
+		let items = children(&office, &root.id).await?;
+		let decision = items.last().unwrap();
+		assert_eq!(decision.step.as_ref().unwrap().step, Some(if changes == 2 { 5 } else { 4 }));
+		choose(&office, decision, choice).await?;
+		let run = person.get_contract_run(id, &root.id).await?;
+		let done = choice == "Approve";
+		assert_eq!(run.state, if done { ContractRunState::Done } else { ContractRunState::Stopped });
+		let result = person.get_work_item(id, root.id.as_str()).await?.result;
+		assert_eq!(result, done.then(|| submit(json!({"text":format!("Draft {changes}")})).result));
+		let graph = person.get_contract_graph(id, &root.id).await?;
+		assert_eq!(graph.nodes.len(), items.len() + 2);
+		assert!(
+			matches!(&graph.nodes[items.len()].evidence, Some(Evidence::Decide { choice: c, at: Some(_), .. }) if c == choice)
+		);
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_escalation_can_name_a_failed_order() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	for escalation in [true, false] {
+		let mut spec = steps();
+		if escalation {
+			spec["steps"][3].as_object_mut().unwrap().remove("release");
+		}
+		let cid = approve(&guild, &office, spec).await?;
+		let root = person.start_contract(id, &cid, &start(6), &random()).await?;
+		let child = &children(&office, &root.id).await?[0];
+		let close = Close { outcome: CloseAs::Canceled, reason: "Withdrawn".into() };
+		person.close_work_item(id, &child.id, &close, &random()).await?;
+		let items = children(&office, &root.id).await?;
+		if escalation {
+			assert_eq!(items.len(), 2);
+			assert_eq!(items[1].input.as_ref().unwrap()["subject"]["of"], "1");
+			choose(&office, &items[1], "Stop").await?;
+			assert_eq!(person.get_contract_run(id, &root.id).await?.state, ContractRunState::Stopped);
+		} else {
+			assert_eq!(items.len(), 1);
+			assert_eq!(person.get_contract_run(id, &root.id).await?.state, ContractRunState::Failed);
+		}
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timing_out_is_distinct_from_exiting_with_code_124() -> Outcome {
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	for (code, timeout) in [(0, true), (124, false)] {
+		let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+		write(&office, &children(&office, &root.id).await?[0]).await?;
+		let checker = office.worker(0);
+		let held = take(&checker, &children(&office, &root.id).await?[1]).await?;
+		let mut answer = report();
+		let values = &mut answer.result.output.as_mut().unwrap()["values"];
+		values["exit_code"] = json!(code);
+		values["timed_out"] = json!(timeout);
+		checker.submit_run(&held, &answer, &random()).await?;
+		let graph = person.get_contract_graph(id, &root.id).await?;
+		assert!(matches!(&graph.nodes[2].evidence, Some(Evidence::Check { timed_out, exit_code, passed: false, .. })
+				if *timed_out == timeout && *exit_code == code));
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+async fn ended(office: &Office, root: &WorkItemId, reason: &str, detail: &str) -> Outcome {
+	let id = &office.workspace.id;
+	assert_eq!(office.person.get_contract_run(id, root).await?.state, ContractRunState::Failed);
+	let history = office.person.list_contract_history(id, root, &PageQuery::default()).await?;
+	let end = history.items.last().unwrap();
+	assert_eq!(end.kind, ChainKind::Ended);
+	let body = end.body.as_ref().unwrap();
+	assert_eq!(body["reason"], reason);
+	assert!(body["detail"].as_str().unwrap().contains(detail));
+	follows(office, root).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starting_rechecks_even_assignments_that_are_not_in_the_first_turn() -> Outcome {
+	use guild_client::contract::org::{PutMember, Role};
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let bob = client(&guild.url, "dev-person-bob");
+	for (n, settings, role) in [
+		(1, json!({"supports":[]}), "/roles/reader"),
+		(1, json!({"access":"owner"}), "/roles/reader"),
+		(1, json!({"takes_work":false}), "/roles/reader"),
+		(1, json!({"state":"paused"}), "/roles/reader"),
+		(0, json!({"supports":["commands"]}), "/checks/validate"),
+		(0, json!({"supports":["expected_values"]}), "/checks/validate"),
+		(0, json!({"capabilities":["command:validate_extended"]}), "/checks/validate"),
+		(1, json!({"state":"archived"}), "/roles/reader"),
+	] {
+		register(&office, n, settings).await?;
+		for (version, field) in [(None, ""), (Some(1), "/version")] {
+			let request = StartContract { version, ..start(1) };
+			let Err(guild_client::Error::Refused(err)) = bob.start_contract(id, &cid, &request, &random()).await else {
+				panic!("started despite {role}")
+			};
+			assert_eq!(err.problem.errors[0].field, field);
+			assert!(err.problem.detail.contains(role.rsplit('/').next().unwrap()));
+		}
+		assert!(guild.all("work_items").await?.is_empty());
+		register(&office, n, json!({"state":"active","takes_work":true})).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_later_batch_rechecks_assignments_before_issuing_any_order() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	for (n, settings, role) in
+		[(0, json!({"capabilities":["command:other"]}), "validate"), (1, json!({"supports":[]}), "reader")]
+	{
+		let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+		register(&office, n, settings).await?;
+		write(&office, &children(&office, &root.id).await?[0]).await?;
+		let items = children(&office, &root.id).await?;
+		assert_eq!(items.len(), 1);
+		assert_eq!(items[0].status, Status::Completed);
+		ended(&office, &root.id, "order_refused", role).await?;
+		register(&office, n, json!({})).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> Outcome {
+	use guild_client::contract::org::{PutMember, Role};
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let bob = client(&guild.url, "dev-person-bob");
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let root = bob.start_contract(id, &cid, &start(1), &random()).await?;
+	let first = children(&office, &root.id).await?.remove(0);
+	let held = take(person, &first).await?;
+	person.remove_member(id, "bob").await?;
+	person.submit_run(&held, &draft(), &random()).await?;
+	ended(&office, &root.id, "access_lost", "membership").await?;
+	guild.clean().await
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
+	use guild_client::contract::common::Party;
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let source = CreateContract::BuiltIn { built_in: "chrono-harness-engineering".into() };
+	let cid = person.create_contract(id, &source, &random()).await?.id;
+	let version = person.get_contract_version(id, &cid, 1).await?;
+	let checker = office.agents[0].id.clone();
+	for n in 0..3 {
+		register(&office, n, json!({"capabilities":["command:test","command:safe","command:deployed"]})).await?;
+	}
+	let reviewers = [Party::Agent(office.agents[1].id.clone()), Party::Agent(office.agents[2].id.clone())];
+	let team = serde_json::from_value(
+		json!({"name":"Review","leader":leads(&reviewers[0]),"members":reviewers,"routing":"open"}),
+	)?;
+	let team = person.create_department(id, &team, &random()).await?;
+	let member = Assignee::Member(office.workspace.escalation_contact.clone());
+	let roles = [
+		("planner".into(), member.clone()),
+		("builder".into(), member.clone()),
+		("approver".into(), member.clone()),
+		("merger".into(), member),
+		("reviewer".into(), Assignee::from(team.id)),
+		("tester".into(), Assignee::Agent(office.agents[1].id.clone())),
+	]
+	.into();
+	let checks = version.outline.commands.iter().map(|c| (c.clone(), checker.clone())).collect();
+	let approval = ApproveContract { hash: version.hash, roles, checks };
+	person.approve_contract(id, &cid, 1, &approval).await?;
+	for vote in [false, true] {
+		let input = serde_json::from_value(json!({"needs":{"goal":"Test the change","ask_before_merge":vote}}))?;
+		let root = person.start_contract(id, &cid, &input, &random()).await?;
+		let mut sequence = vec![1, 2, 3, 5, 5, if vote { 7 } else { 4 }, 8, 9, 10];
+		if !vote {
+			sequence.splice(5..5, [6, 3, 5, 5]);
+		}
+		let mut commit = String::new();
+		let mut branch = "proposal";
+		let mut reviewer = 1;
+		for (i, step) in sequence.into_iter().enumerate() {
+			let items = children(&office, &root.id).await?;
+			let item = &items[i];
+			assert_eq!(item.step.as_ref().unwrap().step, Some(step));
+			if step > 2 {
+				assert_eq!(item.input.as_ref().unwrap()["commit"], commit);
+				assert_eq!(item.input.as_ref().unwrap()["branch"], branch);
+				assert!(item.goal.contains(&commit) && item.goal.contains(branch));
+			}
+			let (worker, answer) = match step {
+				1 => (person.clone(), submit(json!({}))),
+				2 | 6 | 8 => {
+					assert_eq!(item.expected_values, version.outline.steps[step as usize - 1].gives);
+					commit = step.to_string().repeat(40);
+					if step == 8 {
+						branch = "merged";
+					}
+					let mut values = json!({"branch":branch,"commit":commit});
+					if step != 8 {
+						values["link"] = json!("https://example.org/change");
+					}
+					(person.clone(), submit(values))
+				}
+				3 | 4 | 9 => {
+					let mut answer = report();
+					let values = &mut answer.result.output.as_mut().unwrap()["values"];
+					values["command"] = json!(version.outline.steps[step as usize - 1].run);
+					values["commit"] = json!(commit);
+					(office.worker(0), answer)
+				}
+				5 | 10 => {
+					let client = office.worker(if step == 10 { 1 } else { reviewer });
+					reviewer = 3 - reviewer;
+					(client, submit(json!({"approved":vote || i!=3,"commit":commit})))
+				}
+				7 => {
+					choose(&office, item, "Yes").await?;
+					continue;
+				}
+				_ => unreachable!(),
+			};
+			let held = take(&worker, item).await?;
+			worker.submit_run(&held, &answer, &random()).await?;
+		}
+		assert_eq!(person.get_contract_run(id, &root.id).await?.state, ContractRunState::Done);
+		let graph = person.get_contract_graph(id, &root.id).await?;
+		for node in &graph.nodes[1..] {
+			let replaced = !vote && matches!(node.number, 2..=5);
+			assert_eq!(node.state == NodeState::Stale, replaced, "node {}", node.number);
+			assert_eq!(node.replaced_by.is_some(), replaced);
+		}
+		let final_item = person.get_work_item(id, root.id.as_str()).await?;
+		assert_eq!(final_item.result.unwrap().output.unwrap()["values"]["commit"], commit);
+		follows(&office, &root.id).await?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fixed_reviewers_new_owner_is_checked_at_start_claim_and_delivery() -> Outcome {
+	use guild_client::contract::{
+		org::{PutMember, Role},
+		runtime::{RuntimeVisibility, UpdateRuntime},
+	};
+	let (guild, office) = setup(1).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let mut spec = steps();
+	spec["roles"][1]["apart"] = json!("owners");
+	let (cid, mut approval) = build(&guild, &office, spec).await?;
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let runtime = person.get_runtime(&office.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	person.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	register(&office, 0, json!({})).await?;
+	register(&office, 1, json!({"owner":{"type":"person","id":"bob"}})).await?;
+	approval.roles.insert("owner".into(), approval.roles["writer"].clone());
+	approval.roles.insert("reader".into(), Assignee::Agent(office.agents[1].id.clone()));
+	approval.checks.insert("validate".into(), office.agents[0].id.clone());
+	person.approve_contract(id, &cid, 1, &approval).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let first = children(&office, &root.id).await?.remove(0);
+	let held = take(person, &first).await?;
+	let another = person.start_contract(id, &cid, &start(1), &random()).await?;
+	register(&office, 1, json!({"owner":{"type":"workspace"}})).await?;
+	let err = person.start_contract(id, &cid, &start(1), &random()).await.unwrap_err();
+	assert_eq!(err.code(), Some(ErrorCode::NotIndependent));
+	let item = children(&office, &another.id).await?.remove(0);
+	let err = person.claim_work_item(id, &item.id, &claim(None), &random()).await.unwrap_err();
+	assert_eq!(err.code(), Some(ErrorCode::NotIndependent));
+	let err = person.submit_run(&held, &draft(), &random()).await.unwrap_err();
+	assert_eq!(err.code(), Some(ErrorCode::NotIndependent));
+	assert_eq!(children(&office, &root.id).await?.len(), 1);
+	register(&office, 1, json!({"owner":{"type":"person","id":"bob"}})).await?;
+	person.submit_run(&held, &draft(), &random()).await?;
+	assert_eq!(children(&office, &root.id).await?.len(), 3);
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_orders_use_the_starters_access_even_when_the_worker_can_assign() -> Outcome {
+	use guild_client::contract::org::{PutMember, Role};
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let bob = client(&guild.url, "dev-person-bob");
+	let root = bob.start_contract(id, &cid, &start(1), &random()).await?;
+	register(&office, 1, json!({"access":"owner"})).await?;
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	assert_eq!(children(&office, &root.id).await?.len(), 1);
+	ended(&office, &root.id, "order_refused", "reader").await?;
+	guild.clean().await
+}

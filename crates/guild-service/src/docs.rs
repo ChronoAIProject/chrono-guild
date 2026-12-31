@@ -8,7 +8,7 @@ use std::{
 use guild_contract::{
 	ask::{Ask, AskBody, AskState, StopReason},
 	common::*,
-	contracts::{Approval, Contract, ContractVersion},
+	contracts::{Approval, ChainEntry, Contract, ContractRun, ContractVersion, NodeSubject},
 	erasure::{Erasure, ErasureState},
 	event::Event,
 	identity::ClearIdentity,
@@ -49,6 +49,7 @@ pub const DEPARTMENTS_VERSION: i64 = 1;
 pub const PROJECTS_VERSION: i64 = 1;
 pub const CONTRACTS_VERSION: i64 = 1;
 pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
+pub const CONTRACT_RUNS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 5;
 /// The first version that includes the label marks.
@@ -374,12 +375,64 @@ pub struct ContractDoc {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ContractVersionDoc {
+	// Before this field, only a catalog copy could contain a module.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub built_in: Option<bool>,
 	pub workspace_id: WorkspaceId,
 	pub contract_id: ContractId,
 	pub version: ContractVersion,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub module: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ContractEntryDoc {
+	pub workspace_id: WorkspaceId,
+	pub root: WorkItemId,
+	pub entry: ChainEntry,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct OrderedStep {
+	pub item: WorkItemId,
+	pub phase: u32,
+	#[serde(default)]
+	pub by: Option<Party>,
+	#[serde(default)]
+	pub owner: Option<AgentOwner>,
+	#[serde(default)]
+	pub run_id: Option<RunId>,
+	pub subject: Option<NodeSubject>,
+	pub ask: Option<AskId>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ContractRunDoc {
+	#[serde(default)]
+	pub erased: bool,
+	#[serde(default)]
+	pub adopted: Option<u32>,
+	pub workspace_id: WorkspaceId,
+	pub run: ContractRun,
+	pub approval: Approval,
+	pub needs: String,
+	pub state: String,
+	pub batches: Vec<String>,
+	#[serde(default)]
+	pub principals: Vec<String>,
+	pub steps: Vec<OrderedStep>,
+	pub events: Vec<String>,
+	pub module_sha256: String,
+	pub engine: program_engine::EngineId,
+	pub limits: program_engine::Limits,
 }
 
 impl ContractVersionDoc {
+	pub fn is_catalog_version(&self) -> bool {
+		self.built_in.unwrap_or_else(|| {
+			self.module.is_some() && self.version.state == guild_contract::contracts::VersionState::Built
+		})
+	}
 	pub fn key_for(workspace: &WorkspaceId, contract: &ContractId, number: u32) -> String {
 		format!("{workspace}/{contract}/{number:010}")
 	}
@@ -1344,6 +1397,15 @@ docs! {
 		"workspace" => [d.workspace_id.as_str()],
 		"contract" => [d.contract_id.as_str()],
 		"v" => [CONTRACT_VERSIONS_VERSION]
+	];
+	ContractRunDoc "contract_runs" together, |d| within(&d.workspace_id,&d.run.work_item_id), [
+		"workspace" => [d.workspace_id.as_str()],
+		"open" => d.run.ended_at.is_none().then_some(d.workspace_id.as_str()),
+		"v" => [CONTRACT_RUNS_VERSION]
+	];
+	ContractEntryDoc "contract_history" together, |d| format!("{}/{}/{:020}",d.workspace_id,d.root,d.entry.number), [
+		"workspace" => [d.workspace_id.as_str()],
+		"root" => [d.root.as_str()]
 	];
 	ItemDoc "work_items" together, |d| within(&d.item.workspace_id, &d.item.id), [
 		"workspace" => [d.item.workspace_id.as_str()],

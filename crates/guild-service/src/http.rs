@@ -169,6 +169,11 @@ operations! {
 	"approveContract" => contracts::approve,
 	"revokeContractApproval" => contracts::revoke,
 	"listWorkItems" => work::list_work_items,
+	"startContract" => contracts::runs::start,
+	"getContractRun" => contracts::runs::get,
+	"getContractGraph" => contracts::graph::get,
+	"listContractHistory" => contracts::runs::list,
+	"verifyContractRun" => contracts::verify::verify,
 	"createWorkItem" => work::create_work_item,
 	"getWorkItem" => work::get_work_item,
 	"getWorkTree" => views::get_work_tree,
@@ -863,6 +868,9 @@ async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 			}
 			_ => {}
 		}
+	}
+	if operation.id == "startContract" {
+		return work::can_create_root(&cx.enter().await?);
 	}
 	if matches!(operation.id, "createContract" | "publishContractVersion") {
 		return contracts::author(cx).await.map(drop);

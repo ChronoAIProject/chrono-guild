@@ -3,6 +3,7 @@
 !Cargo.lock
 !crates
 crates/program-engine/guests
+!contracts
 !LICENSE
 !scripts/licenses.py
 !spec/openapi.json

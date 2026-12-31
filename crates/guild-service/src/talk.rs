@@ -228,7 +228,7 @@ impl Cx<'_> {
 	/// The work item in the path, for someone who says who takes part in the conversation there. Also the one that the
 	/// path names.
 	async fn hosted(&mut self) -> Result<(Who, ItemDoc, Participant), Fault> {
-		let (who, doc) = self.planned().await?;
+		let (who, doc) = self.planned(true).await?;
 		if !matches!(who, Who::Member(_)) && !self.leads(&who, &doc.item).await? {
 			return Err(forbidden("Only the originator, the leader or an admin may do this."));
 		}

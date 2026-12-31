@@ -18,9 +18,10 @@ RUN set -eu; \
 	python3 scripts/licenses.py guild-service $CARGO_BUILD_TARGET --no-default-features >/licenses/program.txt; \
 	cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" /licenses/rust-library.html; \
 	cargo build --release --locked -p guild-service --no-default-features --lib; \
-	cargo clean --release -p guild-service -p guild-contract -p guild-contract-kit -p guild-rules -p guild-valkey; \
+	cargo clean --release -p guild-service -p guild-contract -p guild-contract-kit -p program-engine -p guild-rules -p guild-valkey; \
 	rm -rf crates
 COPY crates crates
+COPY contracts contracts
 ARG GUILD_COMMIT=unknown
 RUN cargo build --release --locked -p guild-service --no-default-features \
 	&& cp target/x86_64-unknown-linux-gnu/release/guild /guild

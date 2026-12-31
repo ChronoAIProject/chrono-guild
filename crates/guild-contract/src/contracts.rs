@@ -462,7 +462,7 @@ pub struct GraphNode {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1))]
 	pub step: Option<u32>,
-	/// The version that gave this order, if different from the graph’s version.
+	/// The contract version that gave this order.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(range(min = 1))]
 	pub version: Option<u32>,

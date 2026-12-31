@@ -999,3 +999,16 @@ fn only_these_operations_take_a_request_confirmed_on_a_page() {
 	assert_eq!(schema["then"]["required"], json!(["revision"]));
 	assert_eq!(schema["else"]["not"]["required"], json!(["revision"]));
 }
+
+#[test]
+fn contract_run_errors_are_documented_on_the_calls_that_return_them() {
+	for (id, code) in [
+		("claimWorkItem", ErrorCode::NotIndependent),
+		("submitRun", ErrorCode::InvalidState),
+		("submitRun", ErrorCode::NotIndependent),
+		("getContractGraph", ErrorCode::InvalidState),
+	] {
+		let operation = OPERATIONS.iter().find(|op| op.id == id).unwrap();
+		assert!(operation.errors.contains(&code), "{id} {code:?}");
+	}
+}

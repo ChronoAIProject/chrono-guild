@@ -149,6 +149,7 @@ impl Cx<'_> {
 		};
 		let (to, instead_of) = match leader.map(Party::Agent) {
 			Some(leader) if why.is_none() => (leader, None),
+			_ if doc.item.step.is_some() => return Ok(()),
 			leader => (Party::Member(self.workspace().workspace.escalation_contact.clone()), leader.zip(why)),
 		};
 		let Back { declined_reason, unclaimed } = doc.back.clone().unwrap_or_default();
@@ -165,6 +166,21 @@ impl Cx<'_> {
 			self.cancel(Some(doc), &mut ask).await?;
 		}
 		Ok(())
+	}
+
+	// A leader can name one member of a department. The approval still
+	// determines which department and role may take the next offer.
+	pub async fn step_department(&mut self, item: &StoredItem) -> Result<Option<Assignee>, Fault> {
+		let Some(step) = &item.step else { return Ok(None) };
+		let Some(name) = &step.role else { return Ok(None) };
+		let run: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &step.run_item_id)).await?.ok_or_else(crate::fault::not_found)?;
+		if let Some(assignee @ Assignee::Department { id, .. }) = run.approval.roles.get(name)
+			&& self.department(id).await?.department.state == Lifecycle::Active
+		{
+			return Ok(Some(assignee.clone()));
+		}
+		Ok(None)
 	}
 
 	/// Whoever must find someone else, if there is anyone: the department, else the coordinator.
@@ -201,15 +217,22 @@ impl Cx<'_> {
 			Some(_) => (Cause::Declined, StopReason::Declined),
 			None => (Cause::Unclaimed, StopReason::Unclaimed),
 		};
-		let Some(router) = self.router_for(&doc.item).await? else {
-			return self.stop(doc, cause, reason, back.declined_reason).await;
+		let mut to = if doc.item.step.is_some() {
+			let Some(department) = self.step_department(&doc.item).await? else {
+				return self.stop(doc, cause, reason, back.declined_reason).await;
+			};
+			Some(department)
+		} else {
+			let Some(router) = self.router_for(&doc.item).await? else {
+				return self.stop(doc, cause, reason, back.declined_reason).await;
+			};
+			router.assignee()
 		};
 		doc.item.returns += 1;
 		let most = self.limits(&doc.item).await?.max_returns;
 		let note = back.declined_reason.clone();
 		// Whoever gave the work still answers for whom it starts.
 		let given_by = doc.given_by.take();
-		let mut to = router.assignee();
 		if let (Some(Assignee::Department { role, .. }), Some(was)) = (&mut to, doc.role()) {
 			*role = Some(was.to_owned());
 		}
@@ -239,6 +262,14 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/assignee/type", "must not be `department`, because the work is in one"));
 		}
 		self.may_give_as(who, doc, &assignee, "/answer/assignee/id").await?;
+		if doc.item.step.is_some() {
+			let party = match &assignee {
+				Assignee::Agent(id) => Party::Agent(id.clone()),
+				Assignee::Member(id) => Party::Member(id.clone()),
+				_ => return Err(Fault::field("/answer/assignee", "must name a worker for this step")),
+			};
+			self.contract_worker(doc, &party).await?;
+		}
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;

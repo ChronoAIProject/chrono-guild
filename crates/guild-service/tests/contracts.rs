@@ -25,7 +25,14 @@ async fn submitted_files_replay_and_only_the_version_read_returns_source() -> Ou
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
-	assert!(person.list_built_in_contracts().await?.items.is_empty());
+	assert!(
+		person
+			.list_built_in_contracts()
+			.await?
+			.items
+			.iter()
+			.all(|c| c.version.source.is_none() && c.version.state == VersionState::Built)
+	);
 	let malformed = CreateContract::Source { outline: "{}".into(), source: "text".into() };
 	let oversized = files("Test", &"字".repeat(32 * 1024));
 	for (request, expected) in [(malformed, ErrorCode::InvalidRequest), (oversized, ErrorCode::PayloadTooLarge)] {
@@ -52,6 +59,11 @@ async fn submitted_files_replay_and_only_the_version_read_returns_source() -> Ou
 	let key = random();
 	let next = person.publish_contract_version(id, cid, &other, &key).await?;
 	assert_eq!(next.state, VersionState::Submitted);
+	let start = serde_json::from_value(json!({"needs":{}}))?;
+	let Err(guild_client::Error::Refused(refusal)) = person.start_contract(id, cid, &start, &random()).await else {
+		panic!("submitted source ran")
+	};
+	assert!(refusal.problem.detail.contains("does not run submitted source"));
 	assert_eq!(next.number, 2);
 	assert!(!next.proven && next.source.is_none() && next.build.is_none());
 	assert_eq!(person.publish_contract_version(id, cid, &other, &key).await?, next);
@@ -334,7 +346,7 @@ async fn repeat_approval_checks_the_current_owners() -> Outcome {
 	let (id, person) = (&office.workspace.id, &office.person);
 	person.put_member(id, "bob", &PutMember::new("Member", Role::Member)).await?;
 	let change_owner = async |name: &str| {
-		let change = json!({"name":"Review","owner":{"type":"person","id":name}});
+		let change = json!({"name":"Review","owner":{"type":"person","id":name},"access":"workspace"});
 		let agent = office.runtime.put_agent(id, &office.runtime_id, "w1", &serde_json::from_value(change)?).await?;
 		assert_eq!(agent.id, office.agents[1].id);
 		Outcome::Ok(())

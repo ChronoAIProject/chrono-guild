@@ -423,6 +423,9 @@ impl Cx<'_> {
 			}
 		}
 		if to.is_terminal() {
+			if doc.item.contract.is_some() || doc.item.step.is_some() {
+				self.contract_closed(doc, run.as_deref()).await?;
+			}
 			self.close_rest(doc, note_below).await?;
 			if let Some(parent) = &doc.item.parent_id {
 				let mut parent = self.item(parent).await?;
@@ -434,7 +437,7 @@ impl Cx<'_> {
 	}
 
 	/// Whatever closed the work item also ends its open asks and everything below it.
-	async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
+	pub async fn close_rest(&mut self, doc: &ItemDoc, note: Option<String>) -> Result<(), Fault> {
 		let open = |ask: AskDoc| (ask.ask.state == AskState::Open).then(|| crate::store::Doc::key(&ask));
 		for ask in self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await? {
 			if let Some(mut ask) = self.tx.get(&ask).await? {
@@ -539,6 +542,15 @@ impl Cx<'_> {
 	}
 
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
+		if doc.item.contract.is_some() {
+			if doc.wake_ms.is_some_and(|at| at <= self.now_ms()) {
+				return boxed(|| self.expire_contract(doc)).await;
+			}
+			return Ok(());
+		}
+		if doc.item.step.as_ref().is_some_and(|s| s.kind == guild_contract::contracts::StepKind::Decide) {
+			return Ok(());
+		}
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
 		}
@@ -577,6 +589,9 @@ impl Cx<'_> {
 			if let Some(why) = why {
 				return self.take_away(doc.clone(), why).await;
 			}
+		}
+		if closed && doc.item.step.is_some() {
+			return self.take_away(doc.clone(), "The approved department closed.").await;
 		}
 		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
@@ -751,7 +766,10 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		let person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
 		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
-		let mut options = vec![Choice::Reassign, Choice::Cancel];
+		let mut options = vec![Choice::Cancel];
+		if doc.item.step.is_none() {
+			options.insert(0, Choice::Reassign);
+		}
 		if reason != StopReason::AssigneeGone {
 			options.insert(0, Choice::Continue);
 		}
@@ -875,6 +893,11 @@ impl Cx<'_> {
 	/// Each of these, and who has it. The one of the workspace is the first.
 	pub async fn all_limits(&mut self, item: &StoredItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
+		// The outline supplies the default size of its tree. Keep any explicit ceilings.
+		if item.contract.is_some() {
+			limits.max_children = limits.max_children.or(item.limits.max_children);
+			limits.max_descendants = limits.max_descendants.or(item.limits.max_children);
+		}
 		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
 		let mut all = vec![(LimitOf::Workspace, limits)];
 		let mut at = Some(item.clone());
@@ -1079,7 +1102,8 @@ impl Cx<'_> {
 		Ok(raw)
 	}
 
-	/// Stores new work after every check, as the current actor's.
+	/// Stores new work after every check. A contract gives work under the authority
+	/// of its starter. Events still identify the caller who advanced the contract.
 	pub async fn create(
 		&mut self,
 		wanted: CreateWorkItem,
@@ -1093,6 +1117,9 @@ impl Cx<'_> {
 			workspace.items += 1;
 			format!("{}-{}", workspace.workspace.key_prefix, workspace.items)
 		};
+		let creator = parent
+			.filter(|p| p.item.contract.is_some())
+			.map_or_else(|| self.actor.clone(), |p| p.item.created_by.clone());
 		let id: WorkItemId = self.id();
 		let item = StoredItem {
 			id: id.clone(),
@@ -1124,7 +1151,7 @@ impl Cx<'_> {
 			assignee: wanted.assignee,
 			participants: wanted.participants,
 			originator,
-			created_by: self.actor.clone(),
+			created_by: creator.clone(),
 			creator_ref: None,
 			follows_id: wanted.follows_id,
 			checks_id: wanted.checks_id,
@@ -1150,7 +1177,7 @@ impl Cx<'_> {
 			first_agent_started_at: None,
 			closed_at: None,
 		};
-		let agent_blockers = match &self.actor {
+		let agent_blockers = match &creator {
 			Actor::Agent(_) => item.blocked_by.iter().map(ToString::to_string).collect(),
 			_ => Default::default(),
 		};
@@ -1175,7 +1202,7 @@ impl Cx<'_> {
 			back: None,
 			route_ask: None,
 			keep_reviewer: false,
-			given_by: Some(self.actor.clone()),
+			given_by: Some(creator),
 			passes: Default::default(),
 			yes: Default::default(),
 			spend_notices: 0,
@@ -1532,15 +1559,38 @@ pub fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
 	}
 }
 
+pub fn can_create_root(who: &Who) -> Result<(), Fault> {
+	match who {
+		Who::Member(member) if member.role >= Role::Member => Ok(()),
+		Who::Member(_) => Err(forbidden("This needs the role `member` or higher.")),
+		Who::Agent(_, connection) | Who::Runtime(connection) if connection.scopes.contains(&Scope::WorkCreate) => {
+			Ok(())
+		}
+		_ => Err(forbidden("The connection has no `work_create` scope.")),
+	}
+}
+
 pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
-	let mut wanted: CreateWorkItem = cx.body()?;
+	let wanted: CreateWorkItem = cx.body()?;
+	create_checked(cx, who, wanted, None).await
+}
+
+pub async fn create_checked(
+	cx: &mut Cx<'_>,
+	who: Who,
+	mut wanted: CreateWorkItem,
+	contract: Option<crate::contracts::runs::Start>,
+) -> Result<Reply, Fault> {
 	cx.open_workspace()?;
 	cx.check_parts(&mut wanted, &Clean::default()).await?;
 	let parent = match &wanted.parent_id {
 		Some(id) => Some(cx.seen(&who, id, "/parent_id").await?),
 		None => None,
 	};
+	if parent.as_ref().is_some_and(|doc| doc.item.contract.is_some()) {
+		return Err(refuse(ErrorCode::InvalidState, "Only the contract can order a step."));
+	}
 	let mut holder = None;
 	if parent.is_none() && cx.header("acting-run").is_some() {
 		return Err(Fault::field("/parent_id", "is required with `Acting-Run`"));
@@ -1562,15 +1612,16 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			}
 			holder = Some(held);
 		}
-		(Who::Agent(_, connection) | Who::Runtime(connection), None)
-			if connection.scopes.contains(&Scope::WorkCreate) => {}
-		(_, None) => return Err(forbidden("The connection has no `work_create` scope.")),
+		(_, None) => can_create_root(&who)?,
 		(Who::Runtime(_), Some(_)) => {
 			return Err(forbidden("Only the agent that holds the parent can create a child."));
 		}
 	}
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
+	if let Some(start) = &contract {
+		boxed(|| start.ready(cx, &who, &originator)).await?;
+	}
 	if let Some(checked) = &wanted.checks_id {
 		let checked = cx.seen(&who, checked, "/checks_id").await?.item;
 		let mut above = parent.clone();
@@ -1638,7 +1689,11 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if parent.is_none() && wanted.start {
 		cx.room_here::<ItemDoc>(StopReason::QueuedWorkItems).await?;
 	}
-	let id = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?.item.id.clone();
+	let doc = cx.create(wanted, originator, parent.as_ref(), first_id, place).await?;
+	let id = doc.item.id.clone();
+	if let Some(run) = contract {
+		boxed(|| crate::contracts::runs::begin(cx, &who, doc, run)).await?;
+	}
 	if let Some(mut parent) = parent {
 		if parent.timing.is_none() {
 			// Make a backfill that missed this child read again. An identical replacement can be a no-op.
@@ -1671,6 +1726,11 @@ async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopRe
 	// The request has stored no work item yet.
 	let children = cx.tx.count::<ItemDoc>(Query::default().is("parent", parent.id.as_str())).await?;
 	let below_root = cx.tx.count::<ItemDoc>(Query::default().is("root", parent.root_id.as_str())).await? - 1;
+	Ok(tree_limit(doc, &limits, children, below_root))
+}
+
+pub fn tree_limit(doc: &ItemDoc, limits: &Limits, children: u64, below_root: u64) -> Option<StopReason> {
+	let parent = &doc.item;
 	let counts = [
 		(u64::from(parent.depth), limits.max_depth, StopReason::Depth),
 		(children, limits.max_children, StopReason::Children),
@@ -1679,7 +1739,7 @@ async fn over_tree_limit(cx: &mut Cx<'_>, doc: &ItemDoc) -> Result<Option<StopRe
 	let over = |(count, most, reason): &(u64, Option<u32>, StopReason)| {
 		most.is_some_and(|most| *count >= u64::from(most) * u64::from(1 + passes(doc, *reason)))
 	};
-	Ok(counts.into_iter().find(over).map(|(_, _, reason)| reason))
+	counts.into_iter().find(over).map(|(_, _, reason)| reason)
 }
 
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -1787,7 +1847,9 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: Close = cx.body()?;
 	let doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
-	if open_decision(&doc.item).is_some() {
+	if open_decision(&doc.item).is_some()
+		|| doc.item.step.as_ref().is_some_and(|s| s.kind == guild_contract::contracts::StepKind::Decide)
+	{
 		cx.need_member(&who)?;
 	}
 	let cause = match wanted.outcome {
@@ -1947,6 +2009,9 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: Assign = cx.body()?;
 	let mut doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
+	if doc.item.contract.is_some() || doc.item.step.is_some() {
+		return Err(refuse(ErrorCode::InvalidState, "A contract controls this assignment."));
+	}
 	let decision = open_decision(&doc.item).cloned();
 	if decision.is_some() {
 		cx.need_member(&who)?;
@@ -1996,7 +2061,14 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.item(on).await?;
 	let options = match &ask.ask.body {
 		AskBody::Question { .. } => {
+			let closed = matches!(ask.ask.body, AskBody::Question { closed: true, .. });
+			if closed {
+				cx.need_member(&who)?;
+			}
 			let ask = cx.answer_question(&mut doc, ask, wanted.answer, wanted.usage).await?;
+			if closed && doc.item.step.as_ref().is_some_and(|s| s.kind == guild_contract::contracts::StepKind::Decide) {
+				cx.go(&mut doc, Cause::Submit, None).await?;
+			}
 			return Reply::json(200, &ask);
 		}
 		AskBody::Decision { options, .. } => options,
@@ -2026,6 +2098,9 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let answered = cx.decide(&mut doc, ask, wanted.answer, member).await?;
 	match choice {
 		Choice::Continue => {
+			if doc.item.step.is_some() && doc.item.result.take().is_some() {
+				boxed(|| cx.pending_step(&doc, None)).await?;
+			}
 			doc.ready_ms = 0;
 			cx.go(&mut doc, Cause::Resume, Some(note)).await?;
 		}
@@ -2093,6 +2168,9 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let item = cx.item(&doc.item.id).await?.item;
 		let refusal = not_claimable("No more runs can start in this period.", &item, Some(&used), &who);
 		return Reply::json(409, &refusal.problem(&cx.call().request_id));
+	}
+	if doc.item.step.is_some() {
+		boxed(|| cx.contract_worker(&doc, &party)).await?;
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;
 	let bills = cx.bill_run(&party).await?;
@@ -2360,8 +2438,11 @@ pub async fn submit_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	doc.item.result = Some(wanted.result.clone());
 	cx.tx.put(&doc).await?;
 	cx.add_artifacts(&doc, Some(run_id.clone()), who.actor(), wanted.artifacts).await?;
-	cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
+	let submitted = cx.end_run(&mut doc, RunState::Submitted, |run| run.result = Some(wanted.result)).await?;
 	if let Some(reason) = over {
+		if doc.item.step.is_some() {
+			boxed(|| cx.pending_step(&doc, Some(&submitted))).await?;
+		}
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 	} else if doc.item.review == ReviewPolicy::None {
 		cx.go(&mut doc, Cause::Submit, None).await?;
