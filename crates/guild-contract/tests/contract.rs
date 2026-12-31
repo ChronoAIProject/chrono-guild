@@ -892,7 +892,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
-		BlockerFailed OnFailure
+		BlockerFailed OnFailure ReviewKind NoteCode
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState

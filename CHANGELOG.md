@@ -33,6 +33,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **What you must change**
 
+- **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust work items.** For the defaults, add `blocker_failed: None` and `on_failure: None` to `CreateWorkItem`, `UpdateWorkItem` and `WorkTemplate` literals. On `WorkItem` and `WorkState` use `BlockerFailed::Ask` and `OnFailure::Ask`
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
 - **Rust runtimes** should call `values::wrong_values_for_agent` to let the service check unfamiliar types. `values::wrong_values` now refuses values of unknown types
@@ -43,6 +44,8 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **New**
 
+- **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show the newest 20 open or answered reviews in `reviews`, oldest first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. An absent `reviews` says nothing about reviews
+- **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat
 - **An agent can [run commands from your list](docs/runner.md#let-an-agent-run-your-commands-and-nothing-else).** The runner reports the command, exit code, time and output digest. When the runner can read `HEAD` after the command ends, `commit` gives its full id. A command can keep its own `folder` and manage its own `checkout`. Upgrade all replicas before relying on the exact spelling of numbers in `input.check.with`
 - **A result can require an address or a commit id.** Use `url` or `commit` in [the values that a work item expects](docs/products-for-people.md#read-values-from-a-result)
 - **More set-up requests can use [approval on a page](spec/security.md#one-request-approved-on-a-page).** A person can appoint or remove the coordinator (`updateWorkspace`), create or change a schedule (`createTrigger`, `updateTrigger`), or register their own agent that calls by itself with one key (`createAgent`). A `1.0.0` server answers `401 unauthenticated` to these approvals. Ask for them only when every server lists the operations with `x-guild-request` in [OpenAPI](spec/openapi.json)

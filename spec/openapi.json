@@ -19295,6 +19295,24 @@
             "description": "How many comments the work item has. Only in the answer of `getWorkItem`, and only for a caller that can read\nthem with `listComments`. Where it is absent, it means \"not counted here\" and never zero.",
             "maximum": 9007199254740991
           },
+          "reviews": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ItemReview"
+            },
+            "description": "The newest 20 open or answered reviews, oldest first. Only in `getWorkItem` when the caller can read\nthe asks. An empty list means no reviews. An absent field says nothing about them.",
+            "maxItems": 20
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "description": "Only in the `201` answer to `createWorkItem`. A repeat returns the original notes."
+          },
           "claimable_by": {
             "type": "array",
             "items": {
@@ -19791,6 +19809,168 @@
           }
         ],
         "description": "What an expected value is in JSON. This list can grow in v1."
+      },
+      "ItemReview": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReviewKind"
+          },
+          "ask_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The review ask, for `ask`."
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item that carries out the review, if separate."
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who has the review now, or had it when it ended."
+          },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the review began, even if it later went to someone else."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `ask`, the run that submitted the result."
+          },
+          "round": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "For `ask`, which submission this is, starting at 1.",
+            "maximum": 4294967295
+          },
+          "open": {
+            "type": "boolean",
+            "description": "Whether the review is still in progress."
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answer to a review ask."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Status"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The status of the separate work item, if any."
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "since",
+          "open"
+        ],
+        "description": "One review of a work item's result."
+      },
+      "ReviewKind": {
+        "type": "string",
+        "enum": [
+          "ask"
+        ],
+        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission. This list can grow in v1."
+      },
+      "Note": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/NoteCode"
+          },
+          "detail": {
+            "type": "string",
+            "description": "A sentence for the caller. Use `code` to decide what to do."
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `review_open`, the item whose result is under review."
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `review_open`, the review that the assignee already has."
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ],
+        "description": "Advice about work that Guild has just created."
+      },
+      "NoteCode": {
+        "type": "string",
+        "enum": [
+          "review_by_itself",
+          "review_open"
+        ],
+        "description": "With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already\nhas an open review of an item in `checks_id` or `blocked_by`. This list can grow in v1."
       },
       "WaitFor": {
         "oneOf": [
@@ -21394,6 +21574,17 @@
           },
           "status": {
             "$ref": "#/components/schemas/Status"
+          },
+          "reviews": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ItemReview"
+            },
+            "description": "As in `getWorkItem`, the newest 20 open or answered reviews, oldest first. Absent when the caller\ncannot read the asks. Only an empty list means no reviews.",
+            "maxItems": 20
           },
           "closed": {
             "type": "boolean",

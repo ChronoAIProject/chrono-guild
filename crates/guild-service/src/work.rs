@@ -1259,6 +1259,8 @@ impl Cx<'_> {
 			unclaimed_until: None,
 			used_up_limit: None,
 			comment_count: None,
+			reviews: None,
+			notes: vec![],
 			claimable_by: vec![],
 			waiting_for: None,
 			paused_run_id: None,
@@ -1536,7 +1538,11 @@ impl Cx<'_> {
 	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
 		boxed(|| self.settle_all()).await?;
 		let doc = self.item(id).await?;
-		Reply::json(status, &self.shown(who, doc).await?)
+		let mut item = self.shown(who, doc).await?;
+		if self.call().operation.id == "createWorkItem" {
+			item.notes = self.review_notes(&item).await?;
+		}
+		Reply::json(status, &item)
 	}
 
 	/// Called by the background worker when a lease has run out.
@@ -1896,8 +1902,14 @@ pub fn tree_limit(doc: &ItemDoc, limits: &Limits, children: u64, below_root: u64
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let doc = cx.readable_item(&who).await?;
-	let comment_count = cx.comments_on(&who, &doc).await?;
-	Reply::json(200, &StoredItem { comment_count, ..cx.shown(&who, doc).await? })
+	let visible = cx.may_see(&who, &doc).await?;
+	let mut item = cx.shown(&who, doc).await?;
+	if visible {
+		let there = Query::default().is("item", item.id.as_str());
+		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
+		item.reviews = cx.reviews([&item.id], None).await?.remove(&item.id);
+	}
+	Reply::json(200, &item)
 }
 
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -2443,9 +2455,13 @@ async fn briefing(
 		None => None,
 	};
 	let mut related: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", doc.item.id.as_str())).await?;
+	let mut visible: BTreeSet<_> = related.iter().map(|child| child.item.id.clone()).collect();
 	for blocker in &doc.item.blocked_by {
 		related.push(cx.item(blocker).await?);
 	}
+	let blockers = doc.item.blocked_by.iter().cloned().collect();
+	visible.extend(cx.visible_among(who, blockers).await?);
+	let reviews = cx.reviews(&visible, None).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
@@ -2472,7 +2488,7 @@ async fn briefing(
 		inherited_resources,
 		skills,
 		agent_resources,
-		related: results_of(related),
+		related: results_of(related, &reviews),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
 		comments: comments.into_iter().map(|d| d.comment).collect(),
 		guidance,
@@ -2483,10 +2499,11 @@ async fn briefing(
 
 /// The results as a briefing shows them. When all together are too large, the oldest are left out. Every `summary`
 /// goes before any `output`, because the agent reads those.
-fn results_of(related: Vec<ItemDoc>) -> Vec<RelatedResult> {
+fn results_of(related: Vec<ItemDoc>, reviews: &BTreeMap<WorkItemId, Vec<ItemReview>>) -> Vec<RelatedResult> {
 	let related = related.into_iter().map(|d| d.item.bare()).map(|item| {
 		let result = RelatedResult {
 			closed: item.is_over(),
+			reviews: reviews.get(&item.id).cloned(),
 			work_item_id: item.id,
 			key: item.key,
 			title: item.title,

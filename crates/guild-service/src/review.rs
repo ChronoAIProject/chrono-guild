@@ -65,6 +65,82 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 }
 
 impl Cx<'_> {
+	pub async fn reviews<'a>(
+		&mut self,
+		items: impl IntoIterator<Item = &'a WorkItemId>,
+		open_to: Option<&Party>,
+	) -> Result<BTreeMap<WorkItemId, Vec<ItemReview>>, Fault> {
+		let mut reviews: BTreeMap<_, Vec<_>> = items.into_iter().map(|id| (id.clone(), vec![])).collect();
+		if reviews.is_empty() {
+			return Ok(reviews);
+		}
+		let mut query = Query::default().one_of("item", reviews.keys().map(WorkItemId::as_str));
+		if let Some(who) = open_to {
+			query = query.is("open_to", party_id(who));
+		}
+		let review = |AskDoc { ask, .. }: AskDoc| {
+			let AskBody::Review { run_id, round } = ask.body else { return None };
+			let verdict = match (ask.state, ask.answer) {
+				(AskState::Open, _) => None,
+				(AskState::Answered, Some(Answer::Review { verdict, .. })) => Some(verdict),
+				_ => return None,
+			};
+			let review = ItemReview {
+				kind: ReviewKind::Ask,
+				ask_id: Some(ask.id),
+				work_item_id: None,
+				reviewer: Some(assignee_of(&ask.to)),
+				since: ask.created_at,
+				run_id: Some(run_id),
+				round: Some(round),
+				open: ask.state == AskState::Open,
+				verdict,
+				status: None,
+				ended_at: ask.answered_at,
+			};
+			Some((ask.work_item_id?, review))
+		};
+		for (id, review) in self.tx.sift(query, review).await? {
+			reviews.entry(id).or_default().push(review);
+		}
+		for list in reviews.values_mut() {
+			list.sort_by_key(|review| review.since);
+			list.drain(..list.len().saturating_sub(20));
+		}
+		Ok(reviews)
+	}
+
+	pub async fn review_notes(&mut self, item: &StoredItem) -> Result<Vec<Note>, Fault> {
+		let mut notes = vec![];
+		let reviewer = match &item.review {
+			ReviewPolicy::Reviewer { reviewer } => Some(party_id(reviewer)),
+			ReviewPolicy::Leader { .. } => Some("the reviewer"),
+			_ => None,
+		};
+		if let Some(who) = reviewer {
+			let detail = format!(
+				"Guild automatically asks {who} to review {} as soon as a result is submitted, so no separate work is needed for the review.",
+				item.key
+			);
+			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
+		}
+		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
+		let items = item.checks_id.iter().chain(&item.blocked_by);
+		for (id, mut reviews) in self.reviews(items, Some(&who)).await? {
+			let Some(review) = reviews.pop() else { continue };
+			let reviewed = self.item(&id).await?;
+			let detail = format!(
+				"{} has been reviewing {} since {}, and Guild created {} anyway.",
+				party_id(&who),
+				reviewed.item.key,
+				review.since.0,
+				item.key
+			);
+			notes.push(Note { code: NoteCode::ReviewOpen, detail, work_item_id: Some(id), review: Some(review) });
+		}
+		Ok(notes)
+	}
+
 	/// Read the tree and its runs together for all orders in this transaction.
 	/// A named assignment counts while open. Every actual run continues to count.
 	pub(crate) async fn step_workers(
