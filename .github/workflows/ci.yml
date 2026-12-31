@@ -115,14 +115,39 @@ jobs:
           persist-credentials: false
       - run: scripts/verify.sh
 
+  program-engine:
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - machine: ubuntu-24.04
+            arch: x86_64
+          - machine: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - run: rustup target add wasm32-unknown-unknown
+      - run: crates/program-engine/tests/fixtures/build.sh
+      - name: Check the versions and features in the engine identity
+        run: |
+          cargo tree --locked -p program-engine --target all -e normal --prefix none --format '{p} [{f}]' --no-dedupe |
+            sed '1d' | LC_ALL=C sort -u | diff -u crates/program-engine/src/runtime.txt -
+      - run: cargo test --locked -p program-engine -- --nocapture
+      - run: cargo test --locked --release -p program-engine -- --nocapture
+
   # One name for all of them. It must not be skipped, because GitHub takes a skipped check for a good one.
   rust:
-    needs: [lint, suites, conformance, proofs]
+    needs: [lint, suites, conformance, proofs, program-engine]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - run: '[ "$RESULTS" = "success success success success" ]'
+      - run: '[ "$RESULTS" = "success success success success success" ]'
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
 

@@ -17,3 +17,4 @@ A record describes the time of the decision. Words such as "today" mean that tim
 11. [Seal the text of work](0011-seal-the-text-of-work.md)
 12. [Take spend from a trusted reporter](0012-spend-from-a-reporter.md)
 13. [Check work, limits, leases, events, switches and roles with Verus](0013-verus.md)
+14. [Run contracts with Wasmi](0014-program-engine.md)
