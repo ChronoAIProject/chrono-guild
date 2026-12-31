@@ -27187,9 +27187,12 @@
           "choices": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             },
-            "description": "Only for `choice`."
+            "description": "Only for `choice`.",
+            "maxItems": 50
           }
         },
         "required": [
@@ -27330,6 +27333,7 @@
             "type": "array",
             "items": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 200
             },
             "maxItems": 10
@@ -27736,6 +27740,7 @@
             "type": "array",
             "items": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 200
             },
             "maxItems": 10
@@ -27863,7 +27868,7 @@
               "string",
               "null"
             ],
-            "pattern": "^[0-9a-f]+$"
+            "pattern": "^[0-9a-f]{64}$"
           },
           "commit": {
             "type": [
@@ -27939,6 +27944,7 @@
               },
               "output_sha256": {
                 "type": "string",
+                "description": "Over the raw bytes of standard output and standard error in the order they arrived.",
                 "pattern": "^[0-9a-f]{64}$"
               },
               "commit": {
@@ -28250,7 +28256,9 @@
         "properties": {
           "built_in": {
             "type": "string",
-            "maxLength": 1048576
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$"
           },
           "outline": {
             "type": "string",
@@ -28337,7 +28345,7 @@
               "null"
             ],
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "maximum": 4294967295
           },
           "needs": {
@@ -28698,7 +28706,7 @@
           "to_version": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "maximum": 4294967295
           }
         },
