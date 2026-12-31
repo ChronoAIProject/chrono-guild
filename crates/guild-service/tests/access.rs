@@ -194,6 +194,45 @@ async fn on_failure_end_fails_paused_work_when_its_holder_is_lost() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_fails_a_revision_if_the_submitter_lost_access_during_review() -> Outcome {
+	let guild = Guild::start(2).await?;
+	for loss in ["access", "disconnect", "scope"] {
+		let shared = Shared::open(&guild).await?;
+		let office = &shared.office;
+		let (id, runtime) = (&office.workspace.id, &office.runtime_id);
+		let team = shared.found("Research", vec![Party::Agent(shared.agent.id.clone())]).await?;
+		let task = CreateWorkItem {
+			assignee: Some(team.id.into()),
+			review: ReviewPolicy::Reviewer { reviewer: shared.bob_id.clone() },
+			limits: Limits { max_revisions: Some(1), ..Default::default() },
+			on_failure: Some(OnFailure::End),
+			..office.task(0)
+		};
+		let item = shared.bob.create_work_item(id, &task, &random()).await?;
+		let held = shared.claim(&item).await?;
+		let result = Submission { summary: "Done".into(), output: None };
+		let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+		shared.worker.submit_run(&held, &submit, &random()).await?;
+		match loss {
+			"access" => {
+				shared.change("alice", AgentAccess::Owner).await?;
+			}
+			"disconnect" => office.person.remove_connection(id, runtime).await?,
+			_ => {
+				office.person.put_connection(id, runtime, &PutConnection::new(vec![Scope::AgentsManage])).await?;
+			}
+		}
+		let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+		let review = shared.bob.list_asks(id, &query).await?.items.remove(0);
+		let answer = Answer::Review { verdict: Verdict::RequestChanges, feedback: "Add the date".into() };
+		shared.bob.answer_ask(id, &review.id, &AnswerAsk { answer, usage: None }, &random()).await?;
+		assert_eq!(shared.read(&item).await?.status, Status::Failed, "{loss}");
+		assert_eq!(shared.bob.list_asks(id, &query).await?.items.len(), 1);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn narrower_access_takes_away_what_it_no_longer_allows() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let shared = Shared::open(&guild).await?;

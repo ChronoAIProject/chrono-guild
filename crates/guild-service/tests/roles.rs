@@ -153,6 +153,14 @@ impl House {
 		caller.assign_work_item(&self.office.workspace.id, &item.id, &wanted, &random()).await
 	}
 
+	async fn set_failure(&self, item: &WorkItem, policy: OnFailure) -> Result<WorkItem, Error> {
+		let change = UpdateWorkItem { on_failure: Some(policy), ..Default::default() };
+		self.office
+			.person
+			.update_work_item(&self.office.workspace.id, &item.id, item.revision, &change, &random())
+			.await
+	}
+
 	async fn change(&self, department: &Department, wanted: UpdateDepartment) -> Result<Department, Error> {
 		let (id, alice) = (&self.office.workspace.id, &self.office.person);
 		let now = alice.get_department(id, &department.id).await?.revision;
@@ -245,12 +253,252 @@ async fn on_failure_end_set_during_a_pause_keeps_the_worker_that_paused() -> Out
 	let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
 	let pause = Pause { until, continuation: Some("next step".into()), usage: None };
 	let paused = office.worker(4).pause_run(&held, &pause, &random()).await?;
-	let change = UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() };
-	person.update_work_item(id, &item.id, paused.revision, &change, &random()).await?;
+	house.set_failure(&paused, OnFailure::End).await?;
 	let resume = Resume { run_id: None, note: String::new() };
 	person.resume_work_item(id, &item.id, &resume, &random()).await?;
 	assert_eq!(house.takers(&item).await?, [4]);
 	assert_eq!(house.claim(4, &item).await?.continuation, pause.continuation);
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_returns_review_changes_only_to_the_submitter() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	for (role, holder, other) in [(None, 1, 2), (Some("Tester".into()), 4, 6)] {
+		let item = house
+			.create(|task| {
+				task.assignee = Some(Assignee::Department { id: main.id.clone(), role });
+				task.on_failure = Some(OnFailure::End);
+				task.review = ReviewPolicy::Reviewer { reviewer: agent(office, 7) };
+			})
+			.await?;
+		assert!(house.takers(&item).await?.contains(&other));
+		let first = house.claim(holder, &item).await?;
+		let submit = Submit { continuation: Some("revise".into()), ..done() };
+		let result = office.worker(holder).submit_run(&Held::from(&first), &submit, &random()).await?;
+		let back = house.review(7, &result, Verdict::RequestChanges).await?;
+		assert_eq!(house.takers(&back).await?, [holder]);
+		assert_eq!(code(house.claim(other, &back).await), Some(ErrorCode::NotClaimable));
+		let named = Some(Assignee::Agent(office.agents[holder].id.clone()));
+		assert_eq!(first.work_item.assignee, named);
+		assert_eq!(result.assignee, named);
+		let again = house.claim(holder, &back).await?;
+		assert_eq!(again.continuation, submit.continuation);
+		let revised = house.submit(holder, &again).await?;
+		assert_eq!(house.review(7, &revised, Verdict::Approve).await?.status, Status::Completed);
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_allows_approval_but_fails_changes_after_the_holder_leaves() -> Outcome {
+	let house = House::open().await?;
+	let House { office, below, .. } = &house;
+	let id = &office.workspace.id;
+	for (n, verdict, limit) in
+		[(3, Verdict::Approve, None), (4, Verdict::RequestChanges, None), (5, Verdict::RequestChanges, Some(1))]
+	{
+		let item = house
+			.create(|task| {
+				task.department_id = Some(below.id.clone());
+				task.assignee = Some(Assignee::Agent(office.agents[n].id.clone()));
+				task.on_failure = Some(OnFailure::End);
+				task.review = ReviewPolicy::Reviewer { reviewer: agent(office, 7) };
+				task.limits.max_revisions = limit;
+			})
+			.await?;
+		let result = house.submit(n, &house.claim(n, &item).await?).await?;
+		office.runtime.archive_agent(id, &office.runtime_id, &format!("w{n}")).await?;
+		assert_eq!(house.read(&item).await?.status, Status::InReview);
+		let reviewed = house.review(7, &result, verdict).await?;
+		if verdict == Verdict::Approve {
+			assert_eq!(reviewed.status, Status::Completed);
+		} else {
+			assert_eq!(reviewed.status, Status::Failed);
+			let history = office.person.list_work_item_history(id, &item.id, &PageQuery::default()).await?;
+			assert!(history.items.last().unwrap().note.as_ref().is_some_and(|note| !note.is_empty()));
+		}
+		assert_eq!(reviewed.result, result.result);
+		assert_eq!(house.asked(&item).await?, [(agent(office, 7), AskState::Answered)]);
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_keeps_the_holder_through_a_revision_decision() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, below, .. } = &house;
+	let (id, person) = (&office.workspace.id, &office.person);
+	for (n, choice) in [(1, Choice::Continue), (2, Choice::Accept)] {
+		let item = house
+			.create(|task| {
+				task.assignee = Some(main.id.clone().into());
+				task.on_failure = Some(OnFailure::End);
+				task.review = ReviewPolicy::Reviewer { reviewer: agent(office, 7) };
+				task.limits.max_revisions = Some(1);
+			})
+			.await?;
+		let result = house.submit(n, &house.claim(n, &item).await?).await?;
+		let stopped = house.review(7, &result, Verdict::RequestChanges).await?;
+		let Some(WaitFor::Decision { ask_id }) = &stopped.waiting_for else { panic!("expected a decision") };
+		let other = Some(below.id.clone().into());
+		assert_eq!(code(house.assign(person, &item, other.clone()).await), Some(ErrorCode::InvalidState));
+		let ask = person.get_ask(id, ask_id).await?;
+		assert_eq!(ask.state, AskState::Open);
+		let AskBody::Decision { options, .. } = ask.body else { panic!("expected a decision") };
+		assert!(!options.contains(&Choice::Reassign));
+		let answer = async |choice, assignee| {
+			let answer = Answer::Decision { choice, assignee, note: String::new() };
+			person.answer_ask(id, ask_id, &AnswerAsk { answer, usage: None }, &random()).await
+		};
+		assert_eq!(code(answer(Choice::Reassign, other).await), Some(ErrorCode::InvalidRequest));
+		assert_eq!(house.read(&item).await?, stopped);
+		if choice == Choice::Accept {
+			office.runtime.archive_agent(id, &office.runtime_id, "w2").await?;
+		}
+		answer(choice, None).await?;
+		if choice == Choice::Continue {
+			assert_eq!(house.takers(&item).await?, [n]);
+			house.claim(n, &item).await?;
+		} else {
+			assert_eq!(house.read(&item).await?.status, Status::Completed);
+		}
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_set_after_a_claim_follows_the_latest_holder_through_review() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	for at in [Status::Working, Status::InReview, Status::Queued, Status::Backlog] {
+		let item = house
+			.create(|task| {
+				task.assignee = for_role(main, "Tester");
+				task.review = ReviewPolicy::Reviewer { reviewer: agent(office, 7) };
+			})
+			.await?;
+		let first = house.submit(4, &house.claim(4, &item).await?).await?;
+		house.review(7, &first, Verdict::RequestChanges).await?;
+		let second = house.claim(6, &item).await?;
+		if at == Status::Working {
+			house.set_failure(&second.work_item, OnFailure::End).await?;
+		}
+		let result = house.submit(6, &second).await?;
+		if at == Status::InReview {
+			house.set_failure(&result, OnFailure::End).await?;
+		}
+		let mut back = house.review(7, &result, Verdict::RequestChanges).await?;
+		let id = &office.workspace.id;
+		if at == Status::Backlog {
+			back = office.person.shelve_work_item(id, &item.id, &random()).await?;
+		}
+		if matches!(at, Status::Queued | Status::Backlog) {
+			back = house.set_failure(&back, OnFailure::End).await?;
+		}
+		assert_eq!(code(house.set_failure(&back, OnFailure::Ask).await), Some(ErrorCode::InvalidState));
+		if at == Status::Backlog {
+			office.person.start_work_item(id, &item.id, &random()).await?;
+		}
+		assert_eq!(house.takers(&item).await?, [6], "{at:?}");
+		assert_eq!(code(house.claim(4, &item).await), Some(ErrorCode::NotClaimable));
+		let revised = house.submit(6, &house.claim(6, &item).await?).await?;
+		house.review(7, &revised, Verdict::Approve).await?;
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_cannot_turn_a_release_or_retry_into_a_continuation() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let worker = office.worker(1);
+	for retry in [false, true] {
+		let item = house.create(|task| task.assignee = Some(main.id.clone().into())).await?;
+		let held = Held::from(&house.claim(1, &item).await?);
+		let queued = if retry {
+			let failure = Failure { code: "interrupted".into(), message: String::new() };
+			worker.fail_run(&held, &Fail { failure, retryable: true, usage: None }, &random()).await?
+		} else {
+			let release =
+				Release { reason: String::new(), counts: false, continuation: Some("saved".into()), usage: None };
+			worker.release_run(&held, &release, &random()).await?
+		};
+		assert_eq!(queued.status, Status::Queued);
+		assert_eq!(code(house.set_failure(&queued, OnFailure::End).await), Some(ErrorCode::InvalidState));
+		assert_eq!(house.read(&item).await?, queued);
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_never_strands_a_routing_ask() -> Outcome {
+	let house = House::open().await?;
+	let House { office, below, .. } = &house;
+	let id = &office.workspace.id;
+	for n in [3, 4, 5] {
+		let item = house
+			.create(|task| {
+				task.department_id = Some(below.id.clone());
+				task.assignee = if n == 3 {
+					Some(below.id.clone().into())
+				} else {
+					Some(Assignee::Agent(office.agents[n].id.clone()))
+				};
+			})
+			.await?;
+		if n == 3 {
+			let end = house.set_failure(&item, OnFailure::End).await?;
+			let ask = house.set_failure(&end, OnFailure::Ask).await?;
+			house.set_failure(&ask, OnFailure::End).await?;
+		} else {
+			let held = Held::from(&house.claim(n, &item).await?);
+			if n == 4 {
+				office.runtime.archive_agent(id, &office.runtime_id, "w4").await?;
+			} else {
+				let until = WaitFor::Children { or_failed: false };
+				let pause = Pause { until, continuation: Some("saved".into()), usage: None };
+				let worker = office.worker(n);
+				worker.pause_run(&held, &pause, &random()).await?;
+				let no = Decline { reason: "Cannot finish".into() };
+				worker.decline_work_item(id, &item.id, &no, &random()).await?;
+			}
+			let routed = house.read(&item).await?;
+			assert_eq!(routed.holds, [Hold::Unrouted]);
+			assert_eq!(code(house.set_failure(&routed, OnFailure::End).await), Some(ErrorCode::InvalidState));
+			assert_eq!(house.read(&item).await?, routed);
+		}
+		let ask = house.asks(&item).await?.pop().unwrap();
+		assert!(matches!(ask.body, AskBody::Routing { .. }));
+		let answer = Answer::Routing { assignee: Assignee::Agent(office.agents[1].id.clone()), note: String::new() };
+		office.worker(2).answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await?;
+		house.submit(1, &house.claim(1, &item).await?).await?;
+	}
+	house.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_cannot_change_an_open_decision_after_a_pause() -> Outcome {
+	let house = House::open().await?;
+	let House { office, main, .. } = &house;
+	let item = house
+		.create(|task| {
+			task.assignee = Some(main.id.clone().into());
+			task.limits.max_returns = Some(1);
+		})
+		.await?;
+	let held = Held::from(&house.claim(1, &item).await?);
+	let pause =
+		Pause { until: WaitFor::Children { or_failed: false }, continuation: Some("saved".into()), usage: None };
+	let stopped = office.worker(1).pause_run(&held, &pause, &random()).await?;
+	assert!(matches!(&stopped.waiting_for, Some(WaitFor::Decision { .. })));
+	assert_eq!(code(house.set_failure(&stopped, OnFailure::End).await), Some(ErrorCode::InvalidState));
+	assert_eq!(house.read(&item).await?, stopped);
+	let to = Some(Assignee::Agent(office.agents[2].id.clone()));
+	let assigned = house.assign(&office.person, &stopped, to).await?;
+	assert_eq!(assigned.on_failure, OnFailure::Ask);
+	house.claim(2, &assigned).await?;
 	house.guild.clean().await
 }
 
