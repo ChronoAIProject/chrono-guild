@@ -7,6 +7,7 @@ use guild_contract::{
 	error::ErrorCode,
 	ids::WorkItemId,
 	lifecycle::Status,
+	org::Lifecycle,
 	runtime::AgentOwner,
 	values::{commit_id, requires_values, wrong_values},
 	work::{Hold, Run, RunState},
@@ -30,8 +31,16 @@ async fn members(cx: &mut Cx<'_>, assignment: &Assignee) -> Result<Vec<Party>, F
 	Ok(match assignment {
 		Assignee::Member(id) => vec![Party::Member(id.clone())],
 		Assignee::Agent(id) => vec![Party::Agent(id.clone())],
-		Assignee::Department { id, role: Some(role) } => cx.who_has(id, role).await?,
-		Assignee::Department { id, role: None } => cx.department(id).await?.department.members,
+		Assignee::Department { id, role } => {
+			let department = cx.department(id).await?.department;
+			if department.state != Lifecycle::Active {
+				return Ok(vec![]);
+			}
+			match role {
+				Some(role) => cx.who_has(id, role).await?,
+				None => department.members,
+			}
+		}
 	})
 }
 
@@ -270,14 +279,26 @@ impl ContractRunDoc {
 			return Err(invalid());
 		}
 		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref());
-		let actor_owner = match party.as_ref() {
-			Some(p) if submitted.is_some() && self.steps[i].by.as_ref() == Some(p) => self.steps[i].owner.clone(),
-			Some(p) => Some(owner(cx, p).await?),
-			None => None,
+		let saved = &self.steps[i];
+		let actor_owner = match (&party, submitted, &saved.run_id) {
+			// pending_step saved the owner when it checked this submission.
+			(Some(p), Some(r), Some(id)) => {
+				if &r.id != id || saved.by.as_ref() != Some(p) {
+					return Err(invalid());
+				}
+				Some(saved.owner.clone().ok_or_else(invalid)?)
+			}
+			(Some(p), _, _) => Some(owner(cx, p).await?),
+			(None, _, _) => None,
 		};
 		let identity = if let (Some(role), Some(actor), Some(owner)) = (role, &party, &actor_owner) {
 			let assignment = self.approval.roles.get(&role.name).ok_or_else(invalid)?;
-			let member = members(cx, assignment).await?.contains(actor);
+			// contract_worker checked the holder at claim. The item, fence and
+			// result above bind that claim to this submission, also on acceptance.
+			let claimed = submitted.is_some()
+				&& matches!(order, Order::Work { .. } | Order::Review { .. })
+				&& matches!(assignment, Assignee::Department { .. });
+			let member = claimed || members(cx, assignment).await?.contains(actor);
 			Identity {
 				member,
 				human: role.person || step.kind == StepKind::Decide,

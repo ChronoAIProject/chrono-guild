@@ -72,7 +72,9 @@ A review lists a required boolean `approved` and optional text `findings` in `ex
 
 For a review or check ordered for a commit, `commit` is also a required expected value. Guild refuses a different id even on a negative verdict. The order stays open for a corrected answer. For a check, `input.check.commit` also contains the requested id.
 
-A result above a spend limit waits for a decision. Accepting it delivers the original worker's answer. If a fixed assignee leaves or becomes a viewer, the step fails with `assignee_gone`. Guild cancels an unanswered decision question and stops the run without answering on behalf of the person. For other steps the program receives the failure. When a worker chosen from a department leaves or declines, the step returns to that department.
+A result above a spend limit waits for a decision. Accepting it delivers the original worker's answer. If a fixed assignee leaves or becomes a viewer, the step fails with `assignee_gone`. Guild cancels an unanswered decision question and stops the run without answering on behalf of the person. For other steps the program receives the failure.
+
+Guild checks department and role membership when a worker claims a step. The step returns to the department if the chosen worker declines, loses membership before claiming or releases the step after losing membership. A worker who loses membership after claiming can still submit a result, so an admin who does not want the result must cancel the step.
 
 The run item and its orders use the default [failure policies](coordination.md#failures). Only the contract can issue another order after a step fails. A worker can choose `on_failure` and `blocker_failed` for parts below a step. A failed or canceled part closes as ordinary work. Only the outcome of the step goes to the program.
 
@@ -337,7 +339,7 @@ unsigned 64-bit little-endian integer. This byte order applies inside frames onl
 
 In `started` and `moved`, `module_sha256` is the SHA-256 digest of the module in lowercase hexadecimal.
 
-The `facts` on an event record the checks that depend on the workspace at the time of the answer. They contain flags and numbers for the delivery rule. A principal number identifies the same actor or owner within one run. A change of department membership after the answer leaves those facts unchanged.
+The `facts` on an event record the checks that depend on the workspace. They contain flags and numbers for the delivery rule. A principal number identifies the same actor or owner within one run. For work and review results, the membership flag records the check at claim, even when a person accepts the result later. Guild checks a person's right to decide when they answer.
 
 Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
 
