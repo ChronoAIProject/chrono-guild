@@ -175,8 +175,10 @@ pub fn check_answer(orders: &[Order], events: &[Event], event: &Event, facts: &A
 			| AnswerFacts::Escalate { identity, same_result, options },
 			what,
 		) => {
+			let escalation = matches!(facts, AnswerFacts::Escalate { .. });
 			*same_result
-				&& is_latest(events, *of, matches!(facts, AnswerFacts::Escalate { .. }))
+				&& (!escalation || (identity.human && identity.person))
+				&& is_latest(events, *of, escalation)
 				&& match what {
 					What::Failed => true,
 					What::Decided { by, choice } => identifies(identity, *by) && *choice > 0 && *choice <= *options,

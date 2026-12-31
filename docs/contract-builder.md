@@ -43,7 +43,8 @@ takes at most 32 KiB and the pair at most 96 KiB. Use the field names of
 [Outline](../crates/guild-contract/src/contracts.rs) at every depth. The builder refuses unknown fields.
 Only work steps can have `gives`, up to 30 outputs. If an answer can continue work, name
 that exact option, for example `"options":["No","Yes"],"release":"Yes"`. Omit `release`
-when all answers stop the run. A role cannot list itself in `never`.
+when all answers stop the run. Every decision without `release` needs a role with
+`"person":true`, in any phase. A role cannot list itself in `never`.
 
 Number states and steps consecutively from 1. Roles, commands and choices also start at 1
 in array order. List the steps each state can issue and its successors. Count the final
@@ -118,10 +119,12 @@ With `// promise person_where_needed`, declare a required `yes_no` input named
 **ask_before_merge**. A true value also goes straight to Deciding. A false value
 goes to `Weighing(OrderNo)` for the `safe` command on that version. A pass allows
 the merge. Any other answer, including failure to run, goes to Deciding.
+A later pass cannot restore automatic merge on that change. The vote promise
+checks earlier answers even if the contract omits `// promise on_red`.
 
 Add `// promise confirmed`. After a successful merge, `Confirming(Gate)` orders
-the `deployed` check, then a tester review only on a pass. Exclude makers and repairers
-in the tester role's `never`. Both answers must be green on the merged result for
+the `deployed` check, then a tester review only on a pass. List the maker, repairer
+and merger roles in the tester role's `never`. Both answers must be green on the merged result for
 Done to name it. A negative answer sends the merge and its findings to Repairing.
 The next version starts with a fresh parallel gate. Ask for help when a work step,
 deployment check or tester cannot finish, or no repair remains.
@@ -162,7 +165,10 @@ pub proof fn start_order(r: Trace, i: int)
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
 sentence and a predicate. The builder takes the sentence from there, inserting the exact
-release label for either vote promise. It generates a separate proof that calls the matching
+release label for either vote promise. The whole sentence must fit in 300 characters.
+This leaves 166 characters for the release option in `// promise person_where_needed`.
+The usual 200-character option limit fits `// promise person_said_yes`.
+The builder generates a separate proof that calls the matching
 public lemma and must establish the library predicate for every valid history and turn.
 A narrower precondition or weaker conclusion can fail that check. A missing lemma or
 one without a postcondition leaves the promise unproven. Only code can promise `// promise test_before_merge`.

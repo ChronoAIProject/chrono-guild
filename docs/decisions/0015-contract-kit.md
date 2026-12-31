@@ -45,9 +45,14 @@ A partial batch waits. A negative answer makes the completed gate red.
 A vote names the latest successful work result. Its `release` option supplies the
 choice number and its label appears in the promise. With conditional voting, an
 explicit false input and a passing safety check on that same result can replace the
-vote. A failed safety check requires a person. After a successful merge, the
-confirmation promise requires a deployment check followed by an independent tester's
-approval on that exact result before Done. Both gates spend the same repair budget.
+vote. A negative answer or a failure to run `safe` rules out automatic merge for
+that change, even if a later check passes. This is part of `// promise person_where_needed`
+even without `// promise on_red`. Ask a person, repair and run a fresh gate, or stop.
+
+After a successful merge, the confirmation promise requires a deployment check
+followed by a tester's approval on that exact result before Done. The tester role
+excludes everyone who made, repaired or merged the change. Both gates spend the
+same repair budget.
 The result claim identifies an order and what it referred to. The contents of a
 merge and where it runs require separate evidence.
 The rank bounds answers and orders. It puts no limit on waiting time.
@@ -108,6 +113,11 @@ three marks in that order. A mark is 0 pending, 1 no, 2 pass or 3 plus the appro
 principal number. Other phases append nothing. The generated outline maps phase numbers
 to these payloads.
 
+For merge order `h`, the first Confirming state records `h + 1` for the deployment
+check and `h + 2` for a possible tester review. Only the check has been issued.
+After a pass, the review gets `h + 2`. If deployment is negative or fails to run,
+the repair or escalation gets that number instead. Store only orders actually issued.
+
 The decoder checks version, tags, lengths, ranges and complete consumption. Each count must
 fit the remaining words before the decoder reads the elements. Verus checks bounds and that
 successful reads and writes agree with the same byte specification.
@@ -131,7 +141,8 @@ test acceptance and pin the tag values.
   subjects, total and concurrent counts and a nonempty frontier. Issue a decision
   only when nothing else is open. Issue nothing else with it or while it is open.
   Votes and Done name the latest successful work in answer order. For a decision
-  without a release use `StepRule::Escalate`. It can also name a failed order if no
+  without a release use `StepRule::Escalate` only for a role marked `person` and
+  assign it to a person. It can also name a failed order if no
   successful work followed the failure. Stopped has no result. An end stands alone,
   with nothing pending and no later turns.
 - **Delivery.** Before every `next`, call `validate::check_answer` on prior orders and
@@ -139,7 +150,8 @@ test acceptance and pin the tag values.
   a pending order, answer kind and subject, output validity and membership for work,
   command, runner, exit and target for a pass, identity for reviews and decisions,
   exclusions and target for approval, and the choice and target for a vote.
-  Use `AnswerFacts::Escalate` for a decision without a release. For a failed
+  Use `AnswerFacts::Escalate` for a decision without a release. The role must
+  require a person and the assignee must be one, even on failure. For a failed
   subject, compare the target with the immutable record of the failure.
   Even a failed decision must refer to an eligible subject. Verus proves equivalence
   to the model's answer rule for the same host facts.

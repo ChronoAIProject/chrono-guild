@@ -542,6 +542,27 @@ fn delivery_checks_the_evidence_before_next() {
 }
 
 #[test]
+fn escalation_needs_a_person_even_when_delivery_fails() {
+	use guild_contract_kit::validate::*;
+	let of = OrderNo(1);
+	let orders = [
+		Order::Work { step: Step(1), role: Role(1), after: vec![] },
+		Order::Decide { step: Step(2), role: Role(2), of },
+	];
+	for subject in [What::Failed, What::Worked { values: vec![] }] {
+		let past = [Event { order: of, issued: 1, what: subject }];
+		for what in [What::Decided { by: Who(2), choice: 1 }, What::Failed] {
+			let event = Event { order: OrderNo(2), issued: 2, what };
+			for (human, person) in [(false, false), (false, true), (true, false), (true, true)] {
+				let identity = Identity { by: Who(2), member: true, human, person };
+				let facts = AnswerFacts::Escalate { identity, same_result: true, options: 2 };
+				assert_eq!(check_answer(&orders, &past, &event, &facts), human && person);
+			}
+		}
+	}
+}
+
+#[test]
 fn only_a_stop_only_question_can_cite_a_failure() {
 	use guild_contract_kit::validate::*;
 	let of = OrderNo(1);

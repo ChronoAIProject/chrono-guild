@@ -504,6 +504,7 @@ fn phases(code: bool) -> (String, String) {
 	o["commands"] = json!(["test"]);
 	o["states"] = json!(states);
 	o["steps"] = json!(steps);
+	o["roles"][0]["person"] = json!(true);
 	let mut rust = include_str!("../../../contracts/builder/tests/phases/contract.rs").to_string();
 	if code {
 		rust = rust

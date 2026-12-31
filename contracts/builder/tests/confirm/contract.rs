@@ -220,7 +220,8 @@ spec fn phase_at(r: Trace, i: int) -> bool {
         Phase::Repairing => a.len() == 1 && job(a[0], d.fix),
         Phase::Checking(g) => current(r, i, g) && version(r, i, g.b.of),
         Phase::Weighing(q) => a == seq![Order::Check { step: d.safe, of: q }]
-            && version(r, i, q) && !vote_required(d, r.n),
+            && version(r, i, q) && !vote_required(d, r.n)
+            && sent(r.t, i + 1).len() == q.0 + 4,
         Phase::Confirming(g) => inspecting(r, i, g),
         Phase::Deciding(q) => a == seq![question(d.vote, q)] && version(r, i, q),
         Phase::Merging(q) => a.len() == 1 && uses(d, a[0], q) && version(r, i, q),
@@ -784,9 +785,24 @@ pub proof fn confirmed(r: Trace, i: int)
                 every_edge(m, r, j);
                 assert(h.filled.contains(((h.actor)(r.e[j].order), d.make.1)));
             }
+            every_edge(m, r, i - 3);
+            assert(h.filled.contains(((h.actor)(g.b.of), d.merge.1)));
             assert(confirmation(m, d, r, i, g.b.of));
         }
     }
+}
+
+// There is one safety check after the three gate answers for this version.
+proof fn safety_slot(r: Trace, i: int, q: OrderNo)
+    requires
+        history(model(), r), 0 < i < r.t.len(),
+        sent(r.t, i)[r.e[i - 1].order.0 - 1] matches Order::Check { step, of }
+            && of == q && command(step) == command(ids().safe),
+    ensures i == q.0 + 4,
+{
+    induct(r, i - 1);
+    answer(r, i);
+    assert(r.t[i - 1].state.phase == Phase::Weighing(q));
 }
 
 pub proof fn person_where_needed(r: Trace, i: int)
@@ -804,6 +820,15 @@ pub proof fn person_where_needed(r: Trace, i: int)
             let e = r.e[i - 1];
             assert(r.e.take(i) =~= r.e.take(i - 1).push(e));
             assert(uses(d, a[0], q));
+            if r.t[i - 1].state.phase is Weighing {
+                safety_slot(r, i, q);
+                assert forall|j: int| 0 <= j < i - 1
+                    && (sent(r.t, j + 1)[(#[trigger] r.e[j]).order.0 - 1] matches Order::Check { step, of }
+                        && of == q && command(step) == command(d.safe))
+                    implies false by {
+                    safety_slot(r, j + 1, q);
+                }
+            }
             assert(merge_permission(model(), d, r, i, q));
         }
     }

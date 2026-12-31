@@ -39,6 +39,48 @@ fn confirmation_has_two_gate_states_and_a_distinct_safety_check() {
 }
 
 #[test]
+fn tester_excludes_each_contributor_role() {
+	let mut o = outline::parse(CONFIRM).unwrap();
+	let mut fixer = o.roles[1].clone();
+	fixer.name = "fixer".into();
+	o.roles.push(fixer);
+	o.steps[5].role = Some("fixer".into());
+	for missing in ["merger", "builder", "fixer"] {
+		o.roles[5].never =
+			["builder", "fixer", "merger"].into_iter().filter(|r| *r != missing).map(String::from).collect();
+		let mut p = promises("// promise person_where_needed\n// promise confirmed").unwrap();
+		let error = outline::ids(&o, &mut p).unwrap_err();
+		assert!(error.text.contains("tester") && error.text.contains(missing));
+	}
+}
+
+#[test]
+fn a_decision_without_release_needs_a_person_in_any_phase() {
+	let json = JSON.replace(r#""kind":"review""#, r#""kind":"decide","options":["Stop"]"#);
+	let error = outline::parse(&json).unwrap_err();
+	assert!(error.text.contains("person"));
+	outline::parse(&json.replace(r#""name":"reader""#, r#""name":"reader","person":true"#)).unwrap();
+}
+
+#[test]
+fn release_option_fits_the_stored_promise() {
+	let json = |n| CONFIRM.replace(r#""Yes""#, &format!("\"{}\"", "好".repeat(n)));
+	let bind = |json: &str, id: &str| {
+		let mut p = promises(&format!("// promise {id}")).unwrap();
+		outline::ids_at(json, &outline::parse(json).unwrap(), &mut p)?;
+		Ok::<_, guild_contract::contracts::Problem>(p.remove(1).text)
+	};
+	assert_eq!(bind(&json(166), "person_where_needed").unwrap().chars().count(), 300);
+	assert!(bind(&json(200), "person_said_yes").unwrap().chars().count() <= 300);
+	let too_long = json(167).replace("\"No\",", "\"No\",\n    ");
+	let error = bind(&too_long, "person_where_needed").unwrap_err();
+	assert!(error.text.contains("166"));
+	assert_eq!(error.file, source::OUTLINE);
+	assert_eq!(error.line as usize, too_long.lines().position(|s| s.starts_with("    \"好")).unwrap() + 1);
+	assert_eq!(error.column, 5);
+}
+
+#[test]
 fn confirmation_requires_one_vote_policy_and_pinned_checks() {
 	let mut o = outline::parse(CONFIRM).unwrap();
 	let conditional = "// promise person_where_needed\n// promise confirmed";

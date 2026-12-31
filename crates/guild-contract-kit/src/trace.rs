@@ -133,9 +133,11 @@ pub open spec fn answers(m: Model, h: Facts, o: Seq<Order>, p: Seq<Event>, e: Ev
 	&&& e.issued == o.len()
 	&&& pending(o, p, q)
 	&&& fits(m, h, o[q - 1], e)
-	&&& o[q - 1] matches Order::Decide { step, of, .. } ==> {
+	&&& o[q - 1] matches Order::Decide { step, role, of } ==> {
+		let escalation = (m.release_choice)(step) == 0;
+		&&& !escalation || ((m.human)(role) && h.people.contains((h.actor)(e.order)))
 		&&& (h.target)(e.order) == (h.result)(of)
-		&&& crate::validate::recent(p, of, (m.release_choice)(step) == 0)
+		&&& crate::validate::recent(p, of, escalation)
 	}
 }
 
@@ -416,10 +418,18 @@ pub open spec fn merge_permission(m: Model, d: Ids, r: Trace, i: int, q: OrderNo
 		&&& weighing_phase(t.state.phase) == Some(q)
 		&&& t.orders@ == seq![Order::Check { step: d.safe, of: q }]
 		&&& passed_on(m, r.h, d.safe, q, e)
+		// A later pass cannot erase a refusal or a failed run. Match the
+		// issued command and subject even if another step ran it.
+		&&& forall|j: int| 0 <= j < i - 1 ==> {
+			let prev = #[trigger] r.e[j];
+			sent(r.t, j + 1)[prev.order.0 - 1] matches Order::Check { step, of }
+				&& of == q && (m.command)(step) == (m.command)(d.safe)
+				==> prev.what == What::Checked { of: q, passed: true }
+		}
 	}
 }
 
-// promise person_where_needed Before each merge a person chose “{release}” for the latest change, or the safe check passed on that change and the run did not require a vote.
+// promise person_where_needed For each merge a person chose “{release}” for the latest change, or no vote was required and every safe check on it passed, including the last.
 pub open spec fn claim_person_where_needed(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	&&& d.code && d.confirm && d.conditional
@@ -454,7 +464,7 @@ pub open spec fn trial(m: Model, d: Ids, r: Trace, u: int, b: Batch) -> bool {
 pub open spec fn independent_tester(m: Model, d: Ids, r: Trace, i: int, q: OrderNo) -> bool {
 	let v = d.tester.1;
 	let a = (r.h.actor)(q);
-	&&& (m.excludes)(v, d.make.1) && (m.excludes)(v, d.fix.1)
+	&&& (m.excludes)(v, d.make.1) && (m.excludes)(v, d.fix.1) && (m.excludes)(v, d.merge.1)
 	&&& forall|j: int| 0 <= j < i && #[trigger] made(d, r, j) ==>
 		who(m, r.h, v, (r.h.actor)(r.e[j].order)) != who(m, r.h, v, a)
 }
@@ -467,9 +477,10 @@ pub open spec fn confirmation(m: Model, d: Ids, r: Trace, i: int, q: OrderNo) ->
 		&& valid_by(m, r.h, d.tester.1, (r.h.actor)(e.order), by)
 	&&& (r.h.target)(e.order) == (r.h.result)(q)
 	&&& independent_tester(m, d, r, i, e.order)
+	&&& who(m, r.h, d.tester.1, (r.h.actor)(q)) != who(m, r.h, d.tester.1, (r.h.actor)(e.order))
 }
 
-// promise confirmed Done names the latest successful merge. The deployment check passed and an independent tester approved that exact result.
+// promise confirmed Done names the latest successful merge. The deployment check passed and a tester approved that exact result. The tester cannot be a maker, repairer or merger.
 pub open spec fn claim_confirmed(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let t = r.t[i];
 	let a = t.orders@;
@@ -536,7 +547,8 @@ pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
 			StepRule::Check => (m.declared)(step, 2, Role(0)),
 			StepRule::Review(role) => (m.declared)(step, 3, role),
 			StepRule::Decide(role) => (m.declared)(step, 4, role) && (m.release_choice)(step) != 0,
-			StepRule::Escalate(role) => (m.declared)(step, 4, role) && (m.release_choice)(step) == 0,
+			StepRule::Escalate(role) => (m.declared)(step, 4, role) && (m.release_choice)(step) == 0
+				&& (m.human)(role),
 		}
 	};
 	&&& phase > 0
@@ -709,7 +721,7 @@ pub open spec fn claim_test_before_merge(m: Model, d: Ids, r: Trace, i: int) -> 
 			&& (!d.confirm || crate::validate::latest_work(r.e.take(i), b.of))
 }
 
-// confirming independent_reviews Each merge needs two distinct eligible reviewers. Done needs an independent tester. No reviewer whose approval counts made or repaired an earlier version.
+// confirming independent_reviews Each merge needs two distinct eligible reviewers. Done needs a tester who is neither a maker, repairer nor merger. No reviewer whose approval counts made or repaired an earlier version.
 // promise independent_reviews Release needs two distinct eligible reviewers for code or one for text. No reviewer whose approval counts made or repaired an earlier version.
 pub open spec fn claim_independent_reviews(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;

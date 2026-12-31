@@ -7,7 +7,7 @@
     {"name":"reviewer","about":"Review","never":["builder"]},
     {"name":"approver","about":"Decide","person":true},
     {"name":"merger","about":"Merge"},
-    {"name":"tester","about":"Try the result","never":["builder"]}
+    {"name":"tester","about":"Try the result","never":["builder","merger"]}
   ],
   "limits":{"steps":39,"at_once":3,"days":1},
   "commands":["test","safe","deployed"],

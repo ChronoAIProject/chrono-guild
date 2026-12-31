@@ -14,7 +14,7 @@ spec fn ids(code: bool) -> Ids {
 		confirm: false, conditional: false, repairs: if code { 3u32 } else { 2u32 },
 		ask_before_merge: 0, safe: Step(0), deployed: Step(0), tester: (Step(0), Role(0)),
 		code, plan: (Step(1), Role(1)), make: (Step(2), Role(1)), fix: (Step(3), Role(1)),
-		merge: (Step(4), Role(1)), test: Step(5), review: (Step(6), Role(2)),
+		merge: (Step(4), Role(4)), test: Step(5), review: (Step(6), Role(2)),
 		vote: (Step(7), Role(3)), ask: (Step(8), Role(3)), yes: 2,
 	}
 }
@@ -48,7 +48,7 @@ spec fn facts() -> Facts {
 		owner: |a: int| a,
 		filled: set![
 			(1int, Role(1)), (1int, Role(2)), (2int, Role(2)), (3int, Role(2)),
-			(4int, Role(2)), (3int, Role(3)), (5int, Role(3)), (6int, Role(1))
+			(4int, Role(2)), (3int, Role(3)), (5int, Role(3)), (6int, Role(4))
 		],
 		people: set![3int, 5int],
 		number: |p: Principal| match p { Principal::Actor(a) => Who(a as u32), _ => Who(0) },
@@ -272,7 +272,7 @@ proof fn repaired_subject(x: Sample, fix: Vec<Order>, reviews: Vec<Order>, vote:
 	assert(!approved(without_exclusions(), d, own, 5, r2.order, pass.order));
 }
 
-proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: Vec<Order>, deployed: Vec<Order>, tester: Vec<Order>)
+proof fn merge_and_trial(failed_check: bool, x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: Vec<Order>, deployed: Vec<Order>, tester: Vec<Order>)
 	requires
 		shape(true, x), flags@ == seq![Val::Flag(false)], required@ == seq![Val::Flag(true)],
 		safe@ == seq![Order::Check { step: Step(9), of: subject() }],
@@ -286,6 +286,7 @@ proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: V
 	let m = Model {
 		valid: |n: Needs| n.values@ == flags@ || n.values@ == required@,
 		command: |s: Step| s.0,
+		excludes: |r: Role, w: Role| r == Role(2) && (w == Role(1) || w == Role(4)),
 		..model()
 	};
 	let vote = Trace { n: Needs { values: required }, ..run(true, x, 2, false, 1) };
@@ -296,6 +297,7 @@ proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: V
 		target: |q: OrderNo| if q.0 >= 7 { 6int } else { 1int },
 		..vote.h
 	};
+	let vote = Trace { h, ..vote };
 	let q = subject();
 	let merged = OrderNo(6);
 	let b = Batch { of: merged, test: Some(OrderNo(7)), first: OrderNo(8), second: None };
@@ -321,6 +323,10 @@ proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: V
 	assert(latest_result(r.e.take(5),q));
 	assert(merge_permission(m,d,r,5,q));
 	assert(claim_person_where_needed(m,d,r,5));
+	assert forall|j: int| 0 <= j < vote.e.len() implies #[trigger] edge(m, vote, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+	}
+	assert(history(m, vote));
 	assert(vote.e.take(5)[0].order == q);
 	assert(latest_result(vote.e.take(5),q));
 	assert(merge_permission(m,d,vote,5,q));
@@ -335,6 +341,36 @@ proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: V
 	assert(!merge_permission(m,d,failed,5,q));
 	assert(!claim_person_where_needed(m,d,failed,5));
 	assert(!claim_on_red(m,d,failed,5));
+	// A second safe check passes on the very same version.
+	let red = Event { what: if failed_check { What::Failed } else { What::Checked { of: q, passed: false } }, ..pass };
+	let retry = Trace {
+		t: r.t.take(5).push(r.t[4]).push(r.t[5]),
+		e: r.e.take(4).push(red).push(Event { order: OrderNo(6), issued: 6, ..pass }),
+		h: Facts {
+			actor: |s: OrderNo| if s.0 == 6 { 5int } else { s.0 as int },
+			ran: |s: OrderNo| if s.0 == 6 { 9u32 } else { (h.ran)(s) }, ..h
+		}, ..r
+	};
+	assert forall|j: int| 0 <= j < retry.e.len() implies #[trigger] edge(m, retry, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5);
+	}
+	assert(history(m, retry));
+	assert(job(retry.t[6].orders@[0], d.merge));
+	assert(retry.e[4] == red);
+	assert(sent(retry.t, 5)[4] == Order::Check { step: d.safe, of: q });
+	assert(!merge_permission(m, d, retry, 6, q));
+	assert(!claim_person_where_needed(m, d, retry, 6));
+	let asked = Trace {
+		t: retry.t.update(5, vote.t[4]),
+		e: retry.e.update(5, Event { order: OrderNo(6), issued: 6, ..vote.e[4] }), ..retry
+	};
+	assert forall|j: int| 0 <= j < asked.e.len() implies #[trigger] edge(m, asked, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5);
+	}
+	assert(history(m, asked));
+	assert(asked.e.take(6)[0].order == q);
+	assert(merge_permission(m, d, asked, 6, q));
+	assert(claim_person_where_needed(m, d, asked, 6));
 	let wrong = Trace { h: Facts { target: |s: OrderNo| 0int, ..h }, ..r };
 	assert(job(wrong.t[5].orders@[0],d.merge));
 	assert(!merge_permission(m,d,wrong,5,q));
@@ -364,6 +400,24 @@ proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: V
 	};
 	assert(made(d,own,0));
 	assert(!claim_confirmed(m,d,own,8));
+	// The old exclusions allow the merger to sign its own test.
+	let old = Model { excludes: model().excludes, ..m };
+	let self_test = Trace {
+		h: Facts {
+			actor: |a: OrderNo| if a.0 == 8 { 6int } else { a.0 as int },
+			filled: h.filled.insert((6int, Role(2))), ..h
+		},
+		e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: true, by: Who(6) }, ..yes }), ..r
+	};
+	assert forall|j: int| 0 <= j < self_test.e.len() implies #[trigger] edge(old, self_test, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
+	}
+	assert(history(old, self_test));
+	assert(!claim_confirmed(old, d, r, 8));
+	assert(self_test.h.filled.contains((6int, d.merge.1)));
+	assert(!edge(m, self_test, 7));
+	assert(!claim_confirmed(m, d, self_test, 8));
+	assert(!claim_confirmed(old, d, self_test, 8));
 }
 
 proof fn invalid_turns(x: Sample, flags: Vec<Val>, fix: Vec<Order>, stop: Vec<Order>, ask: Vec<Order>)
@@ -597,7 +651,7 @@ pub fn examples() -> usize {
 	let mut after = Vec::new();
 	after.push(OrderNo(1));
 	let mut merge = Vec::new();
-	merge.push(Order::Work { step: Step(4), role: Role(1), after });
+	merge.push(Order::Work { step: Step(4), role: Role(4), after });
 	let mut done = Vec::new();
 	done.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(1)) });
 	let mut findings = Vec::new();
@@ -651,7 +705,8 @@ pub fn examples() -> usize {
 		assert(deployed@ =~= seq![deployed@[0]]);
 		assert(tester@ =~= seq![tester@[0]]);
 		assert(required@ =~= seq![Val::Flag(true)]);
-		merge_and_trial(code, flags, required, safe, deployed, tester);
+		merge_and_trial(false, code, flags, required, safe, deployed, tester);
+		merge_and_trial(true, code, flags, required, safe, deployed, tester);
 		invalid_turns(text, flags, repair, stop, ask);
 		overlapping_orders(text);
 		repaired_subject(text, fix, reviews, final_vote, final_done);

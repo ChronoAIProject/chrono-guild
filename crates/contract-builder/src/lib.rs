@@ -157,7 +157,7 @@ fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 	let (mut generated, adapter) = outline::generate(&v.outline);
 	// Requiring a call for an arbitrary valid prefix prevents a proof
 	// with stronger (possibly impossible) premises from certifying a claim.
-	generated.push_str(&outline::ids(&v.outline, &mut v.promises)?);
+	generated.push_str(&outline::ids_at(&pair.outline, &v.outline, &mut v.promises)?);
 	for p in &v.promises {
 		let id = &p.id;
 		if id == "outline" || names.claims.contains_key(id) {

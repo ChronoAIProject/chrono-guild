@@ -165,6 +165,13 @@ pub fn parse(json: &str) -> Result<Outline> {
 					"release must name one of the decision options",
 				));
 			}
+			if s.release.is_none() && !o.roles.iter().any(|r| r.person && Some(&r.name) == s.role.as_ref()) {
+				return Err(at(
+					json,
+					*keys.get("role").unwrap_or(&keys["kind"]),
+					"a decision without release needs a person",
+				));
+			}
 		} else if let Some(&offset) = keys.get("release") {
 			return Err(at(json, offset, "only decisions can have release"));
 		}
@@ -265,7 +272,28 @@ pub fn release(step: &StepOutline) -> u32 {
 	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
 }
 
+// The vote policy is known only when binding promises. On a refusal,
+// locate the selected option in the original JSON, including escapes.
+fn option_offset(json: &str, step: &StepOutline) -> Result<usize> {
+	let mut steps = vec![];
+	fields(json, "outline", &mut json.trim_start(), &mut steps)?;
+	let mut rest = &json[steps[step.number as usize - 1]["options"]..];
+	token::<String>(json, &mut rest)?;
+	take(json, &mut rest, ':')?;
+	take(json, &mut rest, '[')?;
+	for _ in 1..release(step) {
+		token::<String>(json, &mut rest)?;
+		take(json, &mut rest, ',')?;
+	}
+	Ok(json.len() - rest.len())
+}
+
+#[cfg(test)]
 pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
+	ids_at(&serde_json::to_string(o).unwrap(), o, promises)
+}
+
+pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	let state = |name: &str| o.states.iter().find(|s| s.name == name);
 	let code = state("Planning").is_some() || state("Merging").is_some();
 	let confirm = state("Confirming").is_some();
@@ -315,6 +343,7 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	});
 	let start = promises.iter().any(|p| p.id == "start_order");
 	let mut used = BTreeSet::new();
+	let mut contributors = BTreeSet::new();
 	let mut fields = format!(
 		"confirm: {confirm}, conditional: {conditional}, repairs: {repairs}, ask_before_merge: {ask_before_merge},\n"
 	);
@@ -365,8 +394,19 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 				if field == "ask" && s.release.is_some() {
 					return Err(invalid("Asking must have no release option"));
 				}
-				if field == "tester" && state(name).unwrap().steps.len() != 2 {
-					return Err(invalid("Confirming issues exactly one deployed check and one tester review"));
+				if matches!(field, "make" | "fix" | "merge") {
+					contributors.insert(s.role.as_ref().unwrap());
+				}
+				if field == "tester" {
+					if state(name).unwrap().steps.len() != 2 {
+						return Err(invalid("Confirming issues exactly one deployed check and one tester review"));
+					}
+					let tester = &o.roles[role(o, s.role.as_ref().unwrap()) as usize - 1];
+					for role in &contributors {
+						if !tester.never.contains(role) {
+							return Err(invalid(&format!("the tester must list {role} in never")));
+						}
+					}
 				}
 			}
 			if field == "vote" {
@@ -374,9 +414,17 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 				if let Some(p) =
 					promises.iter_mut().find(|p| matches!(p.id.as_str(), "person_said_yes" | "person_where_needed"))
 				{
-					let label = candidate
-						.and_then(|s| s.release.as_deref())
+					let (step, label) = candidate
+						.and_then(|s| Some((s, s.release.as_deref()?)))
 						.ok_or_else(|| invalid(&format!("{} needs a Deciding step with a release option", p.id)))?;
+					let available = 300 - p.text.replace("{release}", "").chars().count();
+					if label.chars().count() > available {
+						return Err(at(
+							json,
+							option_offset(json, step)?,
+							&format!("the release option for {} can have at most {available} characters", p.id),
+						));
+					}
 					p.text = p.text.replace("{release}", label);
 				}
 			}
