@@ -226,7 +226,11 @@ fn path_names(path: &str) -> impl Iterator<Item = &str> {
 }
 
 fn path_parameter(name: &str) -> Value {
-	json!({ "name": name, "in": "path", "required": true, "schema": { "type": "string", "minLength": 1, "maxLength": 200 } })
+	let schema = match name {
+		"number" => json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX }),
+		_ => json!({ "type": "string", "minLength": 1, "maxLength": 200 }),
+	};
+	json!({ "name": name, "in": "path", "required": true, "schema": schema })
 }
 
 fn query_parameters(query: TypeFn, generator: &mut SchemaGenerator) -> Vec<Value> {
