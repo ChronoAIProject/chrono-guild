@@ -66,6 +66,8 @@ fn command(folder: &Path, args: &[&str]) -> Command {
 	command.args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false"]);
 	command.args(["-c", "submodule.recurse=false", "-c", "fetch.recurseSubmodules=false"]);
 	command.arg("-C").arg(folder).args(args).stdin(Stdio::null()).env("GIT_TERMINAL_PROMPT", "0");
+	// An id always stands for the object that has it.
+	command.env("GIT_NO_REPLACE_OBJECTS", "1");
 	command
 }
 
@@ -231,7 +233,9 @@ impl Worktree {
 			base.to_owned()
 		};
 		let _alone = REPOSITORIES.lock(repository).await;
-		git(repository, &["worktree", "add", "--quiet", "--detach", self.text()?, &from]).await?;
+		// Every file of the commit, also if the repository shows its owner only some of them.
+		let whole = ["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach", self.text()?, &from];
+		output(command(repository, &whole), "worktree add", &[]).await?;
 		Ok(Some(git(&self.path, &["rev-parse", "--verify", "HEAD"]).await?))
 	}
 
@@ -474,6 +478,26 @@ mod tests {
 		let tip = run(&remote, &["rev-parse", "HEAD"]).await;
 		assert_eq!(tree.for_command("HEAD", Some(&tip)).await.unwrap(), Some(tip));
 		assert_eq!(run(&tree.path, &["rev-parse", "HEAD^"]).await, new);
+		tree.forget().await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_check_sees_every_file_as_its_commit_has_it() {
+		let place = Place::new().await;
+		let repository = &place.repository;
+		std::fs::create_dir(repository.join("tests")).unwrap();
+		std::fs::write(repository.join("tests/all"), "strict").unwrap();
+		run(repository, &["add", "."]).await;
+		run(repository, &["commit", "--quiet", "-m", "Strict"]).await;
+		let strict = run(repository, &["rev-parse", "HEAD"]).await;
+		std::fs::write(repository.join("tests/all"), "loose").unwrap();
+		run(repository, &["commit", "--quiet", "-am", "Loose"]).await;
+		run(repository, &["replace", &strict, "HEAD"]).await;
+		run(repository, &["sparse-checkout", "set", "docs"]).await;
+		assert!(!repository.join("tests/all").exists());
+		let tree = Worktree::new(place.folder.join("check"), Some(repository), "test");
+		assert_eq!(tree.for_command("HEAD", Some(&strict)).await.unwrap(), Some(strict));
+		assert_eq!(std::fs::read_to_string(tree.path.join("tests/all")).unwrap(), "strict");
 		tree.forget().await.unwrap();
 	}
 
