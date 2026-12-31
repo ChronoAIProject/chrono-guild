@@ -157,6 +157,9 @@ pub fn parse(json: &str) -> Result<Outline> {
 		{
 			return Err(at(json, offset, "only work can have gives, with at most 30 outputs"));
 		}
+		if let Some((second, _)) = s.gives.iter().enumerate().filter(|(_, v)| v.kind == ValueType::Commit).nth(1) {
+			return Err(at(json, item_offset(json, keys["gives"], second)?, "a work step can give at most one commit"));
+		}
 		if s.kind == StepKind::Decide {
 			if keys.contains_key("release") && !s.release.as_ref().is_some_and(|label| s.options.contains(label)) {
 				return Err(at(
@@ -277,12 +280,16 @@ pub fn release(step: &StepOutline) -> u32 {
 fn option_offset(json: &str, step: &StepOutline) -> Result<usize> {
 	let mut steps = vec![];
 	fields(json, "outline", &mut json.trim_start(), &mut steps)?;
-	let mut rest = &json[steps[step.number as usize - 1]["options"]..];
+	item_offset(json, steps[step.number as usize - 1]["options"], release(step) as usize - 1)
+}
+
+fn item_offset(json: &str, key: usize, index: usize) -> Result<usize> {
+	let mut rest = &json[key..];
 	token::<String>(json, &mut rest)?;
 	take(json, &mut rest, ':')?;
 	take(json, &mut rest, '[')?;
-	for _ in 1..release(step) {
-		token::<String>(json, &mut rest)?;
+	for _ in 0..index {
+		token::<serde::de::IgnoredAny>(json, &mut rest)?;
 		take(json, &mut rest, ',')?;
 	}
 	Ok(json.len() - rest.len())

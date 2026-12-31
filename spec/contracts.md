@@ -18,7 +18,7 @@ A contract describes how work moves from one step to the next. Its outline names
 
 Workspace viewers can read contracts and versions. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB. The hash of a version is the SHA-256 of the length of the outline, the outline, the length of the source and the source. Lengths count bytes and are written as [below](#check-the-history), and both files are taken as UTF-8 exactly as they were sent.
 
-In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs.
+In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs. At most one output per step can have type `commit`. A check uses that commit to identify the result.
 
 A version starts as `submitted`. A build can leave it `built` or `refused`. Read `problems` for the file, line, column and explanation. The builder always proves the outline and lists it first. A version has `proven` set to true only when every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
@@ -62,7 +62,8 @@ Anybody who has the entries can repeat the hashes. Whole numbers are unsigned, 8
 The following history uses the [outline](../contracts/builder/tests/small/outline.json) and
 [program](../contracts/builder/tests/small/contract.rs) of the small example, including their final line feeds.
 The draft input is present and hidden. Work order 1 returns no output fields.
-Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel come from the
+Reviewer 2 approves that result and the last turn adopts it. Each call has a budget of
+25,000,000 fuel units. The bytes and fuel come from the
 [engine run](../crates/contract-builder/src/tests.rs). The assignments and times illustrate how to record it.
 
 ```json
@@ -102,7 +103,7 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "limits": {
         "answer": 65536,
         "depth": 1024,
-        "fuel": 250000000,
+        "fuel": 25000000,
         "input": 65536,
         "memory": 16777216,
         "output": 65536,
@@ -112,12 +113,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "needs": "AQAAAAAAAAABAAAAAAAAAAMAAAAAAAAA",
       "version": 1
     },
-    "body_sha256": "2ca39dd67f360fc61672c7863516ca23e7725d397a5906240dd931b122059af4",
-    "hash": "f450e2885319c43fc55ab4905837d5cc15cea38c08566347c9dbd660f3f2f4b0"
+    "body_sha256": "be4c0496d145a1d3f1f8e8e74fc10f2cf37bd91bc65f7828f5ceff3b8ab70a2a",
+    "hash": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada"
   },
   {
     "number": 2,
-    "prev": "f450e2885319c43fc55ab4905837d5cc15cea38c08566347c9dbd660f3f2f4b0",
+    "prev": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:01.123Z",
@@ -127,11 +128,11 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA=="
     },
     "body_sha256": "c3f648468d053361635ba79acd894b1365d8795b6ea9c98f6ba95b7b7762abd8",
-    "hash": "ca79246e39036bbbb239e14f67bb79d2e09d5998fe942e45966e8f899dc06d08"
+    "hash": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1"
   },
   {
     "number": 3,
-    "prev": "ca79246e39036bbbb239e14f67bb79d2e09d5998fe942e45966e8f899dc06d08",
+    "prev": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:02.123Z",
@@ -140,11 +141,11 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "order": 1
     },
     "body_sha256": "c726d1cf6e913c18387875ebcc0682f73a70d3e59e6d1146b1f698c3b805b2d8",
-    "hash": "2636d215258f40a041a3f032be51d245f9662029415e34d45ebc29f11ad963b2"
+    "hash": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3"
   },
   {
     "number": 4,
-    "prev": "2636d215258f40a041a3f032be51d245f9662029415e34d45ebc29f11ad963b2",
+    "prev": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:03.123Z",
@@ -154,11 +155,11 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     "body_sha256": "3eda38dde02c4eac766248716d08e54be7c04b07d1e49b0f5128891dd3bd14ef",
-    "hash": "72d00c12e0f0c9617821ef0bda23d917a3fc53df82068c3cad948ce958839650"
+    "hash": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494"
   },
   {
     "number": 5,
-    "prev": "72d00c12e0f0c9617821ef0bda23d917a3fc53df82068c3cad948ce958839650",
+    "prev": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:04.123Z",
@@ -167,11 +168,11 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "order": 2
     },
     "body_sha256": "2271f2cc0cd407e4ec88d3a6afd97d75347546a649664dc889f6f115f5806011",
-    "hash": "fb3378405bc8f40cf7fe09227e2377d476e217264de00cce32e8101eeb691038"
+    "hash": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3"
   },
   {
     "number": 6,
-    "prev": "fb3378405bc8f40cf7fe09227e2377d476e217264de00cce32e8101eeb691038",
+    "prev": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:05.123Z",
@@ -181,11 +182,11 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAA=="
     },
     "body_sha256": "1e30478edd185b0b4d5d1c1d16c2dd275f42b8e6311295cc32b58a7423b14614",
-    "hash": "fb3ee4b8a1800b81f4a1d8bbe39c1b34248fc78645f43d61f5e2791ef34cb861"
+    "hash": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a"
   },
   {
     "number": 7,
-    "prev": "fb3ee4b8a1800b81f4a1d8bbe39c1b34248fc78645f43d61f5e2791ef34cb861",
+    "prev": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "ended",
     "at": "2026-12-31T12:00:06.123Z",
@@ -194,7 +195,7 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "result_of": 1
     },
     "body_sha256": "affc60ae1a2feec901f2544c4512e2915e0db031c83a49b5a6693c82db459a3d",
-    "hash": "9dca82b57699775ace7f9c04f808652493579eec455e8e1efa58b64990e7a7aa"
+    "hash": "4dea50733f456f7917d53a2e66004c70e3f26caa2047124b695a08dc5d2261e0"
   }
 ]
 ```

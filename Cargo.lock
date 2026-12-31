@@ -567,6 +567,7 @@ dependencies = [
  "tempfile",
  "verus_syn",
  "wasmparser 0.228.0",
+ "wat",
 ]
 
 [[package]]

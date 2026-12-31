@@ -1,18 +1,32 @@
 use super::*;
 
 #[test]
+fn second_commit_points_to_the_output() {
+	let prefix = r#""role":"writer","gives":[
+        {"name":"head","type":"commit","required":true},
+        {"name":"link","type":"url"},
+        "#;
+	let json = JSON.replace(r#""role":"writer""#, &format!(r#"{prefix}{{"name":"base","type":"commit"}}]"#));
+	let problem = outline::parse(&json).unwrap_err();
+	let line = json.lines().position(|s| s.contains("\"base\"")).unwrap() + 1;
+	assert_eq!((problem.file.as_str(), problem.line as usize, problem.column), (source::OUTLINE, line, 9));
+	assert!(problem.text.contains("commit"));
+}
+
+#[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn work_gives_required_and_optional_urls_and_commits() {
 	let mut o: serde_json::Value = serde_json::from_str(JSON).unwrap();
-	o["steps"][0]["gives"] = serde_json::json!([
-		{"name":"head","type":"commit","required":true},
-		{"name":"base","type":"commit","required":false},
-		{"name":"review","type":"url","required":true},
-		{"name":"preview","type":"url","required":false}
-	]);
-	let dir = source_dir(&o.to_string(), RUST);
-	let (v, _) = built(build(dir.path()).unwrap());
-	assert_eq!(v.examples[0].graph.nodes[1].outcome, Some(NodeOutcome::Done));
+	for required in [true, false] {
+		o["steps"][0]["gives"] = serde_json::json!([
+			{"name":"head","type":"commit","required":required},
+			{"name":"review","type":"url","required":true},
+			{"name":"preview","type":"url","required":false}
+		]);
+		let dir = source_dir(&o.to_string(), RUST);
+		let (v, _) = built(build(dir.path()).unwrap());
+		assert_eq!(v.examples[0].graph.nodes[1].outcome, Some(NodeOutcome::Done));
+	}
 }
 
 #[test]

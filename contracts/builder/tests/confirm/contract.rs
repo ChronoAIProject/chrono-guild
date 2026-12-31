@@ -427,6 +427,12 @@ proof fn phase_step(r: Trace, i: int)
     if let Phase::Deciding(q) = r.t[i - 1].state.phase {
         still_latest(r, i, q);
     }
+    // Prove the two gate transitions separately to bound each solver query.
+    match r.t[i - 1].state.phase {
+        Phase::Checking(_) => { assert(phase_at(r, i)) by {}; },
+        Phase::Confirming(_) => { assert(phase_at(r, i)) by {}; },
+        _ => { assert(phase_at(r, i)) by {}; },
+    }
 }
 
 proof fn turn_cost(a: Seq<Order>, o: Seq<Order>)
@@ -821,12 +827,24 @@ pub proof fn person_where_needed(r: Trace, i: int)
             assert(r.e.take(i) =~= r.e.take(i - 1).push(e));
             assert(uses(d, a[0], q));
             if r.t[i - 1].state.phase is Weighing {
+                green_prefix(r, i - 1, q);
                 safety_slot(r, i, q);
-                assert forall|j: int| 0 <= j < i - 1
-                    && (sent(r.t, j + 1)[(#[trigger] r.e[j]).order.0 - 1] matches Order::Check { step, of }
+                let o = sent(r.t, i + 1);
+                assert forall|k: int| 0 <= k < o.len()
+                    && (#[trigger] o[k] matches Order::Check { step, of }
                         && of == q && command(step) == command(d.safe))
-                    implies false by {
+                    implies exists|j: int| 0 <= j < i && (#[trigger] r.e[j]).order.0 == k + 1
+                        && passed_on(model(), r.h, d.safe, q, r.e[j]) by {
+                    // Only the merge is pending. Locate the actual answer
+                    // and recover the step as it was issued on that turn.
+                    assert(!pending(o, r.e.take(i), k + 1));
+                    let j = choose|j: int| 0 <= j < i && (#[trigger] r.e.take(i)[j]).order.0 == k + 1;
+                    assert(r.e.take(i)[j] == r.e[j]);
+                    every_edge(model(), r, j);
+                    sent_prefix(r.t, j + 1, i + 1);
+                    assert(sent(r.t, j + 1)[k] == o[k]);
                     safety_slot(r, j + 1, q);
+                    assert(j == i - 1);
                 }
             }
             assert(merge_permission(model(), d, r, i, q));

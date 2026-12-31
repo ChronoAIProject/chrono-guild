@@ -8,6 +8,9 @@ pub mod trace;
 pub mod validate;
 pub mod wire;
 
+/// Fuel shared by input and one start or next invocation of a Guild contract.
+pub const FUEL_PER_CALL: u64 = 25_000_000;
+
 #[cfg(verus_only)]
 use vstd::prelude::*;
 

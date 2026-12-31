@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 
 use crate::{Result, outline, problem, source::PROGRAM};
 
+pub(super) const CALL_LIMITS: Limits = Limits { fuel: guild_contract_kit::FUEL_PER_CALL, ..Limits::CONTRACT };
+
 fn bad() -> Problem {
 	problem(PROGRAM, 1, 1, "example received an invalid turn, reference or order for this outline")
 }
@@ -223,9 +225,22 @@ impl Script<'_> {
 		let mut previous: Option<&StateOutline> = None;
 		loop {
 			let export = if cause == 0 { Export::Start } else { Export::Next };
-			let result = engine
-				.call(module, export, &input, Limits::CONTRACT)
-				.map_err(|e| problem(PROGRAM, 1, 1, format!("example call failed: {e}")))?;
+			let result = engine.call(module, export, &input, CALL_LIMITS).map_err(|e| {
+				if e != program_engine::Error::Steps {
+					return problem(PROGRAM, 1, 1, format!("example call failed: {e}"));
+				}
+				// A trap has no step count. Replay only to measure the cost for
+				// the author. The failed call can never supply a turn.
+				let cost = match engine.call(module, export, &input, Limits::CONTRACT) {
+					Ok(run) => format!("used {} fuel units, limit {} per call", run.steps, CALL_LIMITS.fuel),
+					Err(_) => format!("exceeded the limit of {} fuel units per call", CALL_LIMITS.fuel),
+				};
+				let example = match self.graph.example {
+					Some(ExampleKind::ChangesOnce) => "changes_once",
+					_ => "all_good",
+				};
+				problem(PROGRAM, 1, 1, format!("example {example} {export:?} {cost}"))
+			})?;
 			let Turn { state, orders } = decode_turn(&result.value).ok_or_else(bad)?;
 			let (id, _, _) = decode_state(&state).ok_or_else(bad)?;
 			let phase = self.outline.states.get(id.checked_sub(1).ok_or_else(bad)? as usize).ok_or_else(bad)?;
@@ -297,7 +312,7 @@ pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Re
 		};
 		let result = script.run(engine, module, flag).map_err(|mut p| {
 			if !flag {
-				p.text = format!("with {} false, {}", flags.join(", "), p.text).chars().take(2000).collect();
+				p.text = format!("{}, with {} false", p.text, flags.join(", ")).chars().take(2000).collect();
 			}
 			p
 		})?;

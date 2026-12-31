@@ -376,6 +376,43 @@ fn examples_check_state_and_step_limits() {
 }
 
 #[test]
+fn example_reports_the_cost_of_an_over_budget_call() {
+	use guild_contract_kit::{kit::*, state::*, wire::*};
+	use program_engine::{Export, Limits};
+	let turn = encode_turn(&Turn {
+		state: encode_state(1, rounds(0), Payload::Plain).unwrap(),
+		orders: vec![Order::End { outcome: Outcome::Stopped, of: None }],
+	})
+	.unwrap();
+	let data: String = turn.iter().map(|b| format!("\\{b:02x}")).collect();
+	let wasm = wat::parse_str(format!(
+		r#"(module
+		(memory (export "memory") 1)
+		(data (i32.const 0) "{data}")
+		(func (export "input") (result i32) i32.const 1024)
+		(func (export "start") (param i32) (result i64) (local i32)
+			i32.const 12000000 local.set 1
+			loop local.get 1 i32.const 1 i32.sub local.tee 1 br_if 0 end
+			i64.const {})
+		(func (export "next") (param i32) (result i64) unreachable))"#,
+		(turn.len() as u64) << 32
+	))
+	.unwrap();
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
+	let input = encode_start(&Needs { values: vec![Val::Hidden] }).unwrap();
+	let run = engine.call(&module, Export::Start, &input, Limits::CONTRACT).unwrap();
+	assert_eq!(guild_contract_kit::FUEL_PER_CALL, 25_000_000);
+	assert!(run.steps > guild_contract_kit::FUEL_PER_CALL);
+	let err = examples::examples(&outline::parse(JSON).unwrap(), "", &engine, &module).unwrap_err();
+	assert!(
+		err.text.contains("all_good") && err.text.contains(&run.steps.to_string()) && err.text.contains("25000000"),
+		"{err:?}"
+	);
+	println!("{}", err.text);
+}
+
+#[test]
 fn invalid_step_points_at_the_steps_table() {
 	let p = outline::parse(&JSON.replace("\"role\":\"reader\"", "\"role\":\"stranger\"")).unwrap_err();
 	assert_eq!((p.line, p.column), (6, 3));
@@ -730,7 +767,7 @@ fn only_counted_reviewers_have_to_be_independent() {
 fn replay_guide(version: &ContractVersion, wasm: &[u8]) {
 	use base64::{Engine as _, engine::general_purpose::STANDARD};
 	use guild_contract_kit::{kit::*, wire::*};
-	use program_engine::{Export, Limits};
+	use program_engine::Export;
 	let guide = include_str!("../../../spec/contracts.md");
 	let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
 	let entries: Vec<serde_json::Value> = serde_json::from_str(example).unwrap();
@@ -741,14 +778,14 @@ fn replay_guide(version: &ContractVersion, wasm: &[u8]) {
 	assert_eq!(start["format"], FORMAT_VERSION);
 	assert_eq!(start["module_sha256"], digest(wasm));
 	assert_eq!(start["engine"], serde_json::to_value(engine.identity()).unwrap());
-	assert_eq!(start["limits"], serde_json::to_value(Limits::CONTRACT).unwrap());
+	assert_eq!(start["limits"], serde_json::to_value(examples::CALL_LIMITS).unwrap());
 	let bytes = |i: usize, name: &str| STANDARD.decode(entries[i]["body"][name].as_str().unwrap()).unwrap();
 	let mut input = bytes(0, "needs");
 	let needs = decode_start(&input).unwrap();
 	assert_eq!(needs.values, [Val::Hidden]);
 	let mut export = Export::Start;
 	for i in [1, 3, 5] {
-		let run = engine.call(&module, export, &input, Limits::CONTRACT).unwrap();
+		let run = engine.call(&module, export, &input, examples::CALL_LIMITS).unwrap();
 		let state = bytes(i, "state");
 		let orders = bytes(i, "orders");
 		assert_eq!(run.value, [state.as_slice(), &orders[8..]].concat());
@@ -868,12 +905,12 @@ pub proof fn start_order"#,
 
 fn replay_failed_draft(v: &ContractVersion, wasm: &[u8]) {
 	use guild_contract_kit::{kit::*, state::decode_state, wire::*};
-	use program_engine::{Export, Limits};
+	use program_engine::Export;
 	let engine = Engine::new().unwrap();
 	let module = engine.load(wasm).unwrap();
 	let needs = Needs { values: vec![Val::Hidden] };
 	let call = |export, bytes: Vec<u8>| {
-		decode_turn(&engine.call(&module, export, &bytes, Limits::CONTRACT).unwrap().value).unwrap()
+		decode_turn(&engine.call(&module, export, &bytes, examples::CALL_LIMITS).unwrap().value).unwrap()
 	};
 	let start = call(Export::Start, encode_start(&needs).unwrap());
 	let e = Event { order: OrderNo(1), issued: 1, what: What::Failed };

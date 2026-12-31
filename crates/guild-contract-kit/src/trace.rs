@@ -418,18 +418,18 @@ pub open spec fn merge_permission(m: Model, d: Ids, r: Trace, i: int, q: OrderNo
 		&&& weighing_phase(t.state.phase) == Some(q)
 		&&& t.orders@ == seq![Order::Check { step: d.safe, of: q }]
 		&&& passed_on(m, r.h, d.safe, q, e)
-		// A later pass cannot erase a refusal or a failed run. Match the
-		// issued command and subject even if another step ran it.
-		&&& forall|j: int| 0 <= j < i - 1 ==> {
-			let prev = #[trigger] r.e[j];
-			sent(r.t, j + 1)[prev.order.0 - 1] matches Order::Check { step, of }
-				&& of == q && (m.command)(step) == (m.command)(d.safe)
-				==> prev.what == What::Checked { of: q, passed: true }
-		}
+		&&& green(d, r, i - 1, q)
+		// Count orders, including checks alongside this merge. An alias
+		// for the same command needs its own passing answer too.
+		&&& forall|k: int| 0 <= k < sent(r.t, i + 1).len() &&
+			(#[trigger] sent(r.t, i + 1)[k] matches Order::Check { step, of }
+				&& of == q && (m.command)(step) == (m.command)(d.safe)) ==>
+			exists|j: int| 0 <= j < i && (#[trigger] r.e[j]).order.0 == k + 1
+				&& passed_on(m, r.h, d.safe, q, r.e[j])
 	}
 }
 
-// promise person_where_needed For each merge a person chose “{release}” for the latest change, or no vote was required and every safe check on it passed, including the last.
+// promise person_where_needed For each merge a person chose “{release}” for the latest change, or no vote was required, its gate was green and every safe check on it passed.
 pub open spec fn claim_person_where_needed(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	&&& d.code && d.confirm && d.conditional
@@ -581,6 +581,10 @@ pub open spec fn claim_start_order(m: Model, d: Ids, r: Trace, i: int) -> bool {
 pub open spec fn claim_fresh_gate(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let s = r.t[i].state;
 	let p = r.e.take(i);
+	&&& i > 0 ==> (r.t[i - 1].state.phase matches Phase::Checking(g) ==> {
+		let next = put(g, r.e[i - 1]);
+		!complete(next) ==> s.phase == Phase::Checking(next) && r.t[i].orders@.len() == 0
+	})
 	&&& i > 0 && made(d, r, i - 1) ==>
 		exists|b: Batch| #[trigger] batch(d, r, i, b)
 			&& s.phase == Phase::Checking(blank(b))
@@ -632,7 +636,7 @@ pub open spec fn gate_response(d: Ids, r: Trace, i: int, b: Batch) -> bool {
 	&&& !complete(x) ==> a.len() == 0 && s.phase == Phase::Checking(x)
 	&&& ready(x) ==> if d.confirm && !vote_required(d, r.n) {
 		a == seq![Order::Check { step: d.safe, of: b.of }] && weighing_phase(s.phase) == Some(b.of)
-	} else { a == seq![question(d.vote, b.of)] && s.phase == Phase::Deciding(b.of) }
+	} else { d.yes != 0 && a == seq![question(d.vote, b.of)] && s.phase == Phase::Deciding(b.of) }
 	&&& complete(x) && !ready(x) ==> if old.rounds.used < cap {
 		a.len() == 1 && job(a[0], d.fix) && s.phase is Repairing
 	} else { a == seq![question(d.ask, b.of)] && s.phase is Asking }
@@ -754,6 +758,7 @@ pub open spec fn claim_right_result(m: Model, d: Ids, r: Trace, i: int) -> bool 
 	let o = sent(r.t, i + 1);
 	let p = r.e.take(i);
 	let done = s.phase is Done;
+	&&& done ==> a.len() == 1 && (a[0] matches Order::End { outcome: Outcome::Done, .. })
 	&&& forall|j: int| 0 <= j < a.len() ==>
 		((#[trigger] a[j]) matches Order::End { outcome: Outcome::Done, of } ==> {
 			let q = of->0;

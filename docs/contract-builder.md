@@ -41,8 +41,10 @@ Local records use version 1 and the system actor.
 Use exactly two regular UTF-8 files. The [outline](../contracts/builder/tests/small/outline.json)
 takes at most 32 KiB and the pair at most 96 KiB. Use the field names of
 [Outline](../crates/guild-contract/src/contracts.rs) at every depth. The builder refuses unknown fields.
-Only work steps can have `gives`, up to 30 outputs. If an answer can continue work, name
-that exact option, for example `"options":["No","Yes"],"release":"Yes"`. Omit `release`
+Only work steps can have `gives`, up to 30 outputs. A step can declare at most one
+`commit` output, even if it is optional. Checks use that commit to identify the result.
+If a decision can continue work, name the exact option that does so,
+for example `"options":["No","Yes"],"release":"Yes"`. Omit `release`
 when all answers stop the run. Every decision without `release` needs a role with
 `"person":true`, in any phase. A role cannot list itself in `never`.
 
@@ -73,10 +75,13 @@ in `Order::Decide { step, role, of }`. Use the release option's number in the pr
 and `ids().yes` in the vote proof. Zero means the decision has no release option.
 Only a vote with a release option can support `// promise person_said_yes`.
 No reviewer whose approval counts made or repaired an earlier version.
-The gate in `// promise on_red` must agree with the answers recorded for its batch.
+In `// promise fresh_gate`, stay in Checking and send no new orders while any
+gate answer is pending. In `// promise on_red`, a green gate that asks for a vote
+must offer a release option. The gate must agree with the answers recorded for its batch.
 A negative check or review still counts if the phase stayed in Building.
 Refusal and escalation lead to Stopped with just
 `Order::End { outcome: Outcome::Stopped, of: None }`.
+For `// promise right_result`, enter Done only with a single successful end order.
 
 An outline can include other work steps. If it does, only the library promises
 `outline`, `// promise start_order`, `frontier` and `progress` remain available. The other promises
@@ -117,10 +122,12 @@ answers, including failures, before repairing with all the findings.
 Choose one vote promise. With `// promise person_said_yes`, send a green gate to Deciding.
 With `// promise person_where_needed`, declare a required `yes_no` input named
 **ask_before_merge**. A true value also goes straight to Deciding. A false value
-goes to `Weighing(OrderNo)` for the `safe` command on that version. A pass allows
-the merge. Any other answer, including failure to run, goes to Deciding.
-A later pass cannot restore automatic merge on that change. The vote promise
-checks earlier answers even if the contract omits `// promise on_red`.
+goes to `Weighing(OrderNo)` for the `safe` command on that version. Automatic merge
+requires a green gate on this version and a pass for every safety check on it.
+An open check blocks automatic merge, even one issued alongside the merge.
+Any other answer, including failure to run, goes to Deciding. A later pass cannot
+undo a refusal. A repair needs its own green gate before the safety check.
+The vote promise checks these rules even if the contract omits `// promise on_red`.
 
 Add `// promise confirmed`. After a successful merge, `Confirming(Gate)` orders
 the `deployed` check, then a tester review only on a pass. List the maker, repairer
@@ -238,6 +245,9 @@ assigns export names. Two fresh builds must agree byte for byte.
 
 The [example host](../crates/contract-builder/src/examples.rs) loads the module in the
 [engine](decisions/0014-program-engine.md) and uses the [shared format](decisions/0015-contract-kit.md).
+Each call to `start` or `next`, including `input`, gets 25,000,000 fuel units.
+Going over budget refuses the build. The builder can repeat the call once at the
+engine ceiling to report its cost. It discards the result.
 Answers follow issue order. Work supplies sample values, checks pass, reviews approve
 and decisions choose the release option or the first option when all answers stop.
 The second run asks for changes on the first review. The host checks each answer

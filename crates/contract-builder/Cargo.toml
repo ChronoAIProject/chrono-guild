@@ -28,3 +28,4 @@ verus_syn = { version = "=0.0.0-2026-12-06-0432", features = ["visit"] }
 [dev-dependencies]
 base64 = "0.23"
 wasmparser = { version = "=0.228.0", default-features = false }
+wat = { version = "=1.255.0", default-features = false }

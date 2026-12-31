@@ -44,8 +44,10 @@ A partial batch waits. A negative answer makes the completed gate red.
 
 A vote names the latest successful work result. Its `release` option supplies the
 choice number and its label appears in the promise. With conditional voting, an
-explicit false input and a passing safety check on that same result can replace the
-vote. A negative answer or a failure to run `safe` rules out automatic merge for
+explicit false input allows automatic merge after a green gate on that same result.
+Every safety order for the result through the merge batch must already have passed.
+This includes other steps that use the same command. A negative answer or a
+failure to run `safe` rules out automatic merge for
 that change, even if a later check passes. This is part of `// promise person_where_needed`
 even without `// promise on_red`. Ask a person, repair and run a fresh gate, or stop.
 
@@ -59,6 +61,9 @@ The rank bounds answers and orders. It puts no limit on waiting time.
 
 ## Format 1
 
+The builder and service use the [kit](../../crates/guild-contract-kit/src/lib.rs)
+constant `FUEL_PER_CALL` for each turn. The budget of 25,000,000 units covers
+`input` and one call to `start` or `next` together.
 Use the [codec](../../crates/guild-contract-kit/src/wire.rs) for every call.
 The [engine](0014-program-engine.md) writes the input into the module's memory at
 `input()`. Pass the byte length to `start` or `next`. The result packs the byte length

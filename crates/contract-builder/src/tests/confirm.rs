@@ -5,7 +5,7 @@ use guild_contract_kit::{
 	validate::{Limits as TurnLimits, check_answer, check_turn},
 	wire::{decode_turn, encode_next, encode_start},
 };
-use program_engine::{Export, Limits, Module};
+use program_engine::{Export, Module};
 
 const CONFIRM: &str = include_str!("../../../../contracts/builder/tests/confirm/outline.json");
 
@@ -125,7 +125,7 @@ enum Reply {
 impl Run<'_> {
 	fn turn(&mut self, bytes: Vec<u8>, expected: &[u32]) {
 		let export = if self.state.is_empty() { Export::Start } else { Export::Next };
-		let output = self.engine.call(self.module, export, &bytes, Limits::CONTRACT).unwrap();
+		let output = self.engine.call(self.module, export, &bytes, examples::CALL_LIMITS).unwrap();
 		let Turn { state, orders } = decode_turn(&output.value).unwrap();
 		let (id, rounds, _) = decode_state(&state).unwrap();
 		if let Some((old, _, _)) = decode_state(&self.state)
