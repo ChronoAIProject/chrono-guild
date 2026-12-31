@@ -1047,6 +1047,8 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 		creator_ref: None,
 		follows_id: None,
 		checks_id: f.checks,
+		blocker_failed: None,
+		on_failure: None,
 		review,
 		due_at: None,
 		not_before: None,

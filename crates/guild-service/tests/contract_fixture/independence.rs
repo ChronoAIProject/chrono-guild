@@ -1,7 +1,7 @@
 use super::*;
 use guild_client::contract::runtime::{AgentQuery, RuntimeVisibility, StartFor, StartObstacle, UpdateRuntime};
 
-fn route(o: &Office, n: usize) -> AnswerAsk {
+pub(super) fn route(o: &Office, n: usize) -> AnswerAsk {
 	let assignee = Assignee::Agent(o.agents[n].id.clone());
 	AnswerAsk { answer: Answer::Routing { assignee, note: String::new() }, usage: None }
 }
@@ -39,7 +39,7 @@ async fn a_routed_review_rules_out_a_part_of_the_other_review() -> Outcome {
 	guild.clean().await
 }
 
-async fn draft_apart(led: bool) -> Outcome<(Guild, Office, WorkItem)> {
+pub(super) async fn draft_apart(led: bool) -> Outcome<(Guild, Office, WorkItem)> {
 	let (guild, o) = setup(1).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
 	let mut spec = steps();

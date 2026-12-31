@@ -501,6 +501,24 @@ fn contracts_have_one_event_and_three_person_only_changes() {
 }
 
 #[test]
+fn work_without_failure_policies_keeps_the_original_defaults() {
+	let body = br#"{"title":"Check","goal":"Read the result"}"#;
+	let create = parse::<CreateWorkItem>(body).unwrap();
+	let template = parse::<WorkTemplate>(body).unwrap();
+	for request in [serde_json::to_value(create).unwrap(), serde_json::to_value(template).unwrap()] {
+		assert!(request.get("blocker_failed").is_none() && request.get("on_failure").is_none());
+	}
+	let schema = schema_for!(WorkItem).to_value();
+	let old = sample(&schema, &schema, false);
+	assert!(old.get("blocker_failed").is_none() && old.get("on_failure").is_none());
+	let item: WorkItem = serde_json::from_value(old).unwrap();
+	assert_eq!((item.blocker_failed, item.on_failure), (BlockerFailed::Ask, OnFailure::Ask));
+	let failure = br#"{"failure":{"code":"lost","message":"No result"}}"#;
+	assert!(!parse::<Fail>(failure).unwrap().retryable);
+	assert!(parse::<Release>(b"{}").unwrap().counts);
+}
+
+#[test]
 fn an_unknown_request_field_is_refused_at_any_depth() {
 	let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
 	let good = json!({
@@ -855,6 +873,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
+		BlockerFailed OnFailure
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState

@@ -159,6 +159,7 @@ pub struct Cx<'a> {
 	pub(crate) taken_away: usize,
 	/// How many heard in this transaction that what they wait for is closed.
 	pub(crate) told_waiting: usize,
+	pub(crate) waiting_bytes: usize,
 	/// The counts of the period that this transaction has read.
 	pub(crate) meters: BTreeMap<String, MeterDoc>,
 	/// Runs that end with this transaction.
@@ -249,6 +250,7 @@ impl<'a> Cx<'a> {
 			checked_trees: BTreeMap::new(),
 			taken_away: 0,
 			told_waiting: 0,
+			waiting_bytes: 0,
 			meters: BTreeMap::new(),
 			ended: vec![],
 			events: vec![],

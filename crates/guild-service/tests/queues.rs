@@ -316,7 +316,7 @@ enum Heard {
 
 impl Waiting {
 	/// The first of two agents has the blockers.
-	async fn new(blockers: usize, items: usize, size: usize) -> Outcome<Self> {
+	async fn new(blockers: usize, items: usize, size: usize, blocker_failed: Option<BlockerFailed>) -> Outcome<Self> {
 		let line = Line::to(mongodb_port()).await?;
 		let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
 		let guild = Guild::with(2, vec![("GUILD_MONGODB_URL", url)]).await?;
@@ -324,6 +324,7 @@ impl Waiting {
 		let office = Office::open_as(people, Delivery::Stream, 2, 9).await?;
 		let blockers = few_at_a_time((0..blockers).map(|_| office.assign(0))).await?;
 		let task = CreateWorkItem {
+			blocker_failed,
 			blocked_by: blockers.iter().map(|item| item.id.clone()).collect(),
 			input: (size > 0).then(|| json!("x".repeat(size))),
 			..office.task(1)
@@ -388,7 +389,7 @@ impl Waiting {
 async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
 	// The second time they are few, and each is large.
 	for (many, size) in [(MANY, 0), (40, 60_000)] {
-		let waiting = Waiting::new(1, many, size).await?;
+		let waiting = Waiting::new(1, many, size, None).await?;
 		let Waiting { office, items, .. } = &waiting;
 		let (id, last) = (&office.workspace.id, items.last().unwrap());
 		let held = waiting.hold(0).await?;
@@ -416,7 +417,7 @@ async fn many_that_wait_for_one_start_part_after_part() -> Outcome {
 /// Nothing is lost and nothing comes twice if the replicas die between two parts, and it does not matter who goes on.
 #[tokio::test(flavor = "multi_thread")]
 async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
-	let mut waiting = Waiting::new(1, MANY, 0).await?;
+	let mut waiting = Waiting::new(1, MANY, 0, None).await?;
 	let held = waiting.hold(0).await?;
 	waiting.line.hold(NEXT_PART);
 	waiting.complete(&held).await?;
@@ -440,7 +441,7 @@ async fn those_who_still_wait_after_a_crash_start_once() -> Outcome {
 /// The second blocker closes while many have not heard of the first one.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_hears_of_two_blockers_one_after_the_other() -> Outcome {
-	let waiting = Waiting::new(2, MANY, 0).await?;
+	let waiting = Waiting::new(2, MANY, 0, None).await?;
 	let held = [waiting.hold(0).await?, waiting.hold(1).await?];
 	waiting.line.hold(NEXT_PART);
 	waiting.complete(&held[0]).await?;
@@ -458,7 +459,7 @@ async fn each_hears_of_two_blockers_one_after_the_other() -> Outcome {
 /// It ends without a result, so a person decides about each that waits for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn many_that_wait_in_vain_each_get_one_decision() -> Outcome {
-	let waiting = Waiting::new(1, MANY, 0).await?;
+	let waiting = Waiting::new(1, MANY, 0, None).await?;
 	let (id, person) = (&waiting.office.workspace.id, &waiting.office.person);
 	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
 	waiting.line.hold(NEXT_PART);
@@ -479,7 +480,7 @@ async fn many_that_wait_in_vain_each_get_one_decision() -> Outcome {
 #[tokio::test(flavor = "multi_thread")]
 async fn those_who_missed_the_first_end_hear_of_the_second_once() -> Outcome {
 	const FIRST_PART: usize = 100;
-	let waiting = Waiting::new(1, FIRST_PART + 10, 0).await?;
+	let waiting = Waiting::new(1, FIRST_PART + 10, 0, None).await?;
 	let Waiting { office, items, blockers, .. } = &waiting;
 	let (id, person) = (&office.workspace.id, &office.person);
 	let held = waiting.hold(0).await?;
@@ -501,4 +502,88 @@ async fn those_who_missed_the_first_end_hear_of_the_second_once() -> Outcome {
 	}
 	check_records(&waiting.guild).await?;
 	waiting.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_blocker_cancels_its_dependents_in_batches() -> Outcome {
+	let waiting = Waiting::new(1, MANY, 0, Some(BlockerFailed::Cancel)).await?;
+	let (id, person) = (&waiting.office.workspace.id, &waiting.office.person);
+	let run = waiting.hold(0).await?;
+	let failure = Failure { code: "no_result".into(), message: "No result".into() };
+	waiting.line.hold(NEXT_PART);
+	waiting.office.worker(0).fail_run(&run, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	assert_eq!(waiting.last().await?, [Hold::Blocked]);
+	waiting.line.hold(Stall::Nothing);
+	waiting.all_heard().await?;
+	let query = WorkItemQuery { status: Some(Status::Canceled), limit: Some(200), ..Default::default() };
+	let first = person.list_work_items(id, &query).await?;
+	let more = WorkItemQuery { cursor: first.next_cursor, ..query };
+	assert_eq!(first.items.len() + person.list_work_items(id, &more).await?.items.len(), MANY);
+	assert!(waiting.guild.all("asks").await?.is_empty());
+	check_records(&waiting.guild).await?;
+	waiting.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chain_of_cancellations_shares_one_batch_per_transaction() -> Outcome {
+	for (length, size) in [(MANY, 0), (60, 60_000)] {
+		let waiting = Waiting::new(1, 0, 0, None).await?;
+		let Waiting { office, guild, blockers, .. } = &waiting;
+		let (id, person) = (&office.workspace.id, &office.person);
+		let mut last = blockers[0].clone();
+		let mut task = CreateWorkItem {
+			blocker_failed: Some(BlockerFailed::Cancel),
+			input: (size > 0).then(|| json!("x".repeat(size))),
+			..office.task(1)
+		};
+		let mut previous = BTreeMap::new();
+		for _ in 0..length {
+			task.blocked_by = vec![last.id];
+			let dependent = person.create_work_item(id, &task, &random()).await?;
+			previous.insert(dependent.id.clone(), last.key);
+			last = dependent;
+		}
+		let run = waiting.hold(0).await?;
+		let failure = Failure { code: "no_result".into(), message: "No result".into() };
+		waiting.line.hold(NEXT_PART);
+		office.worker(0).fail_run(&run, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+		let items = guild.data().await?.collection::<Document>("work_items");
+		let canceled = async || items.count_documents(doc! { "i.status": "canceled" }).await;
+		let first = canceled().await?;
+		if size == 0 {
+			assert_eq!(first, 100);
+		} else {
+			assert!(
+				(1..=(2_u64 << 20).div_ceil(size as u64)).contains(&first),
+				"{first} large items in the first transaction"
+			);
+		}
+		assert_eq!(person.get_work_item(id, last.id.as_str()).await?.holds, [Hold::Blocked]);
+		waiting.line.hold(Stall::Nothing);
+		until("the whole chain closed", 60, async || Ok((canceled().await? == length as u64).then_some(()))).await?;
+		waiting.all_heard().await?;
+		let actor = &office.agents[0].id;
+		let mut events = BTreeMap::new();
+		for doc in guild.all("events").await? {
+			let event: Event = serde_json::from_value(doc["event"].clone())?;
+			if let EventBody::WorkItemMoved(moved) = event.body
+				&& moved.cause == Cause::Cancel
+			{
+				assert_eq!(event.actorid.as_deref(), Some(actor.as_str()));
+				assert!(events.insert(moved.work_item.id, event.sequence).is_none());
+			}
+		}
+		for doc in guild.all("history").await? {
+			if doc["entry"]["change"]["cause"] == "cancel" {
+				let item: WorkItemId = serde_json::from_value(doc["work_item_id"].clone())?;
+				let entry: HistoryEntry = serde_json::from_value(doc["entry"].clone())?;
+				assert_eq!(entry.actor, Actor::Agent(actor.clone()));
+				assert_eq!(events.remove(&item), Some(entry.sequence));
+				assert!(entry.note.unwrap().contains(&previous.remove(&item).unwrap()));
+			}
+		}
+		assert!(previous.is_empty() && events.is_empty());
+		waiting.guild.clean().await?;
+	}
+	Ok(())
 }

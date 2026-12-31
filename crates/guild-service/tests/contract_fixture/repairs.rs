@@ -258,8 +258,7 @@ async fn a_result_with_two_commits_can_end_a_run() -> Outcome {
 	guild.clean().await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_step_over_budget_can_be_accepted_as_the_original_worker() -> Outcome {
+async fn over_budget(end: bool) -> Outcome<(Guild, Office, WorkItem, AskId, Held)> {
 	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let ceilings = Limits { max_spend_micros_per_period: Some(100), ..Default::default() };
@@ -273,19 +272,34 @@ async fn a_step_over_budget_can_be_accepted_as_the_original_worker() -> Outcome 
 	p.approve_contract(id, &cid, 1, &wanted).await?;
 	let root = p.start_contract(id, &cid, &start(3), &random()).await?;
 	let worker = o.worker(2);
-	let run = take(&worker, &children(&o, &root.id).await?[0]).await?;
+	let step = children(&o, &root.id).await?.remove(0);
+	if end {
+		guild
+			.edit("work_items", &format!("{id}/{}", step.id), |doc| {
+				doc["item"]["on_failure"] = json!("end");
+			})
+			.await?;
+	}
+	let run = take(&worker, &step).await?;
 	let mut result = draft();
 	result.usage = Some(Usage { spend_micros: 120, ..Default::default() });
 	let item = worker.submit_run(&run, &result, &random()).await?;
 	let Some(WaitFor::Decision { ask_id }) = item.waiting_for else { panic!() };
+	Ok((guild, o, step, ask_id, run))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_over_budget_can_be_accepted_as_the_original_worker() -> Outcome {
+	let (guild, o, step, ask_id, run) = over_budget(false).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
 	let answer = Answer::Decision { choice: Choice::Accept, assignee: None, note: String::new() };
 	p.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
-	assert_eq!(p.get_contract_run(id, &root.id).await?.state, ContractRunState::Done);
-	let graph = p.get_contract_graph(id, &root.id).await?;
+	assert_eq!(p.get_contract_run(id, &step.root_id).await?.state, ContractRunState::Done);
+	let graph = p.get_contract_graph(id, &step.root_id).await?;
 	assert!(
 		matches!(&graph.nodes[1].evidence,Some(Evidence::Work{by:Some(Party::Agent(a)),run_id:Some(r),..}) if a==&o.agents[2].id && r==&run.run_id)
 	);
-	follows(&o, &root.id).await?;
+	follows(&o, &step.root_id).await?;
 	guild.clean().await
 }
 

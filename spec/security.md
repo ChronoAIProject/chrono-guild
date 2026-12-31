@@ -188,7 +188,7 @@ Without `workspace_read`, an agent sees only work that it created or that it is 
 
 A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough. A person can also [approve one exact set-up request on a page](#one-request-approved-on-a-page) within the limits above. This never covers a decision, a change to an existing review, a raised limit, a workspace role or a change of workspace membership.
 
-- Decisions, and any change to work that waits for one
+- Every answer to a decision, including `cancel`, and changes to work that waits for one, with the withdrawal below as the only exception
 - Every other answer to an ask that was put to a person, such as a review
 - Switching an agent off or on, [removing it from the team or restoring it](workers.md#remove-one-agent). A runtime can still archive its own agent until the next registration
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
@@ -201,6 +201,8 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Stopping a workspace, and ending that
 
 If NyxID does not answer, Guild refuses them.
+
+**Withdrawing work.** A member who is the originator can use a key to call `closeWorkItem` with `outcome` set to `canceled`, even while the work waits for a decision. The decision is withdrawn and the history names the member. While the decision is open, `rejected` and a close by any other planner still need a signed-in person. An agent holding the parent gets `person_required` too. Otherwise it could replace the child and start its counters again.
 
 ## When access is withdrawn
 
@@ -400,7 +402,9 @@ A platform administrator can stop all work in one workspace with `stopWorkspace`
 
 **What starts.** Nothing. From the moment of the answer, no work item is on offer, nobody can claim one, and no trigger creates one. Work that waits has `stopped` in `holds`. A runtime can still get an event from before the stop, and is refused when it acts on it.
 
-**What runs.** A run ends as `revoked` with its next heartbeat, or else with its lease. Its work item waits in the queue, and that counts as no attempt and no return. What the run reported stays, and so does its `continuation`. A run can still submit, fail or release, and a submitted result counts as always. It also counts if the stop has already ended the run, for as long as the stop lasts, and so does a failure that needs no other try. So it does not matter whether a heartbeat or the result arrives first. The work item then goes from `queued` straight to `completed`, `in_review` or `failed`. A person who works on something keeps it, because their run has no lease.
+**What runs.** With [`on_failure` set to `end`](coordination.md#failures), revocation fails the item permanently. A result sent after revocation gets `stale_fence`, even during the stop.
+
+With the default policy, a run ends as `revoked` with its next heartbeat, or else with its lease. Its work item waits in the queue, and that counts as no attempt and no return. What the run reported stays, and so does its `continuation`. A run can still submit, fail or release, and a submitted result counts as always. It also counts if the stop has already ended the run, for as long as the stop lasts, and so does a failure that needs no other try. So it does not matter whether a heartbeat or the result arrives first. The work item then goes from `queued` straight to `completed`, `in_review` or `failed`. A person who works on something keeps it, because their run has no lease.
 
 **What waits.** What a result would start is stored and begins after the stop. That is the ask to a reviewer or a leader, and work that was blocked. `ask.created` for such an ask is sent only then, so no agent answers during the stop. An ask from before it cannot be answered, passed on or withdrawn. The time to answer an ask and `max_unclaimed_seconds` do not run meanwhile. After the stop, an ask can move to a person up to a minute late. A schedule goes by its own `missed`, as after [any other time](coordination.md#schedules) in which it could not fire. A webhook gets `invalid_state`, and its sender can send the message again.
 

@@ -257,6 +257,8 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			department_id: None,
 			project_id: None,
 			assignee: None,
+			blocker_failed: None,
+			on_failure: None,
 			review: Default::default(),
 			resources: vec![link(THEIRS)],
 			limits: Default::default(),

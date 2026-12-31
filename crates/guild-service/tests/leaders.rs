@@ -728,6 +728,47 @@ async fn what_a_lead_does_not_answer_goes_to_the_person_it_is_meant_for() -> Out
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_keeps_the_route_for_questions_after_a_claim() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2, Limits::default()).await?;
+	let (id, person, leader) = (&office.workspace.id, contact(&office), agent(&office, 1));
+	let team = led_by(&office, &leader, Routing::Open).await?;
+	through_a_lead(&office).await?;
+	for policy in [OnFailure::Ask, OnFailure::End] {
+		for direct in [true, false] {
+			let item = create(&office, |task| {
+				task.on_failure = Some(policy);
+				task.department_id = Some(team.id.clone());
+				if !direct {
+					task.assignee = Some(team.id.clone().into());
+				}
+			})
+			.await?;
+			let run = take(&office, 0, &item).await?;
+			let held = Held::from(&run);
+			let caller = office.worker(0).during(&held);
+			let expected = if direct { (person.clone(), None) } else { (leader.clone(), Some(person.clone())) };
+			let check = async |worker: &Client| -> Outcome {
+				let (to, meant_for, _, _) = way(question(&office, worker, &item, &person).await?);
+				assert_eq!((to, meant_for), expected, "{policy:?}, direct={direct}");
+				Ok(())
+			};
+			check(&caller).await?;
+			if policy == OnFailure::Ask {
+				let change = UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() };
+				let now = read(&office, &item).await?;
+				office.person.update_work_item(id, &item.id, now.revision, &change, &random()).await?;
+			}
+			let pause =
+				Pause { until: WaitFor::Children { or_failed: false }, continuation: Some("next".into()), usage: None };
+			office.worker(0).pause_run(&held, &pause, &random()).await?;
+			check(&hold(&office, 0, &item).await?).await?;
+		}
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoever_leads_or_works_for_that_person_asks_them_at_once() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 4, Limits { max_runs_per_period: Some(99), ..Default::default() }).await?;

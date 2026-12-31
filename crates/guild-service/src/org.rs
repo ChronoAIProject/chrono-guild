@@ -10,7 +10,7 @@ use guild_contract::{
 	event::*,
 	ids::*,
 	inbox::{Me, Membership, OwnerChange},
-	lifecycle::Cause,
+	lifecycle::{Cause, Status},
 	org::*,
 	runtime::*,
 	work::*,
@@ -34,6 +34,7 @@ use crate::{
 	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
+	work::open_decision,
 };
 
 /// More than any person looks through.
@@ -382,13 +383,17 @@ impl Cx<'_> {
 	}
 
 	pub async fn take_away(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
-		if item.item.step.is_some() {
-			// An earlier removal in this batch may have ended the run
-			// and closed the other open orders.
-			if item.item.status.is_terminal() {
-				return Ok(());
-			}
-			if let Some(department) = self.step_department(&item.item).await? {
+		if item.item.status.is_terminal() {
+			return Ok(());
+		}
+		let keep = item.must_keep_holder();
+		let can_accept = keep
+			&& item.item.result.is_some()
+			&& (item.item.status == Status::InReview || open_decision(&item.item).is_some());
+		// A claimed order with `end` cannot return to its department.
+		// Only a result already awaiting approval may outlive its holder.
+		if item.item.step.is_some() && !can_accept {
+			if !keep && let Some(department) = self.step_department(&item.item).await? {
 				if item.item.run_id.is_some() {
 					self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
 				}
@@ -396,7 +401,7 @@ impl Cx<'_> {
 				self.set_assignee(&mut item, Some(department)).await?;
 				item.given_by = giver;
 				item.back = Some(Back { declined_reason: None, unclaimed: true });
-				if item.item.status == guild_contract::lifecycle::Status::Waiting {
+				if item.item.status == Status::Waiting {
 					if item.item.result.take().is_some() {
 						boxed(|| self.pending_step(&item, None)).await?;
 					}
@@ -404,13 +409,21 @@ impl Cx<'_> {
 				}
 				return self.go(&mut item, Cause::Reassign, Some(why.into())).await;
 			}
-			if item.item.status == guild_contract::lifecycle::Status::Waiting {
+			if !keep && item.item.status == Status::Waiting {
 				self.go(&mut item, Cause::Resume, None).await?;
 			}
 			item.item.failure = Some(Failure { code: "assignee_gone".into(), message: why.into() });
 			return boxed(|| self.close(item, Cause::PermanentFailure, Some(why.into()))).await;
 		}
-		let router = self.router_for(&item.item).await?;
+		let router = if keep {
+			if !can_accept {
+				return boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
+			}
+			None
+		} else {
+			self.router_for(&item.item).await?
+		};
+		item.claimed_as = None;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
 		boxed(|| self.workers_changed(&item, None)).await?;
 		if router.is_some() {
@@ -430,6 +443,10 @@ impl Cx<'_> {
 
 	/// Ends a run on work that was given to a department, so someone else there can take it.
 	pub async fn interrupt(&mut self, mut item: ItemDoc, why: &str) -> Result<(), Fault> {
+		// Ending a parent may already have canceled this child in the same batch.
+		if item.item.status.is_terminal() {
+			return Ok(());
+		}
 		self.end_run(&mut item, RunState::Revoked, |_| {}).await?;
 		self.again(&mut item, Cause::Restart, false, Some(why.to_owned())).await
 	}
@@ -927,6 +944,9 @@ pub async fn seat(
 	member_changed(cx, &member, fields).await?;
 	cx.recheck_teams_of(member.id.as_str()).await?;
 	if worked != (member.role >= Role::Member) {
+		if worked {
+			cx.recheck_queue_of(member.id.as_str()).await?;
+		}
 		cx.recheck_agents_of(&member.id).await?;
 	}
 	Ok(member)
@@ -1195,10 +1215,8 @@ pub async fn put_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let runtime = within(&cx.workspace_id(), &doc.connection.runtime_id);
 		let runs: Vec<RunDoc> = cx.tx.find(Query::default().is("active_runtime", runtime)).await?;
 		for run in runs {
-			let mut item = cx.item(&run.run.work_item_id).await?;
-			cx.end_run(&mut item, RunState::Revoked, |_| {}).await?;
-			let why = "The runtime may no longer work here.";
-			cx.again(&mut item, Cause::Restart, false, Some(why.into())).await?;
+			let item = cx.item(&run.run.work_item_id).await?;
+			boxed(|| cx.interrupt(item, "The runtime may no longer work here.")).await?;
 		}
 	}
 	for agent in cx.runtime_agents(&doc.connection.runtime_id).await? {

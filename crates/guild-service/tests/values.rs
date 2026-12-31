@@ -312,6 +312,83 @@ fn department(office: &Office, name: &str, leader: usize, routing: Routing) -> C
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_refuses_incompatible_values_without_disturbing_the_active_run() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let item = create(&office, |task| task.assignee = to(&office, 0)).await?;
+	let held = take(&office, 0, &item).await?;
+	let before = read(&office, &item).await?;
+	let change =
+		UpdateWorkItem { on_failure: Some(OnFailure::End), expected_values: Some(amount()?), ..Default::default() };
+	let edit =
+		office.person.update_work_item(&office.workspace.id, &item.id, before.revision, &change, &random()).await;
+	assert_eq!(code(edit), Some(ErrorCode::InvalidState));
+	assert_eq!(read(&office, &item).await?, before);
+	assert_eq!(submit(&office, 0, &held, None).await?.status, Status::Completed);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_checks_required_values_in_the_same_edit_and_on_return() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let pool = person.create_department(id, &department(&office, "Pool", 0, Routing::Open), &random()).await?.id;
+	let item = create(&office, |task| task.assignee = Some(pool.into())).await?;
+	let held = take(&office, 0, &item).await?;
+	let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
+	let pause = Pause { until, continuation: Some("next".into()), usage: None };
+	office.worker(0).pause_run(&held, &pause, &random()).await?;
+	let paused = read(&office, &item).await?;
+	let change =
+		UpdateWorkItem { on_failure: Some(OnFailure::End), expected_values: Some(amount()?), ..Default::default() };
+	let patch = async |item: &WorkItem, change: &UpdateWorkItem| {
+		person.update_work_item(id, &item.id, item.revision, change, &random()).await
+	};
+	assert_eq!(code(patch(&paused, &change).await), Some(ErrorCode::InvalidState));
+	assert_eq!(read(&office, &item).await?, paused);
+	let resume = Resume { run_id: None, note: String::new() };
+	person.resume_work_item(id, &item.id, &resume, &random()).await?;
+	update(&office, &item, amount()?).await?;
+	let queued = read(&office, &item).await?;
+	let policy = UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() };
+	assert_eq!(code(patch(&queued, &policy).await), Some(ErrorCode::InvalidState));
+	assert_eq!(read(&office, &item).await?, queued);
+	assert_eq!(code(take(&office, 0, &item).await), Some(ErrorCode::NotClaimable));
+	take(&office, 1, &item).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_failure_end_skips_a_revision_decision_when_the_holder_lost_value_support() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild).await?;
+	let id = &office.workspace.id;
+	let reviewer = Party::Agent(office.agents[2].id.clone());
+	let expected = amount()?;
+	let item = create(&office, |task| {
+		task.expected_values = expected;
+		task.on_failure = Some(OnFailure::End);
+		task.review = ReviewPolicy::Reviewer { reviewer: reviewer.clone() };
+		task.limits.max_revisions = Some(1);
+	})
+	.await?;
+	let held = take(&office, 1, &item).await?;
+	let result = submit(&office, 1, &held, Some(json!({"values": {"amount": 12}}))).await?;
+	let review = open_ask(&office, &item).await?;
+	assert_eq!(review.to, reviewer);
+	supports(&office, 1, &[]).await?;
+	let answer = Answer::Review { verdict: Verdict::RequestChanges, feedback: "Check the total".into() };
+	office.worker(2).answer_ask(id, &review.id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	let back = read(&office, &item).await?;
+	assert_eq!(back.status, Status::Failed);
+	assert_eq!(back.result, result.result);
+	let query = AskQuery { work_item_id: Some(item.id), state: Some(AskState::Open), ..Default::default() };
+	assert!(office.person.list_asks(id, &query).await?.items.is_empty());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn departments_leaders_and_triggers_keep_to_it() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild).await?;

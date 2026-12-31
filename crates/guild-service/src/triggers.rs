@@ -97,6 +97,8 @@ fn work(template: WorkTemplate, input: Option<Value>) -> CreateWorkItem {
 		creator_ref: None,
 		follows_id: None,
 		checks_id: None,
+		blocker_failed: template.blocker_failed,
+		on_failure: template.on_failure,
 		review: template.review,
 		due_at: None,
 		not_before: None,
@@ -411,10 +413,12 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		role.clone_from(kept);
 	}
-	if let Some(template) = &mut wanted.template
-		&& template_department(template) == template_department(old)
-	{
-		crate::review::keep_role(&mut template.review, &old.review, &sent["template"]["review"]);
+	if let Some(template) = &mut wanted.template {
+		template.blocker_failed = template.blocker_failed.or(old.blocker_failed);
+		template.on_failure = template.on_failure.or(old.on_failure);
+		if template_department(template) == template_department(old) {
+			crate::review::keep_role(&mut template.review, &old.review, &sent["template"]["review"]);
+		}
 	}
 	drop(sent);
 	if let Some(template) = &wanted.template

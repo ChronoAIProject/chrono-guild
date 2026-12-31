@@ -143,6 +143,8 @@ async fn nobody_can_choose_it() -> Outcome {
 		department_id: None,
 		project_id: None,
 		assignee: Some(assignee),
+		blocker_failed: None,
+		on_failure: None,
 		review: Default::default(),
 		resources: vec![],
 		limits: Default::default(),

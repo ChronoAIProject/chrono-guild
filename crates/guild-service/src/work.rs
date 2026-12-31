@@ -247,6 +247,8 @@ impl Cx<'_> {
 			assignee: item.assignee.clone(),
 			originator: item.originator.clone(),
 			priority: item.priority,
+			blocker_failed: item.blocker_failed,
+			on_failure: item.on_failure,
 			creator_ref: None,
 			closed: item.status.is_terminal(),
 		}
@@ -366,9 +368,24 @@ impl Cx<'_> {
 		if holds != next_work.held || (holds && run.as_ref().is_some_and(|run| run.fence.0 != next_work.fence)) {
 			return Err(Fault::Internal("the run does not fit the next step of its work item".into()));
 		}
+		// Named workers already count before they claim, and a run keeps them on the list after completion.
+		let changed = match &doc.item.assignee {
+			Some(Assignee::Department { .. }) => cause == Cause::Claim,
+			Some(who) => {
+				from.is_terminal() != to.is_terminal()
+					&& run.as_ref().is_none_or(|r| party_id(&r.holder) != assignee_id(who))
+			}
+			None => false,
+		};
 		let closed_at = self.time_in_order();
 		if let Some(run) = &run {
 			doc.note_run(&run.holder, run.started_at, run.state);
+			if cause == Cause::Claim && !doc.must_keep_holder() {
+				doc.claimed_as.clone_from(&doc.item.assignee);
+				if doc.item.on_failure == OnFailure::End {
+					doc.item.assignee = Some(assignee_of(&run.holder));
+				}
+			}
 		}
 		let item = &mut doc.item;
 		item.status = to;
@@ -416,15 +433,6 @@ impl Cx<'_> {
 		}
 		self.tx.put(doc).await?;
 		self.recheck.insert(crate::store::Doc::key(doc));
-		// Named workers already count before they claim, and a run keeps them on the list after completion.
-		let changed = match &doc.item.assignee {
-			Some(Assignee::Department { .. }) => cause == Cause::Claim,
-			Some(who) => {
-				from.is_terminal() != to.is_terminal()
-					&& run.as_ref().is_none_or(|r| party_id(&r.holder) != assignee_id(who))
-			}
-			None => false,
-		};
 		let changed_holder = cause == Cause::Claim || (from == Status::Working && !next_work.held);
 		if changed || (doc.item.step.is_some() && changed_holder) {
 			boxed(|| self.workers_changed(doc, run.as_deref())).await?;
@@ -557,6 +565,66 @@ impl Cx<'_> {
 		doc.item.status == Status::Waiting && doc.wake_ms.is_some_and(|wake| wake <= self.now_ms())
 	}
 
+	async fn assignee_problem(&mut self, doc: &ItemDoc) -> Result<Option<&'static str>, Fault> {
+		let Some(assignee) = &doc.item.assignee else { return Ok(None) };
+		Ok(match assignee {
+			Assignee::Department { .. } => None,
+			Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
+				Some("The agent only gives work now and takes none.")
+			}
+			_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
+				Some("The agent returns text only, and this work requires a value.")
+			}
+			_ if self.who_did(doc.item.checks_id.as_ref()).await?.contains(assignee_id(assignee)) => {
+				Some("The assignee worked on what this work checks.")
+			}
+			_ => None,
+		})
+	}
+
+	pub async fn holder_can_return(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		if self.assignee_problem(doc).await?.is_some() {
+			return Ok(false);
+		}
+		let holder = match &doc.item.assignee {
+			Some(Assignee::Member(id)) if self.works_here(id).await? => Party::Member(id.clone()),
+			Some(Assignee::Agent(id)) => {
+				let agent = self.agent(id).await?.agent;
+				if agent.state == AgentState::Archived
+					|| !self.has_runtime(&agent).await?
+					|| !self.owner_works(&agent).await?
+					|| !self.may_do(&agent, doc).await?
+				{
+					return Ok(false);
+				}
+				Party::Agent(id.clone())
+			}
+			_ => return Ok(false),
+		};
+		let (reviewers, step) = self.reviewers_and_step(&doc.item.review, doc.item.parent_id.as_ref()).await?;
+		if reviewers.contains(party_id(&holder)) {
+			return Ok(false);
+		}
+		if step.is_some() || doc.item.step.is_some() {
+			let excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
+			if !excluded.allows(self, &holder).await? {
+				return Ok(false);
+			}
+		}
+		// If a leader named this holder, the claim names the worker but
+		// the order still requires the approved department and role.
+		let approved = self.step_assignment(&doc.item).await?;
+		let Some(Assignee::Department { id, role }) = approved.as_ref().or(doc.claimed_as.as_ref()) else {
+			return Ok(true);
+		};
+		let department = self.department(id).await?.department;
+		Ok(department.state == Lifecycle::Active
+			&& match role {
+				Some(role) => self.who_has(id, role).await?.contains(&holder),
+				None => department.members.contains(&holder),
+			})
+	}
+
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
 		if doc.item.contract.is_some() {
 			if doc.wake_ms.is_some_and(|at| at <= self.now_ms()) {
@@ -570,41 +638,39 @@ impl Cx<'_> {
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
 		}
-		let mut holds = Vec::new();
-		let mut failed = false;
-		for blocker in doc.item.blocked_by.clone() {
-			let end = self.item(&blocker).await?.end_for(doc);
-			failed |= end.is_some_and(|end| end != Status::Completed);
-			if end != Some(Status::Completed) && !holds.contains(&Hold::Blocked) {
-				holds.push(Hold::Blocked);
+		if doc.must_keep_holder() {
+			if !self.holder_can_return(doc).await? {
+				let why = "The holder can no longer take this work.";
+				return boxed(|| self.take_away(doc.clone(), why)).await;
+			}
+			if doc.paused_run.is_some() && !doc.has_continuation() {
+				let why = "The holder did not save a continuation.";
+				return boxed(|| self.go(doc, Cause::PermanentFailure, Some(why.into()))).await;
 			}
 		}
-		if failed {
-			return boxed(|| self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None)).await;
+		let mut holds = Vec::new();
+		for id in &doc.item.blocked_by {
+			let blocker = self.item(id).await?;
+			match blocker.end_for(doc) {
+				None if holds.is_empty() => holds.push(Hold::Blocked),
+				None | Some(Status::Completed) => {}
+				Some(_) if doc.item.blocker_failed == BlockerFailed::Cancel => {
+					let why = format!("Blocker {} closed without completing.", blocker.item.key);
+					return boxed(|| self.go(doc, Cause::Cancel, Some(why))).await;
+				}
+				Some(_) => {
+					return boxed(|| self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None)).await;
+				}
+			}
 		}
 		let closed = match &doc.item.assignee {
 			Some(Assignee::Department { id, .. }) => self.department(id).await?.department.state != Lifecycle::Active,
 			_ => false,
 		};
-		// Its runtime said so after it got the work. A run that had begun went on.
-		if let Some(assignee) = &doc.item.assignee {
-			let why = match assignee {
-				// The department keeps the assignment. Check each candidate in takers.
-				Assignee::Department { .. } => None,
-				Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
-					Some("The agent only gives work now and takes none.")
-				}
-				_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
-					Some("The agent returns text only, and this work requires a value.")
-				}
-				_ if self.who_did(doc.item.checks_id.as_ref()).await?.contains(assignee_id(assignee)) => {
-					Some("The assignee worked on what this work checks.")
-				}
-				_ => None,
-			};
-			if let Some(why) = why {
-				return boxed(|| self.take_away(doc.clone(), why)).await;
-			}
+		if !doc.must_keep_holder()
+			&& let Some(why) = self.assignee_problem(doc).await?
+		{
+			return boxed(|| self.take_away(doc.clone(), why)).await;
 		}
 		if closed && doc.item.step.is_some() {
 			return boxed(|| self.take_away(doc.clone(), "The approved department closed.")).await;
@@ -683,6 +749,7 @@ impl Cx<'_> {
 		// ordinary work tree just to report that it was not on offer.
 		let contract_offer = doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some();
 		if (contract_offer || doc.item.step.is_some())
+			&& !doc.must_keep_holder()
 			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
 			&& let [party] = candidates.as_slice()
 			&& !boxed(|| self.independent_offer(doc, party)).await?
@@ -785,7 +852,7 @@ impl Cx<'_> {
 		if crate::erasure::is_raised(events) { events.max(last + 1) } else { last + 1 }
 	}
 
-	/// Stops the work item and asks a person. The active run, if any, has already ended.
+	/// The active run, if any, has already ended.
 	pub async fn stop(
 		&mut self,
 		doc: &mut ItemDoc,
@@ -793,10 +860,25 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
+		let keep = doc.must_keep_holder();
+		if keep
+			&& cause != Cause::BlockerFailed
+			&& doc.item.status != Status::InReview
+			&& !matches!(&doc.item.run_id, Some(id) if self.run(id).await?.run.state == RunState::Submitted)
+		{
+			if reason == StopReason::SpendPerRoot {
+				self.hold_tree(doc).await?;
+			}
+			let note = match cause {
+				Cause::LimitReached => limit_note(reason, detail),
+				_ => detail.unwrap_or_else(|| word(reason)),
+			};
+			return self.go(doc, Cause::PermanentFailure, Some(note)).await;
+		}
 		let person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
 		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
 		let mut options = vec![Choice::Cancel];
-		if doc.item.step.is_none() {
+		if !keep && doc.item.step.is_none() {
 			options.insert(0, Choice::Reassign);
 		}
 		if reason != StopReason::AssigneeGone {
@@ -1188,6 +1270,8 @@ impl Cx<'_> {
 			root_id: parent.map_or(id.clone(), |p| p.item.root_id.clone()),
 			depth: parent.map_or(0, |p| p.item.depth + 1),
 			blocked_by: wanted.blocked_by,
+			blocker_failed: wanted.blocker_failed.unwrap_or_default(),
+			on_failure: wanted.on_failure.unwrap_or_default(),
 			assignee: wanted.assignee,
 			participants: wanted.participants,
 			originator,
@@ -1244,6 +1328,7 @@ impl Cx<'_> {
 			route_ask: None,
 			keep_reviewer: false,
 			given_by: Some(creator),
+			claimed_as: None,
 			passes: Default::default(),
 			yes: Default::default(),
 			spend_notices: 0,
@@ -1429,6 +1514,9 @@ impl Cx<'_> {
 		counts: bool,
 		note: Option<String>,
 	) -> Result<(), Fault> {
+		if doc.item.on_failure == OnFailure::End {
+			return self.go(doc, Cause::PermanentFailure, note).await;
+		}
 		let limits = self.limits(&doc.item).await?;
 		let (count, most, reason) = if counts {
 			doc.item.attempts += 1;
@@ -1492,6 +1580,20 @@ pub fn open_decision(item: &StoredItem) -> Option<&AskId> {
 	match &item.waiting_for {
 		Some(WaitFor::Decision { ask_id }) => Some(ask_id),
 		_ => None,
+	}
+}
+
+impl ItemDoc {
+	pub fn must_keep_holder(&self) -> bool {
+		self.item.on_failure == OnFailure::End && self.item.fence.is_some()
+	}
+
+	pub fn may_replace_run(&self) -> Result<(), Fault> {
+		if self.must_keep_holder() {
+			let why = "After the first claim the holder cannot be replaced when `on_failure` is `end`.";
+			return Err(refuse(ErrorCode::InvalidState, why).is(self.item.status));
+		}
+		Ok(())
 	}
 }
 
@@ -1750,6 +1852,14 @@ fn nobody(field: &str) -> Fault {
 	Fault::field(field, "is not an active agent or member of this workspace")
 }
 
+fn limit_note(reason: StopReason, detail: Option<String>) -> String {
+	let limit = format!("Reached the `{}` limit.", word(reason));
+	match detail {
+		Some(note) => format!("{limit} {note}"),
+		None => limit,
+	}
+}
+
 pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 	Box::new(Refusal {
 		code: ErrorCode::LimitReached,
@@ -1888,7 +1998,9 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let wanted: Close = cx.body()?;
 	let doc = cx.visible_item(&who).await?;
 	cx.may_plan(&who, &doc).await?;
-	if open_decision(&doc.item).is_some()
+	let withdraws =
+		wanted.outcome == CloseAs::Canceled && matches!(&who, Who::Member(member) if member.id == doc.item.originator);
+	if (open_decision(&doc.item).is_some() && !withdraws)
 		|| doc.item.step.as_ref().is_some_and(|s| s.kind == guild_contract::contracts::StepKind::Decide)
 	{
 		cx.need_member(&who)?;
@@ -1939,6 +2051,7 @@ impl Cx<'_> {
 
 	/// Gives the work item to someone and queues it at once.
 	pub async fn give(&mut self, doc: &mut ItemDoc, assignee: Option<Assignee>, note: String) -> Result<(), Fault> {
+		doc.may_replace_run()?;
 		if doc.item.run_id.is_some() {
 			self.end_run(doc, RunState::Revoked, |_| {}).await?;
 		}
@@ -1958,6 +2071,7 @@ impl Cx<'_> {
 		doc.back = None;
 		self.withdraw_route(doc).await?;
 		doc.given_by = Some(self.actor.clone());
+		doc.claimed_as = None;
 		let to = match &assignee {
 			Some(Assignee::Department { id, .. }) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
 			_ => None,
@@ -2074,6 +2188,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let decision = open_decision(&doc.item).cloned();
 	if decision.is_some() {
 		cx.need_member(&who)?;
+		doc.may_replace_run()?;
 	}
 	if let Some(assignee) = &wanted.assignee {
 		cx.may_give(&who, &doc, assignee).await?;
@@ -2205,8 +2320,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	// After the end of a stop, the sweep may not have come to it yet. Whoever may check something can have worked on it
 	// since the offer.
-	let checks = doc.item.checks_id.is_some();
-	if checks || doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
+	let recheck = doc.item.checks_id.is_some() || doc.must_keep_holder();
+	if recheck || doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		doc = cx.item(&doc.item.id).await?;
@@ -2217,7 +2332,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);
 		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref(), &who);
-		if checks {
+		if recheck {
 			// This stores what the look above found.
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}
@@ -2279,6 +2394,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Party::Agent(id) = &party {
 		own = Some(cx.count_run(id, |active| active + 1).await?);
 	}
+	doc.paused_run = None;
 	doc.item.run_id = Some(run.id.clone());
 	doc.involved.insert(party_id(&party).to_owned());
 	cx.take_step(&mut doc, Cause::Claim, next_work, None).await?;
@@ -2528,7 +2644,7 @@ pub async fn release_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.end_run(&mut doc, RunState::Released, |run| run.note = note.clone()).await?;
 	if let Some(reason) = over {
 		cx.stop(&mut doc, Cause::LimitReached, reason, note).await?;
-	} else if cx.is_stopped() && !wanted.counts {
+	} else if cx.is_stopped() && !wanted.counts && doc.item.on_failure != OnFailure::End {
 		doc.ready_ms = 0;
 		cx.go(&mut doc, Cause::Release, note).await?;
 	} else {
@@ -2546,9 +2662,13 @@ pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let over = boxed(|| cx.report(&mut doc, run, wanted.usage)).await?;
 	let failure = wanted.failure.clone();
 	cx.end_run(&mut doc, RunState::Failed, |run| run.failure = Some(failure)).await?;
-	if !wanted.retryable {
+	if !wanted.retryable || doc.item.on_failure == OnFailure::End {
 		doc.item.failure = Some(wanted.failure);
-		cx.go(&mut doc, Cause::PermanentFailure, None).await?;
+		if over == Some(StopReason::SpendPerRoot) {
+			cx.hold_tree(&mut doc).await?;
+		}
+		let note = over.filter(|_| doc.item.on_failure == OnFailure::End).map(|reason| limit_note(reason, None));
+		cx.go(&mut doc, Cause::PermanentFailure, note).await?;
 	} else if let Some(reason) = over {
 		boxed(|| cx.stop(&mut doc, Cause::LimitReached, reason, None)).await?;
 	} else {

@@ -3488,6 +3488,8 @@ async fn a_schedule_and_a_webhook(kit: Arc<Kit>) -> Outcome {
 		department_id: None,
 		project_id: None,
 		assignee: Some(Assignee::Agent(office.agent.id.clone())),
+		blocker_failed: None,
+		on_failure: None,
 		review: ReviewPolicy::default(),
 		resources: vec![],
 		limits: Limits::default(),

@@ -503,6 +503,9 @@ pub struct ItemDoc {
 	/// Who gave it to its assignee. A department looks at the `access` of its agents with this.
 	#[serde(default)]
 	pub given_by: Option<Actor>,
+	/// The assignment the holder claimed, before `end` named that holder. Cleared on reassignment.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub claimed_as: Option<Assignee>,
 	/// Extra full allowances that people granted, by the reason that stopped it. If `yes` has the reason, this is only
 	/// for older versions.
 	pub passes: BTreeMap<String, u32>,
@@ -629,6 +632,11 @@ impl ItemDoc {
 		self.paused_run.as_ref().filter(|_| paused)
 	}
 
+	pub fn has_continuation(&self) -> bool {
+		let holder = self.item.assignee.as_ref().map(assignee_id);
+		holder.and_then(|id| self.continuations.get(id)).is_some_and(|saved| !saved.is_empty())
+	}
+
 	/// Whose queue it is in. A department also limits work that it gave to one agent. Work for a role is also in the
 	/// queue of the workspace, which says that there is some.
 	pub fn queued_for(&self) -> BTreeSet<&str> {
@@ -642,9 +650,12 @@ impl ItemDoc {
 		queues.filter(|_| self.item.status == Status::Queued).collect()
 	}
 
-	/// The role that it is for, as long as nobody was named for it.
+	pub fn assignment(&self) -> Option<&Assignee> {
+		self.claimed_as.as_ref().or(self.item.assignee.as_ref())
+	}
+
 	pub fn role(&self) -> Option<&str> {
-		match &self.item.assignee {
+		match self.assignment() {
 			Some(Assignee::Department { role, .. }) => role.as_deref(),
 			_ => None,
 		}
