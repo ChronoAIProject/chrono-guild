@@ -119,9 +119,13 @@ impl Kept {
 		Ok(Self(tokio::net::TcpStream::connect(address).await?))
 	}
 
-	/// The head of the answer. The body can arrive later, and is read too, so that the next answer starts clean.
 	async fn ask(&mut self, path: &str) -> Outcome<String> {
 		let request = format!("GET {path} HTTP/1.1\r\nHost: guild\r\nAuthorization: Bearer dev-person-alice\r\n\r\n");
+		self.send(&request).await
+	}
+
+	/// The head of the answer. The body can arrive later, and is read too, so that the next answer starts clean.
+	async fn send(&mut self, request: &str) -> Outcome<String> {
 		self.0.write_all(request.as_bytes()).await?;
 		let mut answer = Vec::new();
 		let (mut head, mut whole) = (String::new(), None);
@@ -177,6 +181,32 @@ async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
 	assert_eq!((idle_lost, new_lost), (0, 0), "lost over idle and over new connections, of {pairs} each");
 	until("it has stopped", 20, async || Ok(guild.replicas[0].ended().then_some(()))).await?;
 	assert!(asked.elapsed() < GRACE, "it took {:?} to stop", asked.elapsed());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_answers_a_post_on_a_kept_connection_after_the_delay() -> Outcome {
+	let mut settings = stops_after(1);
+	settings.push(("GUILD_LOG", "info".into()));
+	let guild = Guild::with(1, settings).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap();
+	let mut line = Kept::open(address).await?;
+	let first = line.ask("/v1/me").await?;
+	assert!(first.starts_with("http/1.1 200") && !first.contains("connection: close"), "{first}");
+	guild.replicas[0].stop().await?;
+	until("the replica drains", 5, async || Ok((guild.logged("draining") > 0).then_some(()))).await?;
+	tokio::time::sleep(Duration::from_secs(3)).await;
+
+	let body = r#"{"owner":{"type":"person","id":"owner"},"name":"Test","key_prefix":"WS"}"#;
+	let request = format!(
+		"POST /v1/workspaces HTTP/1.1\r\nHost: guild\r\nAuthorization: Bearer dev-person-owner\r\n\
+		Idempotency-Key: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+		random(),
+		body.len()
+	);
+	let answer = line.send(&request).await?;
+	assert!(answer.starts_with("http/1.1 201") && answer.contains("connection: close"), "{answer}");
+	assert_eq!(guild.all("workspaces").await?.len(), 1);
 	guild.clean().await
 }
 
