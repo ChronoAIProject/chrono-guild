@@ -509,6 +509,50 @@ async fn a_hand_off_carries_the_note_and_ends_at_the_limit() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_originator_can_withdraw_stopped_work_without_signing_in() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let member = client(&guild.url, "dev-service-alice");
+	let parent = office.assign(0).await?;
+	let (_, holder) = hold(&office, 0, &parent).await?;
+	let blocker = office.assign(1).await?;
+	let child = create(&office, &member, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.blocked_by.push(blocker.id.clone());
+	})
+	.await?;
+	let (run, _) = hold(&office, 1, &blocker).await?;
+	fail(&office.worker(1), &run).await?;
+	let stopped = member.get_work_item(id, child.id.as_str()).await?;
+	let Some(WaitFor::Decision { ask_id }) = &stopped.waiting_for else { return Err("no decision".into()) };
+	let cancel = Close { outcome: CloseAs::Canceled, reason: "No longer needed".into() };
+	let reject = Close { outcome: CloseAs::Rejected, reason: String::new() };
+	assert_eq!(code(holder.close_work_item(id, &child.id, &cancel, &random()).await), Some(ErrorCode::PersonRequired));
+	assert_eq!(code(member.close_work_item(id, &child.id, &reject, &random()).await), Some(ErrorCode::PersonRequired));
+	for choice in [Choice::Cancel, Choice::Continue, Choice::Accept, Choice::Reassign] {
+		let answer = Answer::Decision { choice, assignee: None, note: String::new() };
+		let refused = member.answer_ask(id, ask_id, &AnswerAsk { answer, usage: None }, &random()).await;
+		assert_eq!(code(refused), Some(ErrorCode::PersonRequired));
+	}
+	let key = random();
+	let closed = member.close_work_item(id, &child.id, &cancel, &key).await?;
+	assert_eq!(closed.status, Status::Canceled);
+	assert!(closed.waiting_for.is_none());
+	assert_eq!(member.close_work_item(id, &child.id, &cancel, &key).await?, closed);
+	assert_eq!(person.get_ask(id, ask_id).await?.state, AskState::Canceled);
+	let events = person.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
+	let withdrawn = events.items.iter().filter(|e| matches!(&e.body, EventBody::AskCanceled(a) if a.id == *ask_id));
+	assert_eq!(withdrawn.count(), 1);
+	let history = person.list_work_item_history(id, &child.id, &PageQuery::default()).await?;
+	let last = history.items.last().unwrap();
+	assert!(matches!(last.change, HistoryChange::Moved { cause: Cause::Cancel, .. }));
+	assert_eq!(last.actor, Actor::Member(child.originator));
+	assert_eq!(last.note, Some(cancel.reason));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn whoever_waits_hears_of_each_blocker() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1).await?;
