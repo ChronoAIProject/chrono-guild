@@ -5,7 +5,9 @@ import re
 import sys
 from pathlib import Path
 
-root = Path("crates/guild-rules/src")
+crate, report_path = sys.argv[1:]
+root = Path("crates") / crate / "src"
+crate_name = crate.replace("-", "_")
 # Everything here gives a way around the proofs. A macro could hide a function from this check.
 SKIP = (
     r"\b(assume\w*|admit|axiom|external\w*|verifier|verus_verify|unimplemented|todo|cfg|cfg_attr|include\w*|path"
@@ -67,8 +69,8 @@ def functions(file, module):
     if not module:
         text = text.replace("#![cfg_attr(verus_only, feature(proc_macro_hygiene))]", "")
     if skip := re.search(SKIP, text):
-        sys.exit(f"{file}: forbidden in guild-rules: {skip[0]}")
-    prefix = "::".join(["guild_rules", *module])
+        sys.exit(f"{file}: forbidden in {crate}: {skip[0]}")
+    prefix = "::".join([crate_name, *module])
     names = ({f"{prefix}::{name}" for name in rules}, {f"{prefix}::{name}" for name in proofs})
     for name in re.findall(r"\bmod\s+(\w+)", text):
         if module or f"mod {name};" not in text:
@@ -84,14 +86,14 @@ named = {f"{name.split('::')[1]}.rs" for name in rules | proofs if name.count(":
 if files != named | {"lib.rs"}:
     sys.exit(f"not every file is part of the crate or has a rule: {sorted(files)}")
 
-report = json.loads(Path(sys.argv[1]).read_text())
+report = json.loads(Path(report_path).read_text())
 result = report["verification-results"]
 if not result["success"] or result["errors"] or not result["is-verifying-entire-crate"] or not rules:
-    sys.exit("Verus must check the whole rules crate")
+    sys.exit(f"Verus must check the whole {crate} crate")
 if missing := (rules | proofs) - set(report["func-details"]):
     sys.exit(f"Verus did not check {sorted(missing)}")
 if result["verified"] < len(rules | proofs):
     sys.exit(f"Verus proved only {result['verified']} of {len(rules | proofs)}")
-short = lambda names: ", ".join(sorted(name.removeprefix("guild_rules::") for name in names))
+short = lambda names: ", ".join(sorted(name.removeprefix(f"{crate_name}::") for name in names))
 print(f"Verus checked {len(rules)} rules: {short(rules)}")
 print(f"and {len(proofs)} proofs about them: {short(proofs)}")
