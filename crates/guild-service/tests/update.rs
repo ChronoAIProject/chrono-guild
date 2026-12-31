@@ -197,6 +197,60 @@ async fn a_replica_serves_for_a_while_after_the_signal() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_mock_without_a_stop_delay_closes_promptly() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let took = retire(&mut guild).await?;
+	assert!(took < Duration::from_secs(5), "it took {took:?} to stop");
+	guild.clean().await
+}
+
+async fn refused(guild: &Guild, answer: &str) -> Outcome {
+	assert!(answer.starts_with("http/1.1 503") && answer.contains("retry-after:"), "{answer}");
+	assert!(answer.contains("connection: close"), "{answer}");
+	let id = answer.lines().find_map(|line| line.strip_prefix("x-request-id: ")).ok_or("no request id")?;
+	until("the refusal is logged", 3, async || Ok((guild.logged(id) == 1).then_some(()))).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_refuses_and_logs_a_post_too_late_to_commit() -> Outcome {
+	let mut settings = stops_after(1);
+	settings.push(("GUILD_LOG", "info".into()));
+	let guild = Guild::with(1, settings).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap();
+	let mut line = Kept::open(address).await?;
+	guild.replicas[0].stop().await?;
+	tokio::time::sleep(Duration::from_secs(11)).await;
+	refused(&guild, &line.create_workspace().await?).await?;
+	assert!(guild.all("workspaces").await?.is_empty());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_finishes_a_commit_in_the_time_it_keeps_for_answers() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let mut settings = stops_after(1);
+	settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)));
+	let guild = Guild::with(1, settings).await?;
+	let address = guild.replicas[0].url.strip_prefix("http://").unwrap();
+	let mut caller = Kept::open(address).await?;
+	guild.replicas[0].stop().await?;
+	let stopped = tokio::time::Instant::now();
+	tokio::time::sleep_until(stopped + Duration::from_secs(7)).await;
+	line.hold(Stall::Commits);
+	let answer = tokio::spawn(async move { caller.create_workspace().await });
+	until("the transaction writes", 3, async || {
+		Ok(line.heard().iter().any(|asked| asked.names("workspaces")).then_some(()))
+	})
+	.await?;
+	tokio::time::sleep_until(stopped + Duration::from_secs(11)).await;
+	line.hold(Stall::Nothing);
+	let answer = answer.await??;
+	assert!(answer.starts_with("http/1.1 201") && answer.contains("connection: close"), "{answer}");
+	assert_eq!(guild.all("workspaces").await?.len(), 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_replica_answers_a_post_on_a_kept_connection_after_the_delay() -> Outcome {
 	let mut settings = stops_after(1);
 	settings.push(("GUILD_LOG", "info".into()));
@@ -224,6 +278,7 @@ async fn a_replica_answers_a_post_on_a_kept_connection_after_the_delay() -> Outc
 async fn a_late_request_gets_an_answer_also_when_the_database_is_silent() -> Outcome {
 	let line = Line::to(mongodb_port()).await?;
 	let mut settings = stops_after(8);
+	settings.push(("GUILD_LOG", "info".into()));
 	settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)));
 	let mut guild = Guild::with(1, settings).await?;
 	let address = guild.replicas[0].url.strip_prefix("http://").unwrap().to_owned();
@@ -235,8 +290,7 @@ async fn a_late_request_gets_an_answer_also_when_the_database_is_silent() -> Out
 	let mut write = Kept::open(&address).await?;
 	let (read, write) = tokio::try_join!(read.ask("/v1/me"), write.create_workspace())?;
 	for answer in [read, write] {
-		assert!(answer.starts_with("http/1.1 503") && answer.contains("retry-after:"), "{answer}");
-		assert!(answer.contains("connection: close"), "{answer}");
+		refused(&guild, &answer).await?;
 	}
 	// It waits 13 seconds for its callers. A request usually has 12, and this one came after 6.
 	assert!(asked.elapsed() < Duration::from_secs(15), "the answer came after {:?}", asked.elapsed());

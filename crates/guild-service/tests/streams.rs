@@ -639,10 +639,10 @@ fn new_agent() -> PutAgent {
 	}
 }
 
-/// A replica that is asked to stop closes its streams at once. The next one goes on.
+/// After the delay the next replica takes over the stream.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replica_that_stops_closes_its_streams() -> Outcome {
-	let mut guild = Guild::start(2).await?;
+	let mut guild = Guild::with(2, vec![("GUILD_STOP_DELAY_SECONDS", "1".into())]).await?;
 	let office = open(&guild).await?;
 	let mut stream = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await?;
 	read_to(&mut stream, newest(&guild).await?).await?;
@@ -652,6 +652,11 @@ async fn a_replica_that_stops_closes_its_streams() -> Outcome {
 	let item = office.assign(0).await?;
 	let mut stream = runtime(&guild, 1).stream_runtime_events(&office.runtime_id).await?;
 	assert_eq!(offers(&read_to(&mut stream, newest(&guild).await?).await?), [item.id.to_string()]);
+	let again = runtime(&guild, 0).stream_runtime_events(&office.runtime_id).await;
+	let error = again.err().ok_or("the stopping replica opened another stream")?;
+	assert_eq!(error.status(), Some(reqwest::StatusCode::SERVICE_UNAVAILABLE));
+	assert!(error.repeat().is_some_and(|wait| !wait.is_zero()));
+	runtime(&guild, 1).confirm_stream(&office.runtime_id, stream.stream_id().unwrap()).await?;
 	let replica = &mut guild.replicas[0];
 	until("the process ends", 20, async || Ok(replica.ended().then_some(()))).await?;
 	guild.clean().await
