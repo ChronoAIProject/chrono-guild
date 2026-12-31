@@ -75,7 +75,7 @@ macro_rules! step {
 				let done: Result<_, Fault> = async { $work }.await;
 				let done = done?;
 				if cx.tx.wrote() {
-					cx.commit().await?;
+					boxed(|| cx.commit()).await?;
 				}
 				Ok(done)
 			};
