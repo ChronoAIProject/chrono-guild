@@ -1978,6 +1978,17 @@ impl Cx<'_> {
 					doc.go_on(*reason, yes);
 				}
 			}
+			StopReason::Descendants => {
+				let passes = doc.passes.entry(word(reason)).or_default();
+				*passes += 1;
+				let passes = *passes;
+				// The later orders of a contract count the same tree. The answer lets them go on too.
+				if let Some(mut root) = self.other_root(doc).await?.filter(|root| root.item.contract.is_some()) {
+					let own = root.passes.entry(word(reason)).or_default();
+					*own = passes.max(*own);
+					self.tx.put(&root).await?;
+				}
+			}
 			_ => *doc.passes.entry(word(reason)).or_default() += 1,
 		}
 		if per_root {

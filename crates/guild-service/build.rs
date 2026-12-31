@@ -16,6 +16,7 @@ fn package(dir: &Path, catalog: &mut String) {
 	let key = dir.file_name().unwrap().to_str().unwrap();
 	assert!(
 		(1..=64).contains(&key.len())
+			&& !key.starts_with('-')
 			&& key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')),
 		"invalid built-in key"
 	);

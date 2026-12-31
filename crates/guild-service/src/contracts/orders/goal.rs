@@ -32,6 +32,21 @@ const POSITION: [&str; 20] = [
 	"twentieth",
 ];
 
+/// Text that somebody wrote, to go after a colon. With more than one line it
+/// becomes a quotation, so that no line of it reads like one from Guild.
+pub(super) fn quote(text: &str) -> String {
+	const BREAKS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+	if !text.contains(BREAKS) {
+		return format!(" {text}");
+	}
+	let mut quoted = String::with_capacity(text.len() + 64);
+	for line in text.replace("\r\n", "\n").split(BREAKS) {
+		quoted.push_str("\n> ");
+		quoted.push_str(line);
+	}
+	quoted
+}
+
 pub(super) fn compose(
 	outline: &Outline,
 	step: &StepOutline,
@@ -52,10 +67,10 @@ pub(super) fn compose(
 	for need in &outline.needs {
 		let value = match &needs[&need.name] {
 			Value::Null => continue,
-			Value::Bool(true) => "yes".to_owned(),
-			Value::Bool(false) => "no".to_owned(),
-			Value::String(text) => text.clone(),
-			v => v.to_string(),
+			Value::Bool(true) => " yes".to_owned(),
+			Value::Bool(false) => " no".to_owned(),
+			Value::String(text) => quote(text),
+			v => format!(" {v}"),
 		};
 		values.push((&need.name, value));
 	}
@@ -67,7 +82,7 @@ pub(super) fn compose(
 		let mut longest = vec![];
 		for (i, (name, value)) in values.iter().enumerate() {
 			let size = value.chars().count();
-			length += 3 + name.chars().count() + size;
+			length += 2 + name.chars().count() + size;
 			longest.push((size, i));
 		}
 		longest.sort_unstable();
@@ -86,7 +101,7 @@ pub(super) fn compose(
 			}
 		}
 		for (name, value) in values {
-			goal.push_str(&format!("\n{name}: {value}"));
+			goal.push_str(&format!("\n{name}:{value}"));
 		}
 	}
 	goal.push_str(details);

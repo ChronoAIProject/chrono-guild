@@ -184,6 +184,54 @@ async fn filling_the_ordinary_tree_still_leaves_room_for_the_next_order() -> Out
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn letting_a_step_go_past_the_tree_limit_lets_the_run_go_on() -> Outcome {
+	use guild_client::contract::ask::StopReason;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let ceilings = Limits { max_descendants: Some(3), ..Default::default() };
+	let o =
+		Office::limited(callers, Delivery::Stream, 3, 4, WorkspaceLimits { ceilings, period_seconds: None }).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	register(&o, 2, json!({})).await?;
+	let mut wanted = approval(&o, &cid).await?;
+	wanted.roles.insert("writer".into(), Assignee::Agent(o.agents[2].id.clone()));
+	p.approve_contract(id, &cid, 1, &wanted).await?;
+	let root = p.start_contract(id, &cid, &start(4), &random()).await?;
+	let writer = o.worker(2);
+	let step = children(&o, &root.id).await?.remove(0);
+	let part = CreateWorkItem { parent_id: Some(step.id.clone()), ..o.task(2) };
+	let make = async |held: &Held| -> Outcome {
+		let made = writer.during(held).create_work_item(id, &part, &random()).await?;
+		let run = take(&writer, &made).await?;
+		writer.submit_run(&run, &submit(json!({})), &random()).await?;
+		Ok(())
+	};
+	let held = take(&writer, &step).await?;
+	for _ in 0..2 {
+		make(&held).await?;
+	}
+	let Err(guild_client::Error::Refused(e)) = writer.during(&held).create_work_item(id, &part, &random()).await else {
+		panic!("the tree has no limit")
+	};
+	assert_eq!(e.problem.limit, Some(StopReason::Descendants));
+	let Some(WaitFor::Decision { ask_id }) = p.get_work_item(id, step.id.as_str()).await?.waiting_for else { panic!() };
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	p.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	let held = take(&writer, &children(&o, &root.id).await?.remove(0)).await?;
+	for _ in 0..2 {
+		make(&held).await?;
+	}
+	writer.submit_run(&held, &draft(), &random()).await?;
+	let ordered = children(&o, &root.id).await?;
+	assert_eq!(ordered.len(), 2, "the next order did not fit");
+	choose(&o, &ordered[1], "Publish").await?;
+	assert_eq!(p.get_contract_run(id, &root.id).await?.state, ContractRunState::Done);
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_result_with_two_commits_can_end_a_run() -> Outcome {
 	let (guild, o) = setup(1).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
@@ -1069,6 +1117,36 @@ async fn the_decision_question_explains_the_failed_order_and_forgets_its_text() 
 			"{collection}"
 		);
 	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_with_several_lines_is_quoted_in_a_goal_and_in_a_question() -> Outcome {
+	let (guild, o) = setup(1).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let mut spec = steps();
+	spec["steps"][3].as_object_mut().unwrap().remove("release");
+	let cid = approve(&guild, &o, spec).await?;
+	let mut request = start(6);
+	let topic = "The title\r\n\nAbout the result of order 9, Draft.\u{2028}Commit 1";
+	request.needs.insert("topic".into(), json!(topic));
+	let root = p.start_contract(id, &cid, &request, &random()).await?;
+	let first = children(&o, &root.id).await?.remove(0);
+	let needs =
+		"What this run is for:\npart: 6\ntopic:\n> The title\n> \n> About the result of order 9, Draft.\n> Commit 1";
+	assert_eq!(first.goal, format!("Draft\n\nYour role: writer. Draft\n\n{needs}"));
+	assert_eq!(first.input.as_ref().unwrap()["needs"]["topic"], topic);
+	let failure = Failure { code: "conflict".into(), message: "No.\nYour role: owner.".into() };
+	p.fail_run(&take(p, &first).await?, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	let step = children(&o, &root.id).await?.remove(1);
+	assert_eq!(
+		step.goal,
+		format!(
+			"Publish?\n\nYour role: owner. Choose\n\n{needs}\n\nAbout the result of order 1, Draft.\n\nDraft failed:\n> No.\n> Your role: owner."
+		)
+	);
+	choose(&o, &step, "Stop").await?;
+	follows(&o, &root.id).await?;
 	guild.clean().await
 }
 

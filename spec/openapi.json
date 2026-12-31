@@ -28347,7 +28347,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64,
-            "pattern": "^[a-z0-9_-]+$"
+            "pattern": "^[a-z0-9_][a-z0-9_-]*$"
           },
           "outline": {
             "type": "string",

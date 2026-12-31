@@ -359,7 +359,7 @@ fn contract_requests_have_their_lower_bounds() {
 	let schema = |name: &str| &spec["components"]["schemas"][name]["properties"];
 	assert_eq!(schema("StartContract")["version"]["minimum"], 1);
 	assert_eq!(schema("MoveContractRun")["to_version"]["minimum"], 1);
-	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_-]+$");
+	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_][a-z0-9_-]*$");
 	assert_eq!(schema("CreateContract")["built_in"]["maxLength"], 64);
 	for (file, bytes) in [("outline", 32_768), ("source", 98_304)] {
 		let field = &schema("CreateContract")[file];
