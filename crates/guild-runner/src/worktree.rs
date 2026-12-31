@@ -3,7 +3,7 @@
 use std::{
 	collections::HashMap,
 	ffi::OsStr,
-	io::ErrorKind,
+	io::{ErrorKind, Read},
 	os::unix::ffi::OsStrExt,
 	path::{Path, PathBuf},
 	process::{Output, Stdio},
@@ -12,6 +12,7 @@ use std::{
 };
 
 use guild_client::contract::values::commit_id;
+use rustix::fs::{Mode, OFlags, open};
 use tokio::{
 	io::AsyncWriteExt,
 	process::Command,
@@ -52,6 +53,53 @@ pub struct Worktree {
 	pub path: PathBuf,
 	repository: Option<PathBuf>,
 	branch: String,
+}
+
+#[derive(Debug)]
+pub struct WrongFolder;
+
+impl std::fmt::Display for WrongFolder {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("The folder is not a working copy of the agent's repository")
+	}
+}
+
+impl std::error::Error for WrongFolder {}
+
+/// Both paths come from the repository's worktree list.
+#[derive(Debug)]
+pub struct WorkingCopy {
+	place: PathBuf,
+	folder: PathBuf,
+}
+
+impl WorkingCopy {
+	fn check(&self) -> Result<(), WrongFolder> {
+		// Git limits a gitfile to 1 MiB.
+		const MAX_SIZE: u64 = 1 << 20;
+		let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+		let file = open(self.folder.join(".git"), flags, Mode::empty()).map_err(|_| WrongFolder)?;
+		let file = std::fs::File::from(file);
+		if !file.metadata().map_err(|_| WrongFolder)?.is_file() {
+			return Err(WrongFolder);
+		}
+		let mut link = String::new();
+		let size = file.take(MAX_SIZE + 1).read_to_string(&mut link).map_err(|_| WrongFolder)?;
+		if size as u64 > MAX_SIZE {
+			return Err(WrongFolder);
+		}
+		let path = link.trim_end_matches(['\r', '\n']).strip_prefix("gitdir: ").ok_or(WrongFolder)?;
+		if self.folder.join(path).canonicalize().map_err(|_| WrongFolder)? != self.place {
+			return Err(WrongFolder);
+		}
+		Ok(())
+	}
+
+	fn command(&self, args: &[&str]) -> Command {
+		let mut git = command(&self.folder, &[]);
+		git.arg("--git-dir").arg(&self.place).arg("--work-tree").arg(&self.folder).args(args);
+		git
+	}
 }
 
 /// Where the work is.
@@ -103,7 +151,11 @@ async fn worktrees(repository: &Path) -> Result<Vec<(PathBuf, PathBuf)>, Failure
 	let Ok(places) = std::fs::read_dir(Path::new(&common).join("worktrees")) else { return Ok(vec![]) };
 	let folder = |place: PathBuf| {
 		let link = std::fs::read_to_string(place.join("gitdir")).ok()?;
-		let folder = place.join(link.trim()).parent()?.to_owned();
+		let link = place.join(link.trim_end_matches(['\r', '\n']));
+		if link.file_name()? != ".git" {
+			return None;
+		}
+		let folder = link.parent()?.to_owned();
 		Some((place, folder))
 	};
 	Ok(places.filter_map(|entry| folder(entry.ok()?.path())).collect())
@@ -280,7 +332,7 @@ impl Worktree {
 		}
 	}
 
-	/// A check without an id uses the base. If the command does the checkout, only read the requested id.
+	/// Without a requested id, only the agent's repository can supply a base.
 	pub async fn target(
 		&self,
 		base: &str,
@@ -308,37 +360,74 @@ impl Worktree {
 	}
 
 	/// Once Git starts making a folder, let it finish before removing that folder, even on loss of the run.
-	pub async fn checkout(&self, target: Option<&str>) -> Result<(), Failure> {
+	pub async fn checkout(&self, target: Option<&str>, kept: bool) -> Result<Option<WorkingCopy>, Failure> {
 		let (Some(repository), Some(id)) = (&self.repository, target) else {
 			tokio::fs::create_dir_all(&self.path).await?;
-			return Ok(());
+			return Ok(None);
 		};
 		let _alone = REPOSITORIES.lock(repository).await;
-		if self.path.join(".git").exists() {
+		let copy = if kept && self.path.read_dir().map_err(|_| WrongFolder)?.next().is_some() {
 			// A kept checkout. Do not overwrite local changes or delete build products.
-			let args =
-				["-c", "core.sparseCheckout=false", "checkout", "--quiet", "--detach", "--no-overwrite-ignore", id];
-			output(command(&self.path, &args), "checkout", &[]).await?;
+			let copy = self.registered(repository).await?.ok_or(WrongFolder)?;
+			copy.check()?;
+			let args = [
+				"-c",
+				"core.sparseCheckout=false",
+				"checkout",
+				"--quiet",
+				"--detach",
+				"--no-recurse-submodules",
+				"--no-overwrite-ignore",
+				id,
+			];
+			output(copy.command(&args), "checkout", &[]).await?;
 			// Git can carry local edits across a checkout. Never run a check on those edits.
-			git(&self.path, &["diff", "--quiet", "--no-ext-diff", "HEAD", "--"])
-				.await
-				.map_err(|_| "The checkout has local changes or cannot be read")?;
+			// Check staged submodule ids against HEAD without looking inside the submodules.
+			for args in [
+				&["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"][..],
+				&["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=dirty", "HEAD", "--"],
+			] {
+				output(copy.command(args), "diff", &[])
+					.await
+					.map_err(|_| "The checkout has local changes or cannot be read")?;
+			}
+			Some(copy)
 		} else {
-			let whole = ["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach", self.text()?, id];
-			output(command(repository, &whole), "worktree add", &[]).await?;
-		}
-		if self.head().await?.as_deref() != Some(id) {
+			let mut add =
+				command(repository, &["-c", "core.sparseCheckout=false", "worktree", "add", "--quiet", "--detach"]);
+			if kept && let Some(place) = self.place(repository).await? {
+				// Replace just this missing worktree registration. Keep the lock on the empty directory.
+				add.arg("--force");
+				if std::fs::read_to_string(place.join("locked"))
+					.is_ok_and(|reason| reason.trim_end_matches(['\r', '\n']) == "initializing")
+				{
+					add.arg("--force");
+				}
+			}
+			add.arg(&self.path).arg(id);
+			output(add, "worktree add", &[]).await?;
+			if kept { Some(self.registered(repository).await?.ok_or(WrongFolder)?) } else { None }
+		};
+		if self.head(copy.as_ref()).await?.as_deref() != Some(id) {
 			return Err("Git did not check out the requested commit".into());
 		}
-		Ok(())
+		Ok(copy)
 	}
 
-	pub async fn head(&self) -> Result<Option<String>, Failure> {
-		// Never walk up to an unrelated repository that contains the runner's state.
-		if !self.path.join(".git").exists() {
-			return Ok(None);
-		}
-		let id = git(&self.path, &["rev-parse", "--verify", "HEAD^{commit}"]).await?;
+	pub async fn head(&self, copy: Option<&WorkingCopy>) -> Result<Option<String>, Failure> {
+		let args = ["rev-parse", "--verify", "HEAD^{commit}"];
+		let read = if let Some(copy) = copy {
+			copy.check()?;
+			copy.command(&args)
+		} else {
+			// Never walk up to an unrelated repository that contains the runner's state.
+			if !self.path.join(".git").try_exists()? {
+				return Ok(None);
+			}
+			command(&self.path, &args)
+		};
+		let result = output(read, "rev-parse", &[]).await?;
+		let id = String::from_utf8(result.stdout)?.trim().to_owned();
 		if !commit_id(&id) {
 			return Err("Git did not give a full commit id".into());
 		}
@@ -373,10 +462,20 @@ impl Worktree {
 	/// Where the repository keeps the index and the `HEAD` of this folder. The folder has a file that says
 	/// it too, but the agent can change that one.
 	async fn place(&self, repository: &Path) -> Result<Option<PathBuf>, Failure> {
+		Ok(self.registered(repository).await?.map(|copy| copy.place))
+	}
+
+	async fn registered(&self, repository: &Path) -> Result<Option<WorkingCopy>, Failure> {
 		let Ok(here) = self.path.canonicalize() else { return Ok(None) };
-		let known = worktrees(repository).await?.into_iter();
-		let mut here = known.filter(|(_, folder)| folder.canonicalize().is_ok_and(|folder| folder == here));
-		Ok(here.next().map(|(place, _)| place))
+		for (place, folder) in worktrees(repository).await? {
+			if let Ok(folder) = folder.canonicalize()
+				&& folder == here
+				&& place.canonicalize().is_ok_and(|path| path == place)
+			{
+				return Ok(Some(WorkingCopy { place, folder }));
+			}
+		}
+		Ok(None)
 	}
 
 	/// Puts everything in the folder on the branch of the work item, and on no other one, whatever the agent
@@ -580,21 +679,100 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn a_kept_checkout_needs_matching_worktree_files() {
+		let place = Place::new().await;
+		let tree = &place.worktree;
+		let id = run(&place.repository, &["rev-parse", "HEAD"]).await;
+		let file = tree.path.join(".git");
+		let original = std::fs::read(&file).unwrap();
+		let other = place.folder.join("other");
+		run(&place.repository, &["worktree", "add", "--quiet", "--detach", other.to_str().unwrap()]).await;
+		let refused = async || {
+			let error = tree.checkout(Some(&id), true).await.unwrap_err();
+			assert_eq!(error.to_string(), "The folder is not a working copy of the agent's repository");
+		};
+		std::fs::copy(other.join(".git"), &file).unwrap();
+		refused().await;
+		std::fs::remove_file(&file).unwrap();
+		refused().await;
+		std::fs::write(&file, original).unwrap();
+		let admin = tree.place(&place.repository).await.unwrap().unwrap();
+		std::fs::write(admin.join("gitdir"), other.join(".git").to_str().unwrap()).unwrap();
+		refused().await;
+	}
+
+	#[tokio::test]
+	async fn a_kept_checkout_needs_a_plain_git_file() {
+		let place = Place::new().await;
+		let tree = &place.worktree;
+		let id = run(&place.repository, &["rev-parse", "HEAD"]).await;
+		let file = tree.path.join(".git");
+		let copy = tree.path.join("copy");
+		std::fs::rename(&file, &copy).unwrap();
+		std::os::unix::fs::symlink(copy, file).unwrap();
+		let error = tree.checkout(Some(&id), true).await.unwrap_err();
+		assert_eq!(error.to_string(), "The folder is not a working copy of the agent's repository");
+	}
+
+	#[tokio::test]
+	async fn an_emptied_checkout_is_made_again_without_pruning_others() {
+		use std::os::unix::fs::MetadataExt;
+
+		let place = Place::new().await;
+		let tree = Worktree::new(place.folder.join("kept"), Some(&place.repository), "test");
+		let id = run(&place.repository, &["rev-parse", "HEAD"]).await;
+		std::fs::create_dir(&tree.path).unwrap();
+		tree.checkout(Some(&id), true).await.unwrap();
+		let away = place.worktree.place(&place.repository).await.unwrap().unwrap();
+		std::fs::rename(&place.worktree.path, place.folder.join("away")).unwrap();
+		std::fs::remove_file(tree.path.join("README.md")).unwrap();
+		std::fs::remove_file(tree.path.join(".git")).unwrap();
+		let locked = std::fs::File::open(&tree.path).unwrap();
+		locked.try_lock().unwrap();
+		tree.checkout(Some(&id), true).await.unwrap();
+		assert_eq!(tree.path.metadata().unwrap().ino(), locked.metadata().unwrap().ino());
+		assert_eq!(std::fs::read_to_string(tree.path.join("README.md")).unwrap(), "Hello\n");
+		assert_eq!(run(&tree.path, &["rev-parse", "HEAD"]).await, id);
+		assert!(away.join("gitdir").is_file());
+		assert_eq!(worktrees(&place.repository).await.unwrap().len(), 2);
+	}
+
+	#[tokio::test]
+	async fn an_empty_kept_folder_can_resume_an_interrupted_checkout() {
+		let place = Place::new().await;
+		let tree = Worktree::new(place.folder.join("kept"), Some(&place.repository), "test");
+		let id = run(&place.repository, &["rev-parse", "HEAD"]).await;
+		std::fs::create_dir(&tree.path).unwrap();
+		let copy = tree.checkout(Some(&id), true).await.unwrap().unwrap();
+		std::fs::remove_file(tree.path.join("README.md")).unwrap();
+		std::fs::remove_file(tree.path.join(".git")).unwrap();
+		std::fs::remove_file(copy.place.join("index")).unwrap();
+		let lock = copy.place.join("locked");
+		std::fs::write(&lock, "reserved\n").unwrap();
+		assert!(tree.checkout(Some(&id), true).await.is_err());
+		assert_eq!(std::fs::read_to_string(&lock).unwrap(), "reserved\n");
+		std::fs::write(&lock, "initializing\n").unwrap();
+		let copy = tree.checkout(Some(&id), true).await.unwrap().unwrap();
+		assert!(!copy.place.join("locked").exists());
+		assert_eq!(std::fs::read_to_string(tree.path.join("README.md")).unwrap(), "Hello\n");
+	}
+
+	#[tokio::test]
 	async fn a_kept_checkout_preserves_build_files_and_refuses_local_edits() {
 		let place = Place::new().await;
 		let tree = Worktree::new(place.folder.join("kept"), Some(&place.repository), "test");
 		std::fs::create_dir(&tree.path).unwrap();
 		let first = tree.target("HEAD", None, Checkout::Runner).await.unwrap();
-		tree.checkout(first.as_deref()).await.unwrap();
+		tree.checkout(first.as_deref(), true).await.unwrap();
 		std::fs::write(tree.path.join("cache"), "keep").unwrap();
 		run(&place.repository, &["commit", "--allow-empty", "-m", "Next"]).await;
 		let next = tree.target("HEAD", None, Checkout::Runner).await.unwrap();
 		assert_ne!(next, first);
-		tree.checkout(next.as_deref()).await.unwrap();
-		assert_eq!(tree.head().await.unwrap(), next);
+		let copy = tree.checkout(next.as_deref(), true).await.unwrap();
+		assert_eq!(tree.head(copy.as_ref()).await.unwrap(), next);
 		assert_eq!(std::fs::read_to_string(tree.path.join("cache")).unwrap(), "keep");
 		std::fs::write(tree.path.join("README.md"), "local").unwrap();
-		assert!(tree.checkout(first.as_deref()).await.is_err());
+		assert!(tree.checkout(first.as_deref(), true).await.is_err());
 		assert_eq!(std::fs::read_to_string(tree.path.join("README.md")).unwrap(), "local");
 	}
 
@@ -614,7 +792,7 @@ mod tests {
 		let tip = run(&remote, &["rev-parse", "HEAD"]).await;
 		let target = tree.target("HEAD", Some(&tip), Checkout::Runner).await.unwrap();
 		assert_eq!(target, Some(tip));
-		tree.checkout(target.as_deref()).await.unwrap();
+		tree.checkout(target.as_deref(), false).await.unwrap();
 		assert_eq!(run(&tree.path, &["rev-parse", "HEAD^"]).await, new);
 		tree.forget().await.unwrap();
 	}
@@ -632,7 +810,7 @@ mod tests {
 		let tree = Worktree::new(place.folder.join("check"), Some(&place.repository), "test");
 		let target = tree.target("origin/main", Some(&id), Checkout::Runner).await.unwrap();
 		assert_eq!(target, Some(id));
-		tree.checkout(target.as_deref()).await.unwrap();
+		tree.checkout(target.as_deref(), false).await.unwrap();
 		tree.forget().await.unwrap();
 	}
 
@@ -653,7 +831,7 @@ mod tests {
 		let tree = Worktree::new(place.folder.join("check"), Some(repository), "test");
 		let target = tree.target("HEAD", Some(&strict), Checkout::Runner).await.unwrap();
 		assert_eq!(target, Some(strict));
-		tree.checkout(target.as_deref()).await.unwrap();
+		tree.checkout(target.as_deref(), false).await.unwrap();
 		assert_eq!(std::fs::read_to_string(tree.path.join("tests/all")).unwrap(), "strict");
 		tree.forget().await.unwrap();
 	}
