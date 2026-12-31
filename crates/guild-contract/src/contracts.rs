@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -209,6 +209,10 @@ pub struct StepOutline {
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 10), inner(length(max = 200)))]
 	pub options: Vec<String>,
+	/// Only for `decide`: the option that lets the work go on, word for word one of `options`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 200))]
+	pub release: Option<String>,
 }
 
 growing_enum!(StepKind { Work, Check, Review, Decide });
@@ -305,6 +309,17 @@ pub struct StartContract {
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	pub labels: Vec<String>,
+	/// The same rule as in `createWorkItem` for a root.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub originator_subject: Option<String>,
+	/// The same rule as in `createWorkItem`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub creator_ref: Option<String>,
+	/// The same rule as in `createWorkItem` for a root.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub follows_id: Option<WorkItemId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -488,7 +503,9 @@ pub enum Evidence {
 		duration_ms: u64,
 		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 		output_sha256: String,
+		/// The full id of the commit that the command ended on. Absent if it ran outside a repository.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
 		commit: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -539,13 +556,11 @@ pub struct ChainEntry {
 	pub body_sha256: String,
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub hash: String,
-	/// Absent after erasure. A JSON null is still a body.
-	#[serde(default, deserialize_with = "present_body", skip_serializing_if = "Option::is_none")]
-	pub body: Option<Value>,
-}
-
-fn present_body<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
-	Value::deserialize(from).map(Some)
+	/// Always an object. Absent only after erasure.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub body: Option<BTreeMap<String, Value>>,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub erased: bool,
 }
 
 growing_enum!(ChainKind { Started, Event, Turn, Moved, Stopped, Continued, Ended });

@@ -210,7 +210,7 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 			{"name":"writer","about":"Write the result"}],
 		"limits":{"steps":200,"at_once":20,"days":30},
 		"steps":[{"number":1,"kind":"check","name":"Test","role":"writer","run":"test",
-			"gives":[{"name":"count","type":"number","required":true}],"options":["all","some"]}],
+			"gives":[{"name":"count","type":"number","required":true}],"options":["all","some"],"release":"all"}],
 		"states":[{"number":1,"name":"Start","steps":[1],"next":[{"to":1,"when":"again"}]}],
 		"commands":["test"]
 	});
@@ -256,7 +256,8 @@ fn contract_requests_accept_only_the_declared_fields() {
 	wire::<StartContract>(json!({"needs":{}}));
 	wire::<StartContract>(json!({
 		"version":1,"needs":{"level":"all"},"title":"Test","department_id":"dep_01kd2yq6v8w3x5z7a9b1c2d3e4",
-		"project_id":"prj_01kd2yq6v8w3x5z7a9b1c2d3e4","priority":"high","labels":["test"]
+		"project_id":"prj_01kd2yq6v8w3x5z7a9b1c2d3e4","priority":"high","labels":["test"],
+		"originator_subject":"person","creator_ref":"chat","follows_id":ITEM
 	}));
 	wire::<MoveContractRun>(json!({"to_version":2}));
 	assert!(serde_json::from_value::<ContractQuery>(json!({"extra":1})).is_err());
@@ -296,10 +297,15 @@ fn a_run_links_its_steps_evidence_and_history() {
 	let mut entry =
 		json!({"number":3,"prev":hash,"contract":hash,"kind":"turn","at":AT,"body_sha256":hash,"hash":hash});
 	wire::<ChainEntry>(entry.clone());
-	entry["body"] = Value::Null;
+	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
+	entry.as_object_mut().unwrap().remove("erased");
 	entry["body"] = json!({"action":"again"});
-	wire::<ChainEntry>(entry);
+	wire::<ChainEntry>(entry.clone());
+	for body in [json!([1]), json!("text"), json!(1)] {
+		entry["body"] = body;
+		assert!(serde_json::from_value::<ChainEntry>(entry.clone()).is_err());
+	}
 	wire::<Verification>(json!({"ok":false,"head":head,"entries":[{"number":1,"result":"follows"},
 		{"number":2,"result":"erased"},{"number":3,"result":"differs","problem":"Hash differs"}]}));
 }
@@ -341,7 +347,7 @@ fn contracts_have_one_event_and_three_person_only_changes() {
 		let admin = matches!(op.id, "approveContract" | "revokeContractApproval" | "moveContractRun");
 		assert_eq!(op.person, admin, "{}", op.id);
 		assert_eq!(op.access == Access::Admin, admin, "{}", op.id);
-		assert_eq!(op.acting_run, op.id == "startContract");
+		assert!(!op.acting_run, "{}", op.id);
 		assert!(!op.summary.contains("Guild") && !op.notes.contains("Guild"));
 	}
 }

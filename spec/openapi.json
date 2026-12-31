@@ -13012,7 +13012,7 @@
           "Contracts"
         ],
         "summary": "Start a contract as a work item",
-        "description": "Requires permission to create work. An agent may use `Acting-Run` for a run it holds. Input errors point to `/needs/<name>`. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Requires permission to create work. The run is a root, so `originator_subject` and `follows_id` have the rules of `createWorkItem` and `Acting-Run` is refused. Input errors point to `/needs/<name>`. Workspace members and above, and connected runtimes for an agent or for themselves.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -13042,16 +13042,6 @@
             "schema": {
               "type": "string",
               "pattern": "^[!-~]{1,255}$"
-            }
-          },
-          {
-            "name": "Acting-Run",
-            "in": "header",
-            "required": false,
-            "description": "The run that lets the agent do this. Required when an agent calls because it holds the work item or its parent. Refused with `stale_fence` once that run has ended.",
-            "schema": {
-              "type": "string",
-              "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
             }
           },
           {
@@ -13094,7 +13084,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -27343,6 +27333,14 @@
               "maxLength": 200
             },
             "maxItems": 10
+          },
+          "release": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for `decide`: the option that lets the work go on, word for word one of `options`.",
+            "maxLength": 200
           }
         },
         "required": [
@@ -27947,7 +27945,9 @@
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "description": "The full id of the commit that the command ended on. Absent if it ran outside a repository.",
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
               },
               "passed": {
                 "type": "boolean"
@@ -28390,6 +28390,35 @@
               "maxLength": 50
             },
             "maxItems": 20
+          },
+          "originator_subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same rule as in `createWorkItem` for a root.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same rule as in `createWorkItem`.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "follows_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The same rule as in `createWorkItem` for a root."
           }
         },
         "required": [
@@ -28573,7 +28602,15 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "body": {
-            "description": "Absent after erasure. A JSON null is still a body."
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true,
+            "description": "Always an object. Absent only after erasure."
+          },
+          "erased": {
+            "type": "boolean"
           }
         },
         "required": [

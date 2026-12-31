@@ -31,7 +31,9 @@ The subject of `contract.changed` is the contract id. Its data gives the revisio
 
 ## Run the work
 
-`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. An error in one input points to `/needs/<name>`. The caller needs permission to create work. An agent can send `Acting-Run` for work it holds.
+`startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. An error in one input points to `/needs/<name>`. The caller needs permission to create work. The run is a root of its own: `originator_subject`, `creator_ref` and `follows_id` have the same rules as in `createWorkItem`, and `Acting-Run` is refused.
+
+A step of the kind `decide` names in `release` the one option that lets the work go on. Every other answer does not. The evidence of a check gives the full id of the commit that the command ended on. A check that was ordered for a commit passes only if both are the same.
 
 The run item carries `contract`. Each step is a child work item with `step` pointing back to the run item. When a question has `closed` set to true, the answer must equal one of its choices. A question without that field still accepts free text.
 
@@ -41,9 +43,28 @@ Anyone who can read the run item can make these calls.
 | --- | --- |
 | `getContractRun` | The version, run state, step counts and latest history entry number and hash |
 | `getContractGraph` | The steps, how they depend on each other, who does them, what they wait for and the evidence for each result |
-| `listContractHistory` | A page of entries. Each contains the hash of the previous entry. After erasure the body is absent and its hash remains |
+| `listContractHistory` | A page of entries. Each contains the hash of the previous entry. After erasure `erased` is true, the body is absent and its hash remains |
 | `verifyContractRun` | Whether each entry follows the chain, differs or has an erased body |
 
 `moveContractRun` moves a run to the version named by `to_version`. Only a workspace admin signed in as a person can move it.
+
+## Check the history
+
+Anybody who has the entries can repeat the hashes. Whole numbers are unsigned, 8 bytes long and big-endian.
+
+- `number` counts from 1. `prev` of the first entry is 64 zeros.
+- `contract` is the hash of the version that is in force from this entry on.
+- `body` is a JSON object. `body_sha256` is the SHA-256 of its text in the canonical form of [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), as UTF-8.
+- `hash` is the SHA-256 of these parts in this order: the text `guild-contract-history-1` and a line feed, `number`, the 32 bytes of `prev`, the 32 bytes of `contract`, the length of `kind` and its text, `at` in milliseconds since 1970, and the 32 bytes of `body_sha256`.
+
+| Kind | What the body holds |
+| --- | --- |
+| `started` | The version and its module hash, the approval with every role and check, the inputs, the identity and the limits of the engine, and the version of the data format |
+| `event` | The number of the order that it answers, and the event as the module receives it |
+| `turn` | The new state and the orders as the module returned them, and the fuel that it used |
+| `moved` | The version before and after, the module hash and the approval that count from now on, and who moved it |
+| `stopped`, `continued`, `ended` | The reason, who caused it, and for the end the outcome and the result that the run adopts |
+
+What the module receives and returns is stored byte for byte, as base64. Verification runs the module again with the stored inputs, states and events, and compares every byte. It compares the fuel only for the same engine. An entry is `erased` if a body that it needs is gone.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version, start a run or move one. Approval and revocation name the state you want and need no key.
