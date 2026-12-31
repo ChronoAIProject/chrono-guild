@@ -246,11 +246,26 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 		"examples":[{"example":"all_good","needs":{"level":"all"},"graph":graph}],"published_by":by,"published_at":AT
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
+	version["build"]["logic_sha256"] = json!("cd".repeat(32));
+	version["outline"]["states"][0]["phase"] = json!("Building");
 	version["contract_id"] = json!(CONTRACT);
-	version["source"] = json!({"outline":outline.to_string(),"rust":"fn check() {}"});
+	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;
 	wire::<ContractVersion>(version);
 	wire::<Problem>(json!({"file":"source.rs","line":1,"column":2,"text":"Missing step"}));
+}
+
+#[test]
+fn the_outline_limits_step_outputs_and_phase_names() {
+	let gives = (1..=30).map(|i| json!({"name":format!("v{i}"),"type":"number","required":true})).collect::<Vec<_>>();
+	let mut step = json!({"number":1,"kind":"work","name":"Write","gives":gives});
+	wire::<StepOutline>(step.clone());
+	step["gives"].as_array_mut().unwrap().push(json!({"name":"extra","type":"text","required":false}));
+	assert!(!jsonschema::is_valid(&schema_for!(StepOutline).to_value(), &step));
+	let mut state = json!({"number":1,"name":"Writing","phase":"é".repeat(100),"steps":[1],"next":[]});
+	wire::<StateOutline>(state.clone());
+	state["phase"] = json!("é".repeat(101));
+	assert!(!jsonschema::is_valid(&schema_for!(StateOutline).to_value(), &state));
 }
 
 #[test]
@@ -302,20 +317,27 @@ fn the_guide_example_has_these_hashes() {
 	assert_eq!(body, r#"{"event":"AQ==","order":1}"#);
 	let body = sha(&[body.as_bytes()]);
 	assert_eq!(entry.body_sha256, hex(body));
-	let kind = serde_json::to_value(entry.kind).unwrap();
-	let kind = kind.as_str().unwrap();
 	let at = entry.at.0.as_millisecond() as u64;
-	let hash = sha(&[
-		b"guild-contract-history-1\n",
-		&entry.number.to_be_bytes(),
-		&[0; 32],
-		&contract,
-		&length(kind),
-		kind.as_bytes(),
-		&at.to_be_bytes(),
-		&body,
-	]);
-	assert_eq!(entry.hash, hex(hash));
+	let hash = |kind: &str| {
+		hex(sha(&[
+			b"guild-contract-history-1\n",
+			&entry.number.to_be_bytes(),
+			&[0; 32],
+			&contract,
+			&length(kind),
+			kind.as_bytes(),
+			&at.to_be_bytes(),
+			&body,
+		]))
+	};
+	let mut future = serde_json::to_value(&entry).unwrap();
+	assert_eq!(entry.hash, hash(future["kind"].as_str().unwrap()));
+	future["kind"] = json!("future_kind");
+	future["hash"] = json!(hash("future_kind"));
+	let parsed: ChainEntry = serde_json::from_value(future.clone()).unwrap();
+	let sent = serde_json::to_value(parsed).unwrap();
+	assert_eq!(sent["hash"], hash(sent["kind"].as_str().unwrap()));
+	assert_eq!(sent, future);
 }
 
 /// These bounds cannot be raised once a version is out.
@@ -331,6 +353,7 @@ fn contract_requests_have_their_lower_bounds() {
 		assert_eq!(schema(name)[field]["items"]["minLength"], 1, "{name}.{field}");
 	}
 	assert_eq!(schema("NodeSubject")["digest"]["pattern"], "^[0-9a-f]{64}$");
+	assert_eq!(schema("BuildRecord")["logic_sha256"]["pattern"], "^[0-9a-f]{64}$");
 	let mut paths = 0;
 	for (path, calls) in spec["paths"].as_object().unwrap() {
 		if !path.contains("{number}") {
@@ -344,6 +367,34 @@ fn contract_requests_have_their_lower_bounds() {
 		}
 	}
 	assert!(paths >= 2);
+}
+
+#[test]
+fn an_order_identifies_the_outline_step_and_version_that_issued_it() {
+	wire::<GraphNode>(json!({"id":"5","number":5,"step":2,"version":1,"kind":"work","name":"Write",
+		"wave":3,"state":"done","outcome":"done"}));
+	wire::<WorkItemStep>(json!({"run_item_id":ITEM,"number":5,"step":2,"version":1,"kind":"work","name":"Write"}));
+}
+
+#[test]
+fn a_check_distinguishes_exit_124_from_a_timeout() {
+	let mut check = json!({"kind":"check","command":"test","exit_code":124,"duration_ms":100,
+		"output_sha256":"ab".repeat(32),"passed":false});
+	wire::<Evidence>(check.clone());
+	check["timed_out"] = json!(false);
+	let parsed: Evidence = serde_json::from_value(check.clone()).unwrap();
+	assert!(serde_json::to_value(parsed).unwrap().get("timed_out").is_none());
+	check["timed_out"] = json!(true);
+	check["argv_sha256"] = json!("cd".repeat(32));
+	check["output_bytes"] = json!(0);
+	wire::<Evidence>(check.clone());
+	check["argv_sha256"] = json!("x".repeat(64));
+	assert!(!jsonschema::is_valid(&schema_for!(Evidence).to_value(), &check));
+}
+
+#[test]
+fn an_example_can_assume_a_decision_without_a_time() {
+	wire::<Evidence>(json!({"kind":"decide","choice":"again"}));
 }
 
 #[test]

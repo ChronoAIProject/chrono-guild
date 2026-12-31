@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 use guild_contract::{
 	ask::*,
 	common::{HIGHEST, Page},
-	contracts::{BuiltInContract, ChainEntry, Contract, ContractGraph, ContractRun, ContractVersion, Verification},
+	contracts::{
+		BuiltInContract, ChainEntry, ChainKind, Contract, ContractGraph, ContractRun, ContractVersion, Verification,
+	},
 	erasure::*,
 	error::Problem,
 	event::*,
@@ -167,6 +169,17 @@ fn read<T: DeserializeOwned>(name: &str, schema: &Value, root: &Value) -> (usize
 		Some(format!("{name}: {error}\n    {shape}"))
 	});
 	(shapes.len(), failed.collect())
+}
+
+#[test]
+fn every_history_kind_keeps_its_text() {
+	let document = openapi::document();
+	let kinds = Shapes { root: &document, open: vec![] }.of(&document["components"]["schemas"]["ChainKind"]);
+	assert!(kinds.contains(&json!(NEW)));
+	for text in kinds {
+		let kind: ChainKind = serde_json::from_value(text.clone()).unwrap();
+		assert_eq!(serde_json::to_value(kind).unwrap(), text);
+	}
 }
 
 #[test]
