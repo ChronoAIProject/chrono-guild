@@ -630,7 +630,7 @@ pub struct PutAgent {
 	#[serde(default)]
 	#[schemars(length(max = 50), inner(length(min = 1, max = 64)))]
 	pub capabilities: Vec<String>,
-	/// Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.
+	/// Which optional parts your runtime supports for the agent, such as `expected_values` and `commands`.
 	/// Guild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call
 	/// without it takes back what an earlier one said.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]

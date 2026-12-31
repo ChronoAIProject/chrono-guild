@@ -17588,7 +17588,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "description": "Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
+            "description": "Which optional parts your runtime supports for the agent, such as `expected_values` and `commands`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
             "maxItems": 50
           },
           "skills": {
@@ -18205,6 +18205,16 @@
               "text",
               "boolean"
             ]
+          },
+          {
+            "type": "string",
+            "const": "url",
+            "description": "An https address without credentials, spaces or control characters, up to 2048 characters."
+          },
+          {
+            "type": "string",
+            "const": "commit",
+            "description": "A full commit id of 40 or 64 lowercase hexadecimal digits."
           },
           {
             "type": "string",

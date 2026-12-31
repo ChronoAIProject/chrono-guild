@@ -126,6 +126,18 @@ fn round_trip<T: JsonSchema + Serialize + DeserializeOwned>() {
 }
 
 #[test]
+fn url_and_commit_are_expected_value_types() {
+	let schema = schema_for!(ValueType).to_value();
+	for name in ["url", "commit"] {
+		let value = json!(name);
+		let kind: ValueType = serde_json::from_value(value.clone()).unwrap();
+		assert_ne!(kind, ValueType::Unknown);
+		assert_eq!(serde_json::to_value(kind).unwrap(), value);
+		check(&schema, &value, name);
+	}
+}
+
+#[test]
 fn a_role_name_has_the_same_limit_wherever_it_is_used() {
 	let team = schema_for!(DepartmentRole).to_value();
 	let assign = schema_for!(guild_contract::common::Assignee).to_value();
