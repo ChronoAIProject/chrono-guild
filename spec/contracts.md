@@ -92,6 +92,8 @@ For example, the outline `{"name":"Note"}` and the source `// Nothing yet.` with
 
 `needs`, `event`, `state` and `orders` are what the module receives and returns, byte for byte, as base64 with padding. `format` is the version of that data. `engine` holds `release`, `runtime`, `metering`, `profile` and `abi` as text, and `limits` the limits of the engine under its own names. A field without a value is left out. A later version of Guild can add fields to a body, and the hash covers them.
 
+In `started` and `moved`, `module_sha256` is the SHA-256 digest of the module in lowercase hexadecimal.
+
 Verification runs the module again with the stored inputs, states and events, and compares every byte. It compares the fuel only if `metering` is the same. An entry is `erased` if a body that it needs is gone.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version, start a run or move one. Approval and revocation name the state you want and need no key.
