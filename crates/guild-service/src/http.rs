@@ -56,6 +56,8 @@ use crate::{
 	views, waits, work, work_stats,
 };
 
+pub use crate::contracts::CALLS as UNAVAILABLE;
+
 /// The contract and the commit of this build.
 pub static VERSION: LazyLock<String> = LazyLock::new(|| {
 	let commit = option_env!("GUILD_COMMIT").unwrap_or("unknown");
@@ -257,7 +259,7 @@ async fn readiness(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 }
 
 pub fn router(app: Shared) -> Router {
-	let served = OPERATIONS.iter().filter(|o| SERVED.contains(&o.id) || contracts::CALLS.contains(&o.id));
+	let served = OPERATIONS.iter().filter(|o| SERVED.contains(&o.id) || UNAVAILABLE.contains(&o.id));
 	let router = served.fold(Router::new(), |router, operation| {
 		let method = match operation.method {
 			Method::Get => MethodFilter::GET,
@@ -267,7 +269,7 @@ pub fn router(app: Shared) -> Router {
 			Method::Delete => MethodFilter::DELETE,
 		};
 		// A normal write can store even a refusal for replay or audit.
-		if contracts::CALLS.contains(&operation.id) {
+		if UNAVAILABLE.contains(&operation.id) {
 			return router.route(operation.path, on(method, contracts::unavailable));
 		}
 		let serve = move |State(app): State<Shared>, path: RawPathParams, request: Request| async move {
@@ -1048,12 +1050,8 @@ mod tests {
 
 	#[test]
 	fn every_operation_of_the_contract_is_served() {
-		let served: BTreeSet<_> = SERVED.iter().chain(contracts::CALLS).chain(NOT_SERVED).copied().collect();
+		let served: BTreeSet<_> = SERVED.iter().chain(UNAVAILABLE).chain(NOT_SERVED).copied().collect();
 		assert_eq!(served, OPERATIONS.iter().map(|operation| operation.id).collect());
-		assert_eq!(
-			served.len(),
-			SERVED.len() + contracts::CALLS.len() + NOT_SERVED.len(),
-			"an operation is named twice"
-		);
+		assert_eq!(served.len(), SERVED.len() + UNAVAILABLE.len() + NOT_SERVED.len(), "an operation is named twice");
 	}
 }
