@@ -1366,7 +1366,11 @@ async fn changes_itself(cx: &mut Cx<'_>, id: &AgentId) -> Result<(AgentDoc, Memb
 }
 
 /// What such an agent may do. An admin decides that for the connection of a runtime, so also here.
-fn scopes_of_itself(member: &Member, wanted: Option<Vec<Scope>>, had: &[Scope]) -> Result<Vec<Scope>, Fault> {
+pub(crate) fn scopes_of_itself(
+	member: &Member,
+	wanted: Option<Vec<Scope>>,
+	had: &[Scope],
+) -> Result<Vec<Scope>, Fault> {
 	let mut scopes = wanted.unwrap_or_default();
 	if scopes.contains(&Scope::AgentsManage) {
 		return Err(Fault::field("/scopes", "must not have `agents_manage`, which is for a runtime"));

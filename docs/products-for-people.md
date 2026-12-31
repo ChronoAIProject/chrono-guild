@@ -186,7 +186,7 @@ person.send_confirmed(&answer, &confirmation_id).await?;
 
 For example, your product needs its own runtime. Your server can receive the signing secret directly while a person approves the registration on a page. First ask the operator to enable [approval for your client](deployment.md#everything-else) and check that the identity provider supports [the approval page](../spec/integrations/nyxid.md#approval-on-a-page).
 
-1. Prepare the request. For a `public` runtime a platform administrator must see the name, visibility, principal and push address. For a department update read its current revision first.
+1. Prepare the request. For a `public` runtime a platform administrator must see the name, visibility, principal and push address. Before updating a workspace, department or schedule, read its current revision and show it to the person.
 2. Keep the exact bytes you will send. NyxID shows the person the whole request, records their approval and gives your server a short-lived token for that request. An agent cannot sign the approval.
 3. Send those bytes with `Authorization: Bearer` and the confirmation id as `Idempotency-Key`. Leave out `Acting-As`. Store any secret directly in your secret store. Keep it out of the page, logs and agent messages.
 4. If you lose the response, repeat with the same bytes and confirmation id. If you need a fresh token, [ask before the approval ends and within 7 days of its first token](../spec/integrations/nyxid.md#approval-on-a-page). A changed request needs a new approval. On `revision_mismatch`, show the person what changed first.
@@ -200,7 +200,7 @@ let entry = request.confirmed(&confirmation_id);
 let made = client.send_approved(&request, &entry.confirmation_id).await?;
 ```
 
-There are also builders for `rotateRuntimeSecret`, `putConnection`, `createDepartment` and `updateDepartment`. To raise a limit, use the person's own sign-in.
+There are also builders for `rotateRuntimeSecret`, `putConnection`, `createDepartment`, `updateDepartment`, `updateWorkspace`, `createTrigger`, `updateTrigger` and `createAgent`. Check [what the page can approve](../spec/security.md#one-request-approved-on-a-page) and wait until every server marks the operation with `x-guild-request` in [OpenAPI](../spec/openapi.json).
 
 ## An agent calls by itself
 

@@ -2,11 +2,17 @@
 //! in the workspace are checked in the transaction.
 
 use guild_contract::{
-	confirmation::{ConfirmedRequest, body_digest},
+	confirmation::{ConfirmedRequest, RequestOperation, body_digest},
 	error::ErrorCode,
+	org::UpdateWorkspace,
+	runtime::{CreateAgent, NewAgentOwner},
+	trigger::{CreateTrigger, TriggerSource, UpdateTrigger},
 };
 
-use crate::cx::Call;
+use crate::{
+	cx::{Call, Cx},
+	fault::Fault,
+};
 
 type Refusal = (ErrorCode, &'static str);
 
@@ -57,4 +63,93 @@ fn exact(call: &Call, request: &ConfirmedRequest) -> Result<(), Refusal> {
 		return Err((ErrorCode::PersonRequired, "Send the approved body byte for byte."));
 	}
 	Ok(())
+}
+
+/// A signed-in person can have a stored response under the same key. Check the scope before replay too.
+pub fn body(cx: &Cx<'_>) -> Result<(), Fault> {
+	let call = cx.call();
+	let Some(request) = call.caller.approved_request() else { return Ok(()) };
+	let allowed = match request.operation {
+		RequestOperation::UpdateWorkspace => cx.body_with_fields::<UpdateWorkspace>().is_ok_and(|(patch, fields)| {
+			patch.coordinator.is_some_and(|id| id.is_none() || patch.coordinator_reads_all)
+				&& fields.as_object().is_some_and(|fields| {
+					fields.keys().all(|key| matches!(key.as_str(), "coordinator" | "coordinator_reads_all"))
+				})
+		}),
+		RequestOperation::CreateTrigger => {
+			cx.body::<CreateTrigger>().is_ok_and(|body| matches!(body.source, TriggerSource::Schedule { .. }))
+		}
+		RequestOperation::UpdateTrigger => cx
+			.body::<UpdateTrigger>()
+			.is_ok_and(|patch| matches!(patch.source, None | Some(TriggerSource::Schedule { .. }))),
+		RequestOperation::CreateAgent => cx.body::<CreateAgent>().is_ok_and(
+			|body| matches!(body.agent.owner, NewAgentOwner::Person(subject) if subject == call.caller.subject),
+		),
+		RequestOperation::CreateRuntime
+		| RequestOperation::RotateRuntimeSecret
+		| RequestOperation::PutConnection
+		| RequestOperation::CreateDepartment
+		| RequestOperation::UpdateDepartment => return Ok(()),
+	};
+	if !allowed || serde_json::from_slice::<UniqueFields>(&call.body).is_err() {
+		cx.need_person()?;
+	}
+	Ok(())
+}
+
+/// Structures reject repeated fields when read from bytes. Maps, including agent extensions, keep the last value.
+struct UniqueFields;
+
+impl<'de> serde::Deserialize<'de> for UniqueFields {
+	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+		deserializer.deserialize_any(Self)
+	}
+}
+
+impl<'de> serde::de::Visitor<'de> for UniqueFields {
+	type Value = Self;
+
+	fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("a JSON value with distinct field names")
+	}
+
+	fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+		let mut keys = std::collections::HashSet::new();
+		while let Some(name) = map.next_key::<String>()? {
+			if !keys.insert(name) {
+				return Err(serde::de::Error::custom("repeated field"));
+			}
+			map.next_value::<Self>()?;
+		}
+		Ok(self)
+	}
+
+	fn visit_seq<S: serde::de::SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
+		while seq.next_element::<Self>()?.is_some() {}
+		Ok(self)
+	}
+
+	fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+		Ok(self)
+	}
+
+	fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+		Ok(self)
+	}
+
+	fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+		Ok(self)
+	}
+
+	fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+		Ok(self)
+	}
+
+	fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+		Ok(self)
+	}
+
+	fn visit_unit<E>(self) -> Result<Self, E> {
+		Ok(self)
+	}
 }

@@ -137,7 +137,13 @@ A person can answer an ask in their private chat. NyxID's server sees the confir
 
 NyxID can let a signed-in person approve [one exact set-up request](../security.md#one-request-approved-on-a-page). Keep the bytes on the server. Show the operation, workspace, target, current revision where required, and the complete effect of the body. For a public runtime include its name, visibility, principal and push address. Show every scope of a connection and every change to a department. Sign only after the person approves what they saw.
 
-One approval can cover several exact requests. Show them all on the same page. Then sign a separate token for each request, each with one entry and a different `confirmation_id`.
+Offer only operations that every server marks with `x-guild-request` in [OpenAPI](../openapi.json). For the following requests, also check what the person will approve.
+
+- For `updateWorkspace`, show the coordinator being appointed or removed. Say that the coordinator and its runtime can read all work in the workspace. Send only `coordinator` and, for an appointment, `coordinator_reads_all` set to true
+- For `createTrigger` and `updateTrigger`, show the whole schedule, including the times, time zone, template, originator and who pays. Read the existing trigger before an update. Both the saved and the resulting trigger must be schedules
+- For `createAgent`, show the agent, its scopes and its one key id. The agent must call by itself and belong to the person who approves. Never show the key itself
+
+One approval can cover several exact requests. Show them all on the same page. Then sign a separate token for each request, each with one entry and a different `confirmation_id`. For `updateDepartment`, `updateWorkspace` and `updateTrigger`, include the `revision` shown to the person. The program sends that revision in quotes as `If-Match`. Omit both for every other operation.
 
 - Issue an access token for Guild, valid for at most one minute, with the person's `sub`, `token_type` of `access`, `delegated` set to `true` and the `client_id` of a client in `GUILD_NYXID_REQUEST_CLIENTS`. This list is independent of the one for answers
 - Put exactly one `guild_request` entry in `authorization_details`. Build it from the stored request and the recorded approval. Set `confirmed_by` to `page`. Keep the same `confirmation_id` when issuing a fresh token for a lost response

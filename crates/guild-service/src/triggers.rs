@@ -126,9 +126,12 @@ impl Cx<'_> {
 	}
 
 	/// The trigger in the path, for its originator or an admin.
-	async fn own_trigger(&mut self) -> Result<(Who, TriggerDoc), Fault> {
+	pub(crate) async fn own_trigger(&mut self) -> Result<(Who, TriggerDoc), Fault> {
 		let who = self.enter().await?;
 		let doc = self.trigger().await?;
+		if !matches!(doc.trigger.source, TriggerSource::Schedule { .. }) {
+			self.need_person()?;
+		}
 		self.changes_trigger_as(&who, &doc)?;
 		Ok((who, doc))
 	}
@@ -414,6 +417,12 @@ pub async fn update_trigger(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		crate::review::keep_role(&mut template.review, &old.review, &sent["template"]["review"]);
 	}
 	drop(sent);
+	if let Some(template) = &wanted.template
+		&& (crate::work::raises(&old.limits, &template.limits)
+			|| old.review != ReviewPolicy::None && template.review != old.review)
+	{
+		cx.need_person()?;
+	}
 	let originator = doc.trigger.originator.clone();
 	let clean = Clean::default().keeps([&doc.trigger.name]);
 	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;

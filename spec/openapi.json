@@ -557,7 +557,7 @@
           "Workspaces"
         ],
         "summary": "Change a workspace",
-        "description": "Workspace admins and above. Must be signed in as a person.",
+        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -646,6 +646,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-people": true,
         "requestBody": {
           "required": true,
@@ -3973,7 +3974,7 @@
           "Agents"
         ],
         "summary": "Register an agent that calls by itself",
-        "description": "Registers the agent and ties its key in one step. It has `calls_by_itself`, and needs no runtime and no connection. Its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`, both with its `runtime_id` and `external_id`. While nothing comes with its key, nobody can give it work. Workspace members and above. Must be signed in as a person.",
+        "description": "Registers the agent and ties its key in one step. It has `calls_by_itself`, and needs no runtime and no connection. Its owner or an admin changes it with `putAgent` and withdraws it with `archiveAgent`, both with its `runtime_id` and `external_id`. While nothing comes with its key, nobody can give it work. Workspace members and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve only an agent that calls by itself, with `agent.owner.type` set to `person`, `agent.owner.id` equal to the approver's subject and one `key_id`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -4048,6 +4049,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "requestBody": {
           "required": true,
           "content": {
@@ -10195,7 +10197,7 @@
           "Triggers"
         ],
         "summary": "Create a schedule, a webhook or a source of issues at GitHub",
-        "description": "The caller becomes the originator of every work item it creates. Workspace members and above. Must be signed in as a person.",
+        "description": "The caller becomes the originator of every work item it creates. Workspace members and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve only a `schedule`.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -10270,6 +10272,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-people": true,
         "requestBody": {
           "required": true,
@@ -10375,7 +10378,7 @@
           "Triggers"
         ],
         "summary": "Change, enable or disable a trigger",
-        "description": "Only the originator or an admin may call this. Whoever switched it off has to switch it on again: the originator, or an admin. The other one gets `forbidden`. If both did it, both have to, and until then the answer is `200` with `enabled` still false. Workspace members and above. Must be signed in as a person.",
+        "description": "Only the originator or an admin may call this. Whoever switched it off has to switch it on again: the originator, or an admin. The other one gets `forbidden`. If both did it, both have to, and until then the answer is `200` with `enabled` still false. Workspace members and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve changes only to a `schedule` that stays a schedule. Raising or removing a template limit or changing an existing review needs a signed-in person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -10474,6 +10477,7 @@
             "description": "`identity_unavailable`, `unavailable`"
           }
         },
+        "x-guild-request": true,
         "x-people": true,
         "requestBody": {
           "required": true,
@@ -13047,7 +13051,11 @@
               "rotateRuntimeSecret",
               "putConnection",
               "createDepartment",
-              "updateDepartment"
+              "updateDepartment",
+              "updateWorkspace",
+              "createTrigger",
+              "updateTrigger",
+              "createAgent"
             ],
             "description": "The operations for which a person may approve one exact request on a page."
           },
@@ -13058,7 +13066,7 @@
           },
           "revision": {
             "$ref": "#/components/schemas/Revision",
-            "description": "Required for updateDepartment. Absent for every other operation."
+            "description": "Required for updateDepartment, updateTrigger and updateWorkspace. Absent for every other operation."
           },
           "body_sha256": {
             "type": "string",
@@ -13089,7 +13097,11 @@
         "if": {
           "properties": {
             "operation": {
-              "const": "updateDepartment"
+              "enum": [
+                "updateDepartment",
+                "updateTrigger",
+                "updateWorkspace"
+              ]
             }
           }
         },

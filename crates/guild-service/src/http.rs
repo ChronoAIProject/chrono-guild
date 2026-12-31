@@ -19,6 +19,7 @@ use axum::{
 use guild_contract::{
 	CONTRACT_VERSION,
 	common::{Actor, Timestamp},
+	confirmation::RequestOperation,
 	error::ErrorCode,
 	ids::{RunId, WorkspaceId},
 	inbox::{AuditOutcome, AuditRecord, Readiness, ReadinessStatus},
@@ -764,6 +765,7 @@ async fn attempt(
 	// It may have waited long for its place.
 	app.unread.may_begin(call).map_err(Full::refuse)?;
 	cx.asks = asks;
+	confirmed::body(&cx)?;
 	if let Some(replay) = replay
 		&& let Some(stored) = cx.tx.get::<ReplayDoc>(&replay.key).await?
 		&& cx.now_ms() - stored.created_ms < REPLAY_MS
@@ -894,6 +896,17 @@ async fn repeat(cx: &mut Cx<'_>, replay: &ReplayKey, stored: ReplayDoc) -> Resul
 /// Whoever lost their access or their role since then does not get the first answer again.
 async fn may_still(cx: &mut Cx<'_>) -> Result<(), Fault> {
 	let operation = cx.call().operation;
+	if let Some(request) = cx.call().caller.approved_request() {
+		match request.operation {
+			RequestOperation::UpdateTrigger => return cx.own_trigger().await.map(drop),
+			RequestOperation::CreateAgent => {
+				let member = cx.enter_as(Role::Member).await?;
+				let body: guild_contract::runtime::CreateAgent = cx.body()?;
+				return org::scopes_of_itself(&member, body.agent.scopes, &[]).map(drop);
+			}
+			_ => {}
+		}
+	}
 	let least = match operation.access {
 		// It makes the caller a member, and tells no more than the workspace that they joined.
 		Access::Subject => return Ok(()),

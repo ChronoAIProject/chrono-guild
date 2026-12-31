@@ -652,15 +652,31 @@ fn only_these_operations_take_a_request_confirmed_on_a_page() {
 	found.sort();
 	assert_eq!(
 		found,
-		["createDepartment", "createRuntime", "putConnection", "rotateRuntimeSecret", "updateDepartment"]
+		[
+			"createAgent",
+			"createDepartment",
+			"createRuntime",
+			"createTrigger",
+			"putConnection",
+			"rotateRuntimeSecret",
+			"updateDepartment",
+			"updateTrigger",
+			"updateWorkspace",
+		]
 	);
 	let schema = &document["components"]["schemas"]["ConfirmedRequest"];
 	assert_eq!(schema["additionalProperties"], false);
-	assert_eq!(schema["properties"]["operation"]["enum"].as_array().unwrap().len(), 5);
+	let names = schema["properties"]["operation"]["enum"].as_array().unwrap();
+	let mut operations: Vec<_> = names.iter().map(|name| name.as_str().unwrap()).collect();
+	operations.sort();
+	assert_eq!(operations, found);
 	assert_eq!(schema["properties"]["confirmed_by"]["enum"], serde_json::json!(["page"]));
 	let schemas = &document["components"]["schemas"];
 	assert_eq!(schemas["ConfirmedAnswer"]["properties"]["confirmed_by"]["const"], "private_chat");
-	assert_eq!(schema["if"]["properties"]["operation"]["const"], "updateDepartment");
+	assert_eq!(
+		schema["if"]["properties"]["operation"]["enum"],
+		json!(["updateDepartment", "updateTrigger", "updateWorkspace"])
+	);
 	assert_eq!(schema["then"]["required"], json!(["revision"]));
 	assert_eq!(schema["else"]["not"]["required"], json!(["revision"]));
 }

@@ -193,10 +193,23 @@ fn who(operation: &Operation) -> String {
 		}
 	};
 	if let Some(approved) = RequestOperation::named(operation.id) {
-		let limits = if matches!(approved, RequestOperation::CreateDepartment | RequestOperation::UpdateDepartment) {
-			" Raising a limit still needs a signed-in person."
-		} else {
-			""
+		let limits = match approved {
+			RequestOperation::UpdateWorkspace => {
+				" A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it."
+			}
+			RequestOperation::CreateTrigger => " A page can approve only a `schedule`.",
+			RequestOperation::UpdateTrigger => {
+				" A page can approve changes only to a `schedule` that stays a schedule. Raising or removing a template limit or changing an existing review needs a signed-in person."
+			}
+			RequestOperation::CreateAgent => {
+				" A page can approve only an agent that calls by itself, with `agent.owner.type` set to `person`, `agent.owner.id` equal to the approver's subject and one `key_id`."
+			}
+			RequestOperation::CreateDepartment | RequestOperation::UpdateDepartment => {
+				" Raising a limit still needs a signed-in person."
+			}
+			RequestOperation::CreateRuntime
+			| RequestOperation::RotateRuntimeSecret
+			| RequestOperation::PutConnection => "",
 		};
 		format!(
 			"{who} Sign in as a person or send the exact request approved on a page with a `guild_request` token.{limits}"
