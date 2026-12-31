@@ -66,8 +66,13 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	wanted.title.iter().try_for_each(|title| clean.name("/title", title))?;
 	clean.labels(wanted.labels.as_deref().unwrap_or_default())?;
 	clean.resources(wanted.resources.as_deref().unwrap_or_default())?;
+	let pin = old.fence.is_some() && old.on_failure != OnFailure::End && wanted.on_failure == Some(OnFailure::End);
 	if let Some(expected) = &wanted.expected_values {
-		cx.check_new_list(&doc, expected).await?;
+		if pin {
+			crate::values::check_list(expected)?;
+		} else {
+			cx.check_new_list(&doc, expected).await?;
+		}
 	}
 	let old = doc.item.limits.clone();
 	let mut fields = take!(wanted into doc.item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
@@ -75,7 +80,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if raises(&old, &doc.item.limits) {
 		cx.need_member(&who)?;
 	}
-	if fields.contains(&"on_failure") && doc.must_keep_holder() {
+	if pin {
 		let item = &mut doc.item;
 		if open_decision(item).is_some() || doc.route_ask.is_some() || doc.back.is_some() {
 			let why = "After a claim, `on_failure` cannot change while a decision or routing is pending.";
@@ -85,6 +90,10 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let run = cx.tx.find::<RunDoc>(latest).await?.pop().map(|doc| doc.run);
 		let cannot = || refuse(ErrorCode::InvalidState, "The latest run has no holder who can continue.");
 		let run = run.filter(|run| Some(run.fence) == item.fence).ok_or_else(cannot)?;
+		if doc.claimed_as.is_none() || doc.claimed_as != item.assignee {
+			let why = "The assignment at the last claim has changed or is unknown.";
+			return Err(refuse(ErrorCode::InvalidState, why).is(item.status));
+		}
 		let holder = Some(assignee_of(&run.holder));
 		if item.assignee != holder {
 			if !matches!(item.assignee, Some(Assignee::Department { .. })) {

@@ -366,8 +366,11 @@ impl Cx<'_> {
 		let closed_at = self.time_in_order();
 		if let Some(run) = &run {
 			doc.note_run(&run.holder, run.started_at, run.state);
-			if cause == Cause::Claim && doc.item.on_failure == OnFailure::End {
-				doc.item.assignee = Some(assignee_of(&run.holder));
+			if cause == Cause::Claim && !doc.must_keep_holder() {
+				doc.claimed_as.clone_from(&doc.item.assignee);
+				if doc.item.on_failure == OnFailure::End {
+					doc.item.assignee = Some(assignee_of(&run.holder));
+				}
 			}
 		}
 		let item = &mut doc.item;
@@ -543,19 +546,52 @@ impl Cx<'_> {
 		doc.item.status == Status::Waiting && doc.wake_ms.is_some_and(|wake| wake <= self.now_ms())
 	}
 
+	async fn assignee_problem(&mut self, doc: &ItemDoc) -> Result<Option<&'static str>, Fault> {
+		let Some(assignee) = &doc.item.assignee else { return Ok(None) };
+		Ok(match assignee {
+			Assignee::Department { .. } => None,
+			Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
+				Some("The agent only gives work now and takes none.")
+			}
+			_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
+				Some("The agent returns text only, and this work requires a value.")
+			}
+			_ if self.who_did(doc.item.checks_id.as_ref()).await?.contains(assignee_id(assignee)) => {
+				Some("The assignee worked on what this work checks.")
+			}
+			_ => None,
+		})
+	}
+
 	pub async fn holder_can_return(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
-		match &doc.item.assignee {
-			Some(Assignee::Member(id)) => self.works_here(id).await,
+		if self.assignee_problem(doc).await?.is_some() {
+			return Ok(false);
+		}
+		let holder = match &doc.item.assignee {
+			Some(Assignee::Member(id)) if self.works_here(id).await? => Party::Member(id.clone()),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
-				Ok(agent.state != AgentState::Archived
-					&& agent.takes_work
-					&& self.has_runtime(&agent).await?
-					&& self.owner_works(&agent).await?
-					&& self.may_do(&agent, doc).await?)
+				if agent.state == AgentState::Archived
+					|| !self.has_runtime(&agent).await?
+					|| !self.owner_works(&agent).await?
+					|| !self.may_do(&agent, doc).await?
+				{
+					return Ok(false);
+				}
+				Party::Agent(id.clone())
 			}
-			_ => Ok(false),
+			_ => return Ok(false),
+		};
+		if self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?.contains(party_id(&holder)) {
+			return Ok(false);
 		}
+		let Some(Assignee::Department { id, role }) = &doc.claimed_as else { return Ok(true) };
+		let department = self.department(id).await?.department;
+		Ok(department.state == Lifecycle::Active
+			&& match role {
+				Some(role) => self.who_has(id, role).await?.contains(&holder),
+				None => department.members.contains(&holder),
+			})
 	}
 
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
@@ -589,25 +625,10 @@ impl Cx<'_> {
 			Some(Assignee::Department { id, .. }) => self.department(id).await?.department.state != Lifecycle::Active,
 			_ => false,
 		};
-		// Its runtime said so after it got the work. A run that had begun went on.
-		if let Some(assignee) = &doc.item.assignee {
-			let why = match assignee {
-				// The department keeps the assignment. Check each candidate in takers.
-				Assignee::Department { .. } => None,
-				Assignee::Agent(id) if !self.agent(id).await?.agent.takes_work => {
-					Some("The agent only gives work now and takes none.")
-				}
-				_ if self.lacks_values(assignee, &doc.item.expected_values).await? => {
-					Some("The agent returns text only, and this work requires a value.")
-				}
-				_ if self.who_did(doc.item.checks_id.as_ref()).await?.contains(assignee_id(assignee)) => {
-					Some("The assignee worked on what this work checks.")
-				}
-				_ => None,
-			};
-			if let Some(why) = why {
-				return self.take_away(doc.clone(), why).await;
-			}
+		if !doc.must_keep_holder()
+			&& let Some(why) = self.assignee_problem(doc).await?
+		{
+			return self.take_away(doc.clone(), why).await;
 		}
 		if doc.assignee_gone || closed {
 			doc.assignee_gone = false;
@@ -782,6 +803,7 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		let keep = doc.must_keep_holder();
 		if keep
+			&& cause != Cause::BlockerFailed
 			&& doc.item.status != Status::InReview
 			&& !matches!(&doc.item.run_id, Some(id) if self.run(id).await?.run.state == RunState::Submitted)
 		{
@@ -1200,6 +1222,7 @@ impl Cx<'_> {
 			route_ask: None,
 			keep_reviewer: false,
 			given_by: Some(self.actor.clone()),
+			claimed_as: None,
 			passes: Default::default(),
 			yes: Default::default(),
 			spend_notices: 0,
@@ -1907,6 +1930,7 @@ impl Cx<'_> {
 		doc.back = None;
 		self.withdraw_route(doc).await?;
 		doc.given_by = Some(self.actor.clone());
+		doc.claimed_as = None;
 		let to = match &assignee {
 			Some(Assignee::Department { id, .. }) if doc.item.department_id.as_ref() != Some(id) => Some(id.clone()),
 			_ => None,
@@ -2124,8 +2148,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	// After the end of a stop, the sweep may not have come to it yet. Whoever may check something can have worked on it
 	// since the offer.
-	let checks = doc.item.checks_id.is_some();
-	if checks || doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
+	let recheck = doc.item.checks_id.is_some() || doc.must_keep_holder();
+	if recheck || doc.item.holds.contains(&Hold::Stopped) || cx.waits_for_a_look(&doc).await? {
 		cx.recheck.insert(crate::store::Doc::key(&doc));
 		boxed(|| cx.settle_all()).await?;
 		doc = cx.item(&doc.item.id).await?;
@@ -2133,7 +2157,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
 		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);
 		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref(), &who);
-		if checks {
+		if recheck {
 			// This stores what the look above found.
 			return Reply::json(409, &refusal.problem(&cx.call().request_id));
 		}

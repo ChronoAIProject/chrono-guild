@@ -395,6 +395,7 @@ impl Cx<'_> {
 			self.router_for(&item.item).await?
 		};
 		self.workers_changed(&item).await?;
+		item.claimed_as = None;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
 		if router.is_some() {
 			item.back = Some(Back { declined_reason: None, unclaimed: true });

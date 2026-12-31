@@ -78,7 +78,7 @@ impl Cx<'_> {
 			return Ok((them, None));
 		}
 		let is_from_them = doc.given_by.as_ref() == Some(&Actor::Member(person.clone()));
-		let straight = matches!(doc.item.assignee, Some(Assignee::Agent(_))) && is_from_them;
+		let straight = matches!(doc.assignment(), Some(Assignee::Agent(_))) && is_from_them;
 		if straight || self.leads_somewhere(&asks.id).await? || self.used_up(Some(doc)).await?.is_some() {
 			return Ok((them, None));
 		}

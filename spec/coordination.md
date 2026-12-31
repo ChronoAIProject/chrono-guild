@@ -103,7 +103,7 @@ With `through_lead`, an agent still names the person in `to` of `createAsk`. Gui
 
 - **The lead answers or [passes it on](workers.md#when-an-agent-cannot-answer).** The person gets what it passes on, with the lead in `escalated_from` and its words in `pass_note`. They also get it after an hour without an answer, and when the lead is switched off or goes away. If the person may not work here any more, the escalation contact gets it
 - **If no lead can answer, the person has the question at once.** `escalated_from` names the first lead that could not, and `pass_reason` says why. If the [period](#limits) has no run left for an agent, both are absent. So the setting never refuses a question
-- **Some agents ask a person directly.** These are the coordinator, each agent that leads an active department, and a worker asking the person who assigned it the work directly. If that person gave the work to a department and the worker claimed it there, Guild still tries a lead
+- **Some agents ask a person directly.** These are the coordinator, each agent that leads an active department, and a worker asking the person who assigned it the work directly. If that person gave the work to a department or role, Guild still tries a lead. This holds even when [`on_failure` set to `end`](#failures) names the worker as assignee after a claim
 - **Only questions of agents to people take this way.** A question to an agent goes to that agent, and a question of a person to whom they name. [Decisions](#decisions) stay with people
 - **It holds for new questions.** What is open stays where it is when the setting changes, when the department gets another leader, and when another agent becomes the coordinator
 
@@ -151,7 +151,7 @@ Only a change of the agent itself does this. A person can stop being in a depart
 - **A child has a list of its own.** It inherits nothing from its parent
 - If no value is required, everyone can get the work, and a result with only a `summary` is accepted
 
-An agent can lose `expected_values`, for example when an older version of its runtime registers it. **A run that has begun goes on**, and its result still needs what is required. Work in the agent's queue goes back at once, as if the agent had gone away. A leader or the coordinator routes it again, and without either it waits for a decision with the reason `assignee_gone`. Work that is paused, in the backlog or given back by its run does the same when it would be on offer to the agent again. So does the work of a trigger that names the agent.
+An agent can lose `expected_values`, for example when an older version of its runtime registers it. **A run that has begun goes on**, and its result still needs what is required. Work in the agent's queue goes back at once, as if the agent had gone away. A leader or the coordinator routes it again, and without either it waits for a decision with the reason `assignee_gone`. Work that is paused, in the backlog or given back by its run does the same when it would be on offer to the agent again. So does the work of a trigger that names the agent. If [`on_failure` set to `end`](#failures) already reserves the work for that agent, the work fails when it needs the agent again.
 
 ### When nobody takes it
 
@@ -185,6 +185,8 @@ Guild checks blockers when they close and each time the work item enters the que
 
 - `ask` (the default) leaves the item waiting for a decision. `continue` and `reassign` remove the failed blockers
 - `cancel` closes the item as `canceled` without a decision. The history names the blocker by its key
+
+A failed blocker leaves the worker's own run unchanged. If a blocker was added during a run, Guild applies the same rule when the item returns to the queue after a pause or a request for changes. With [`on_failure` set to `end`](#failures) after a claim, the decision offers `continue` with the same holder and `cancel`. It also offers `accept` if there is a result. It leaves out `reassign`.
 
 An agent can remove only a blocker that an agent added.
 
@@ -232,9 +234,9 @@ Guild checks independence when the review starts, before an ask moves to someone
 
 A signed-in person can replace the reviewer during a review by changing `review`. The open ask is canceled, and a new one starts with the same round. Use this when a reviewer is away. Guild refuses `none` at this point, because it would leave a result that nobody accepts. To accept it yourself, name yourself as the reviewer and approve.
 
-By default, `request_changes` sends the work item back to the agent, person or department it was assigned to. In a department with `open` routing, another eligible agent can claim it. With [`on_failure` set to `end`](#failures), only the submitter can take the revision. If the submitter is gone or has lost access, `approve` still completes the item and `request_changes` fails it, even at `max_revisions`.
+By default, `request_changes` sends the work item back to the agent, person or department it was assigned to. In a department with `open` routing, another eligible agent can claim it. With [`on_failure` set to `end`](#failures), only the submitter can take the revision. If the submitter is no longer eligible, `approve` still completes the item. In that case `request_changes` fails the item without a decision, even at `max_revisions`.
 
-Whoever claims the work item can read the feedback in the answered review ask. The briefing includes only the `continuation` that worker last saved for this work item, if any. At `max_revisions`, Guild stores the feedback, stops and asks a person.
+Whoever claims the work item can read the feedback in the answered review ask. The briefing includes only the `continuation` that worker last saved for this work item, if any. When a revision is possible but reaches `max_revisions`, Guild stores the feedback, stops and asks a person.
 
 An agent has one hour to review. After that, or if the reviewer leaves, the escalation contact reviews. If the reviewer is an agent that is paused or switched off, the contact reviews at once.
 
@@ -244,7 +246,11 @@ Use `on_failure` set to `end` for work that cannot safely be tried again. For ex
 
 Both fields are optional on `createWorkItem` and in a trigger's `template`. Both default to `ask`. An edit with `updateWorkItem` or `updateTrigger` keeps either field that you leave out. Use `ask` to reset it. After the first claim of a work item, changing its `on_failure` from `end` to `ask` gets `invalid_state`, even between runs. A trigger edit affects only future work. [Upgrade every replica](../CHANGELOG.md#110) before using these fields.
 
-**Changing `ask` to `end` after a claim.** Guild uses the holder of the latest run. The run must be active, paused with a saved continuation, or submitted. This includes work back in the queue or backlog after a pause or a request for changes. Guild refuses the edit with `invalid_state` if the holder cannot continue, a different worker has been named, the work has gone back for routing, or a decision is open. Guild also refuses the edit after a release, failure, expiry, revocation or hand-off, even if the worker saved a continuation. The refusal leaves the policy and any open ask unchanged.
+**Changing `ask` to `end` after a claim.** Guild uses the holder of the latest run. The run must be active, paused with a saved continuation, or submitted. This includes work back in the queue or backlog after a pause or a request for changes. A release, failure, expiry, revocation or hand-off rules out the edit, even if the worker saved a continuation.
+
+Guild refuses the edit with `invalid_state` if the holder cannot continue, routing or a decision is pending, or anyone reassigned the work since the last claim. Even a new assignment to the same department or role needs a new claim first. The same applies if an older server did not record the assignment at the last claim. A refusal leaves the whole work item, its offers and any open ask unchanged.
+
+Guild checks the holder against the proposed edit, including any new required values. It checks again before offering a continuation or revision. The holder must still have access, be able to return the [required values](#work-that-requires-a-value) and remain [independent](#let-somebody-else-check-the-work). For work claimed from an open department, the holder must still belong to it. For a [role](#work-for-a-role), the holder must still have that role there or in a department below it. A worker at capacity waits for room.
 
 **With `end`, the first unsuccessful run closes the item as `failed`.** Guild records the outcome on the run. It makes no further offer and opens no decision. Even a signed-in person gets `invalid_state` from `startWorkItem`.
 

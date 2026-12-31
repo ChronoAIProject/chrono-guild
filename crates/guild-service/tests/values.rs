@@ -337,7 +337,8 @@ async fn on_failure_end_checks_required_values_in_the_same_edit_and_on_return() 
 	let held = take(&office, 0, &item).await?;
 	let until = WaitFor::Authorization { reason: "Grant access".into(), url: None };
 	let pause = Pause { until, continuation: Some("next".into()), usage: None };
-	let paused = office.worker(0).pause_run(&held, &pause, &random()).await?;
+	office.worker(0).pause_run(&held, &pause, &random()).await?;
+	let paused = read(&office, &item).await?;
 	let change =
 		UpdateWorkItem { on_failure: Some(OnFailure::End), expected_values: Some(amount()?), ..Default::default() };
 	let patch = async |item: &WorkItem, change: &UpdateWorkItem| {
@@ -347,7 +348,8 @@ async fn on_failure_end_checks_required_values_in_the_same_edit_and_on_return() 
 	assert_eq!(read(&office, &item).await?, paused);
 	let resume = Resume { run_id: None, note: String::new() };
 	person.resume_work_item(id, &item.id, &resume, &random()).await?;
-	let queued = update(&office, &item, amount()?).await?;
+	update(&office, &item, amount()?).await?;
+	let queued = read(&office, &item).await?;
 	let policy = UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() };
 	assert_eq!(code(patch(&queued, &policy).await), Some(ErrorCode::InvalidState));
 	assert_eq!(read(&office, &item).await?, queued);
