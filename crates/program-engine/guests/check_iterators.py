@@ -117,10 +117,23 @@ def check_bytecode(original, guest, table):
         "end = emit_goto(s, OP_goto, -1);", "emit_label(s, absent);",
         "emit_op(s, OP_drop);", "emit_label(s, end);", "emit_op(s, OP_drop);",
     ], "async return")
-    require(guest[19070].strip() == "sp[0] = JS_DupValue(ctx, sp[-(5 + SAVED_SITE)]);" and
-            guest[28820].strip() == "ignore = emit_goto(s, OP_catch, -1);" and
-            guest[28821].strip() == "emit_op(s, OP_iterator_from_finally);" and
-            guest[28818].strip() == "emit_op(s, OP_throw);", "async rethrow")
+    require(guest[19070].strip() == "sp[0] = JS_DupValue(ctx, sp[-(5 + SAVED_SITE)]);",
+            "async iterator receiver")
+    # Both exits from cleanup must return to the original throw.
+    require([line.strip() for line in guest[28816:28828]] == [
+        "emit_label(s, label_error);",
+        "cleanup = emit_goto(s, OP_gosub, -1);",
+        "emit_op(s, OP_throw);",
+        "emit_label(s, cleanup);",
+        "ignore = emit_goto(s, OP_catch, -1);",
+        "emit_op(s, OP_iterator_from_finally);",
+        "emit_async_iterator_close(s);",
+        "emit_op(s, OP_drop); /* catch offset */",
+        "emit_op(s, OP_ret);",
+        "emit_label(s, ignore);",
+        "emit_op(s, OP_drop); /* close failure */",
+        "emit_op(s, OP_ret);",
+    ], "async rethrow")
 
 
 if __name__ == "__main__":

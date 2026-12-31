@@ -457,7 +457,8 @@ int poll(void) {
         location = body->rejection;
         exception(body->promise_result, UNCAUGHT);
     }
-    if (unhandled) {
+    // An outstanding answer can still resume the body or its cleanup.
+    if (unhandled && (state != JS_PROMISE_PENDING || answered == frame.issued)) {
         location = unhandled->origin;
         exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
     }

@@ -112,6 +112,13 @@
 +                       rethrows directly when the empty call was removed. */
 +                    if (*pc != OP_gosub && *pc != OP_throw)
 +                        location = (Location){0};
+@@ -21483 +21526 @@
+-            goto done;
++            break;
+@@ -21565 +21607,0 @@
+-        /* resume next case in AWAITING_RETURN state */
+@@ -21573,0 +21616 @@
++        js_async_generator_resume_next(ctx, s);
 @@ -21783,0 +21827 @@
 +    uint8_t async_iterator : 1;
 @@ -23194,0 +23239,12 @@
@@ -240,16 +247,31 @@
 -                    emit_label(s, label_next2);
 -                    emit_op(s, OP_drop);
 +                    emit_async_iterator_close(s);
-@@ -28556,0 +28589,2 @@
+@@ -28474,0 +28507 @@
++                emit_source_pos(s, s->token.ptr);
+@@ -28546,2 +28578,0 @@
+-/* XXX: handle IteratorClose when exiting the loop before the
+-   enumeration is done */
+@@ -28556,0 +28588,2 @@
 +    int label_error = -1;
 +    const uint8_t *of_ptr;
-@@ -28665,0 +28700 @@
+@@ -28583,0 +28617,3 @@
++    /* A for-await binding can yield after the iterator has advanced. */
++    break_entry.has_iterator = is_async;
++    break_entry.async_iterator = is_async;
+@@ -28665,0 +28702 @@
 +    of_ptr = s->token.ptr;
-@@ -28701 +28736,3 @@
+@@ -28685,0 +28723,2 @@
++        /* A yield in the iterable expression precedes iterator creation. */
++        break_entry.has_iterator = FALSE;
+@@ -28696,3 +28734,0 @@
+-        /* set has_iterator after the iterable expression is parsed so
+-           that a yield in the expression does not try to close a
+-           not-yet-created iterator */
+@@ -28701 +28737,2 @@
 -        if (is_async)
 +        emit_source_pos(s, of_ptr);
 +        if (is_async) {
-+            break_entry.async_iterator = TRUE;
 @@ -28703 +28740,3 @@
 -        else
 +            emit_op(s, OP_drop); /* replace the synchronous close marker */

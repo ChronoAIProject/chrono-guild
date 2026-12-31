@@ -87,6 +87,11 @@ or cannot settle with no open requests gives `Failed(Fault::Unsettled)`.
 For example, a final bare `request('a', 0)` fails and gives the host nothing
 to dispatch. Dispatch only the requests in `Waiting`.
 
+While the body is pending, an unanswered request can still let it finish
+cleanup or handle a rejection. The host receives those requests first.
+The body's own failure takes precedence. Otherwise an unhandled rejection
+is reported when the body finishes or no requests remain open.
+
 The engine cannot know whether a promise will be used later. What counts
 is whether a request is still unanswered when the body finishes. For example,
 `request('a', {}); return await request('b', {})` succeeds if the host answers
@@ -279,6 +284,11 @@ The guest uses the same close operation for the five helper methods.
 Their separate lookups at 44264, 44300, 44343, 44425 and 44455 now share
 the call at guest line 44419. The lookups for `concat` and the inner
 iterator of `flatMap` also use `JS_IteratorClose`.
+
+Two other lookups forward `return` to a wrapped iterator. `Iterator.from`
+looks it up on `it->wrapped_iter` at 43503 (guest 43495). The async adapter
+looks it up on `s->sync_iter` at 54279 (guest 54273). The check compares
+both forwarding paths with the original source.
 
 #### Bytecode
 
