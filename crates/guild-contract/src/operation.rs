@@ -1436,7 +1436,7 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/contracts",
 		CONTRACTS,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Create a contract",
 	)
@@ -1469,7 +1469,7 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions",
 		CONTRACTS,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Publish a version of a contract",
 	)
@@ -1519,11 +1519,10 @@ pub const OPERATIONS: &[Operation] = &[
 		R::Key,
 		"Start a contract as a work item",
 	)
-	.notes("Requires permission to create work. An agent may use `Acting-Run` for a run it holds. Input errors point to `/needs/<name>`.")
-	.acting_run()
+	.notes("Requires permission to create work. The run is a root, so `originator_subject` and `follows_id` have the rules of `createWorkItem` and `Acting-Run` is refused. Input errors point to `/needs/<name>`.")
 	.body(of::<StartContract>)
 	.created(of::<WorkItem>)
-	.errors(&[E::NotIndependent]),
+	.errors(&[E::LimitReached, E::NotIndependent]),
 	op(
 		"getContractRun",
 		Get,

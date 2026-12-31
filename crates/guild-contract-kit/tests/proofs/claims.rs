@@ -1,0 +1,867 @@
+// Concrete witnesses for the library statements. All vectors are built by
+// ordinary Rust so a contradictory shape cannot discharge the tests.
+#[cfg(verus_only)]
+use vstd::prelude::*;
+use crate::kit::*;
+use crate::trace::*;
+
+#[cfg(verus_only)]
+verus! {
+use crate::outline::{Phase, State};
+
+spec fn ids(code: bool) -> Ids {
+	Ids {
+		confirm: false, conditional: false, repairs: if code { 3u32 } else { 2u32 },
+		ask_before_merge: 0, safe: Step(0), deployed: Step(0), tester: (Step(0), Role(0)),
+		code, plan: (Step(1), Role(1)), make: (Step(2), Role(1)), fix: (Step(3), Role(1)),
+		merge: (Step(4), Role(4)), test: Step(5), review: (Step(6), Role(2)),
+		vote: (Step(7), Role(3)), ask: (Step(8), Role(3)), yes: 2,
+	}
+}
+
+spec fn model() -> Model {
+	Model {
+		phase_number: |p: Phase| match p { Phase::Planning => 1u32, Phase::Building => 2u32, _ => 3u32 },
+		follows: |p: u32, q: u32| (p == 1 && q == 2) || (p == 2 && q == 3),
+		in_state: |p: u32, s: Step| p == s.0 && p <= 2,
+		declared: |s: Step, k: u32, r: Role| k == 1 && r == Role(1),
+		limits: (20u32, 3u32, 1u32),
+		release_choice: |s: Step| if s == Step(7) { 2u32 } else { 0u32 },
+		valid: |n: Needs| n.values.len() == 0,
+		output: |s: Step, v: Seq<Val>| v.len() == 0,
+		command: |s: Step| 1u32,
+		owners: |r: Role| false,
+		excludes: |r: Role, w: Role| r == Role(2) && w == Role(1),
+		human: |r: Role| r == Role(3),
+		choice: |s: Step, c: u32| c == 1 || c == 2,
+		initial: |n: Needs, t: Turn<State>| true,
+		reacts: |n: Needs, s: State, e: Event, t: Turn<State>| true,
+	}
+}
+
+spec fn without_exclusions() -> Model {
+	Model { excludes: |r: Role, w: Role| false, ..model() }
+}
+
+spec fn facts() -> Facts {
+	Facts {
+		actor: |q: OrderNo| q.0 as int,
+		owner: |a: int| a,
+		filled: set![
+			(1int, Role(1)), (1int, Role(2)), (2int, Role(2)), (3int, Role(2)),
+			(4int, Role(2)), (3int, Role(3)), (5int, Role(3)), (6int, Role(4))
+		],
+		people: set![3int, 5int],
+		number: |p: Principal| match p { Principal::Actor(a) => Who(a as u32), _ => Who(0) },
+		key: |w: Who| Principal::Actor(w.0 as int),
+		result: |q: OrderNo| q.0 as int,
+		target: |q: OrderNo| 1int,
+		ran: |q: OrderNo| 1u32,
+		bound: |c: u32| 2int,
+		exit: |q: OrderNo| 0int,
+	}
+}
+
+spec fn turn(phase: Phase, limit: u32, orders: Vec<Order>) -> Turn<State> {
+	Turn { state: State { phase, rounds: Rounds { used: 0, limit } }, orders }
+}
+
+proof fn first_turn(code: bool, values: Vec<Val>, jobs: Vec<Order>, empty: Vec<Order>)
+	requires
+		values@.len() == 0, empty@.len() == 0, jobs@.len() == 1,
+		jobs@[0] matches Order::Work { step, role, after } && step == (if code { Step(1) } else { Step(2) })
+			&& role == Role(1) && after@.len() == 0,
+{
+	let d = ids(code);
+	let m = model();
+	let cap = if code { 3u32 } else { 2u32 };
+	let phase = if code { Phase::Planning } else { Phase::Building };
+	let r = Trace { n: Needs { values }, t: seq![turn(phase, cap, jobs)], e: seq![], h: facts() };
+	let bad = Trace { t: seq![turn(Phase::Done, 0, jobs)], ..r };
+	let missing = Trace { t: seq![turn(phase, cap, empty)], ..r };
+	reveal_with_fuel(sent, 2);
+	reveal_with_fuel(count, 2);
+	assert(sent(r.t, 1) =~= jobs@);
+	assert(sent(r.t, 1).drop_last().len() == 0);
+	assert(history(m, r));
+	assert(claim_outline(m, d, r, 0));
+	assert(!claim_outline(m, d, bad, 0));
+	assert(claim_start_order(m, d, r, 0));
+	assert(!claim_start_order(m, d, missing, 0));
+	assert(claim_repairs(m, d, r, 0));
+	assert(!claim_repairs(m, d, bad, 0));
+	assert(pending(sent(r.t, 1), r.e.take(0), 1));
+	assert(claim_frontier(m, d, r, 0));
+	assert(!claim_frontier(m, d, bad, 0));
+	assert(claim_progress(m, d, r, 0));
+	let over = Turn { state: State { phase: Phase::Repairing, rounds: Rounds { used: 9, limit: cap } }, orders: jobs };
+	assert(!claim_progress(m, d, Trace { t: seq![over], ..r }, 0));
+	assert(claim_fresh_gate(m, d, r, 0));
+	assert(claim_on_red(m, d, r, 0));
+}
+pub struct Sample {
+	values: Vec<Val>,
+	empty: Vec<Order>,
+	draft: Vec<Order>,
+	gate: Vec<Order>,
+	vote: Vec<Order>,
+	out: Vec<Order>,
+	finish: Vec<Order>,
+}
+
+spec fn subject() -> OrderNo { OrderNo(1) }
+
+spec fn slots(code: bool) -> Batch {
+	Batch { of: subject(), test: if code { Some(OrderNo(2)) } else { None },
+		first: if code { OrderNo(3) } else { OrderNo(2) },
+		second: if code { Some(OrderNo(4)) } else { None } }
+}
+
+spec fn shape(code: bool, x: Sample) -> bool {
+	let d = ids(code);
+	let v = Order::Review { step: Step(6), role: Role(2), of: subject() };
+	&&& x.values@.len() == 0 && x.empty@.len() == 0
+	&&& x.draft@.len() == 1
+	&&& x.draft@[0] matches Order::Work { step, role, after }
+		&& step == Step(2) && role == Role(1) && after@.len() == 0
+	&&& x.gate@ == if code { seq![Order::Check { step: Step(5), of: subject() }, v, v] } else { seq![v] }
+	&&& x.vote@ == seq![question(d.vote, subject())]
+	&&& x.out@.len() == 1 && uses(d, x.out@[0], subject())
+	&&& x.finish@ == seq![Order::End { outcome: Outcome::Done, of: Some(OrderNo(6)) }]
+}
+
+spec fn review(q: u32, by: u32, issued: u32) -> Event {
+	Event { order: OrderNo(q), issued, what: What::Reviewed { of: subject(), approved: true, by: Who(by) } }
+}
+
+spec fn run(code: bool, x: Sample, choice: u32, own: bool, target: int) -> Trace {
+	let b = slots(code);
+	let start = Event { order: subject(), issued: 1, what: What::Worked { values: x.values } };
+	let check = Event { order: OrderNo(2), issued: 4, what: What::Checked { of: subject(), passed: true } };
+	let first = review(b.first.0, if own { 1u32 } else { b.first.0 }, if code { 4u32 } else { 2u32 });
+	let second = review(4, 4, 4);
+	let k = if code { 5u32 } else { 3u32 };
+	let vote = Event { order: OrderNo(k), issued: k, what: What::Decided { choice, by: Who(k) } };
+	let cap = if code { 3u32 } else { 2u32 };
+	let t0 = turn(Phase::Building, cap, x.draft);
+	let t1 = turn(Phase::Checking(blank(b)), cap, x.gate);
+	let open = put(blank(b), check);
+	let t2 = turn(Phase::Checking(open), cap, x.empty);
+	let t3 = turn(Phase::Checking(put(open, first)), cap, x.empty);
+	let ask = turn(Phase::Deciding(subject()), cap, x.vote);
+	let release = turn(if code { Phase::Merging(subject()) } else { Phase::Done }, cap, x.out);
+	let h = Facts {
+		actor: |q: OrderNo| if own && q == b.first { 1int } else { q.0 as int },
+		target: |q: OrderNo| if q.0 == k { target } else { 1int },
+		..facts()
+	};
+	Trace {
+		n: Needs { values: x.values }, h,
+		t: if code { seq![t0, t1, t2, t3, ask, release] } else { seq![t0, t1, ask, release] },
+		e: if code { seq![start, check, first, second, vote] } else { seq![start, first, vote] },
+	}
+}
+
+proof fn valid_sample(code: bool, x: Sample, choice: u32, own: bool)
+	requires shape(code, x), choice == 1 || choice == 2,
+	ensures history(if own { without_exclusions() } else { model() }, run(code, x, choice, own, 1)),
+{
+	let r = run(code, x, choice, own, 1);
+	let m = if own { without_exclusions() } else { model() };
+	reveal_with_fuel(sent, 6);
+	let i = r.e.len() - 1;
+	assert(r.e.take(i)[0].order == subject());
+	assert(decision_target(r.h, r.e.take(i), subject(), r.e[i].order));
+	assert(sent(r.t, i + 1)[i] == question(ids(code).vote, subject()));
+	assert(fits(m, r.h, sent(r.t, i + 1)[i], r.e[i]));
+	assert(edge(m, r, 0));
+	assert(edge(m, r, 1));
+	if code {
+		assert(edge(m, r, 2));
+		assert(edge(m, r, 3));
+		assert(edge(m, r, 4));
+	} else {
+		assert(edge(m, r, 2));
+	}
+	assert forall|i: int| 0 <= i < r.e.len() implies #[trigger] edge(m, r, i) by {
+		assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+	}
+}
+
+// The first draft is red. After the repair the gate is green. Even a
+// properly authenticated Yes on the first draft must now be refused.
+proof fn repaired_subject(x: Sample, fix: Vec<Order>, reviews: Vec<Order>, vote: Vec<Order>, done: Vec<Order>)
+	requires
+		shape(false, x),
+		fix@.len() == 1,
+		fix@[0] matches Order::Work { step, role, after }
+			&& step == Step(3) && role == Role(1) && after@ == seq![subject(), OrderNo(2)],
+		reviews@ == seq![Order::Review { step: Step(6), role: Role(2), of: OrderNo(3) }],
+		vote@ == seq![question(ids(false).vote, OrderNo(3))],
+		done@ == seq![Order::End { outcome: Outcome::Done, of: Some(OrderNo(3)) }],
+{
+	let d = ids(false);
+	let m = model();
+	let r1 = Event { order: subject(), issued: 1, what: What::Worked { values: x.values } };
+	let changes = Event { order: OrderNo(2), issued: 2, what: What::Reviewed { of: subject(), approved: false, by: Who(2) } };
+	let r2 = Event { order: OrderNo(3), issued: 3, what: What::Worked { values: x.values } };
+	let pass = Event { order: OrderNo(4), issued: 4, what: What::Reviewed { of: r2.order, approved: true, by: Who(4) } };
+	let e = Event { order: OrderNo(5), issued: 5, what: What::Decided { choice: 2, by: Who(5) } };
+	let b = Batch { of: r2.order, first: pass.order, test: None, second: None };
+	let after = |phase: Phase, orders: Vec<Order>| Turn {
+		state: State { phase, rounds: Rounds { used: 1, limit: 2 } }, orders,
+	};
+	let h = Facts {
+		filled: facts().filled.insert((3int, Role(1))),
+		target: |a: OrderNo| if a.0 >= 4 { 3int } else { 1int },
+		..facts()
+	};
+	let r = Trace {
+		n: Needs { values: x.values }, h,
+		t: seq![turn(Phase::Building, 2, x.draft), turn(Phase::Checking(blank(slots(false))), 2, x.gate),
+			after(Phase::Repairing, fix), after(Phase::Checking(blank(b)), reviews),
+			after(Phase::Deciding(r2.order), vote), after(Phase::Done, done)],
+		e: seq![r1, changes, r2, pass, e],
+	};
+	reveal_with_fuel(sent, 6);
+	reveal_with_fuel(count, 4);
+	reveal_with_fuel(fold_gate, 5);
+	assert(made(d, r, 0));
+	assert(made(d, r, 2));
+	assert(batch(d, r, 1, slots(false)));
+	assert(batch(d, r, 3, b));
+	assert(latest(d, r, 2, subject()));
+	assert(red(d, r, 2, slots(false)));
+	assert(claim_repairs(m, d, r, 2));
+	assert(claim_on_red(m, d, r, 2));
+	assert(latest(d, r, 4, r2.order));
+	assert(live(d, r, 4, b));
+	assert(ready(fold_gate(b, r.e.take(4))));
+	gate_law(b, r.e.take(4));
+	assert(decision_target(h, r.e.take(4), r2.order, e.order));
+	assert(edge(m, r, 0));
+	assert(edge(m, r, 1));
+	assert(edge(m, r, 2));
+	assert(edge(m, r, 3));
+	assert(edge(m, r, 4));
+	assert forall|i: int| 0 <= i < r.e.len() implies #[trigger] edge(m, r, i) by {
+		assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+	}
+	assert(history(m, r));
+	assert(yes(d, r, 5, r2.order));
+	assert(uses(d, r.t[5].orders@[0], r2.order));
+	assert(claim_person_said_yes(m, d, r, 5));
+	let wrong = Trace { h: Facts { target: |a: OrderNo| if a.0 == 4 { 3int } else { 1int }, ..h }, ..r };
+	assert(!edge(m, wrong, 4));
+	assert(release(d, wrong.t[5].orders@[0]));
+	assert(!claim_person_said_yes(m, d, wrong, 5));
+	let old = Trace { t: r.t.update(4, after(Phase::Deciding(subject()), x.vote)), ..wrong };
+	assert(fits(m, old.h, sent(old.t, 5)[4], e));
+	assert(!decision_target(old.h, old.e.take(4), subject(), e.order));
+	assert(!edge(m, old, 4));
+
+	// The repairer was a different actor. The first writer still cannot approve it.
+	let own = Trace {
+		h: Facts { actor: |q: OrderNo| if q.0 == 4 { 1int } else { q.0 as int }, ..h },
+		e: r.e.update(3, Event { what: What::Reviewed { of: r2.order, approved: true, by: Who(1) }, ..pass }),
+		..r
+	};
+	reveal_with_fuel(seen, 6);
+	assert(made(d, own, 0));
+	assert(made(d, own, 2));
+	assert(fits(without_exclusions(), own.h, reviews@[0], own.e[3]));
+	assert(!approved(without_exclusions(), d, own, 5, r2.order, pass.order));
+}
+
+proof fn merge_and_trial(failed_check: bool, x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: Vec<Order>, deployed: Vec<Order>, tester: Vec<Order>)
+	requires
+		shape(true, x), flags@ == seq![Val::Flag(false)], required@ == seq![Val::Flag(true)],
+		safe@ == seq![Order::Check { step: Step(9), of: subject() }],
+		deployed@ == seq![Order::Check { step: Step(10), of: OrderNo(6) }],
+		tester@ == seq![Order::Review { step: Step(11), role: Role(2), of: OrderNo(6) }],
+{
+	let d = Ids {
+		confirm: true, conditional: true, ask_before_merge: 1, safe: Step(9),
+		deployed: Step(10), tester: (Step(11), Role(2)), ..ids(true)
+	};
+	let m = Model {
+		valid: |n: Needs| n.values@ == flags@ || n.values@ == required@,
+		command: |s: Step| s.0,
+		excludes: |r: Role, w: Role| r == Role(2) && (w == Role(1) || w == Role(4)),
+		..model()
+	};
+	let vote = Trace { n: Needs { values: required }, ..run(true, x, 2, false, 1) };
+	let h = Facts {
+		filled: vote.h.filled.insert((8int,Role(2))),
+		ran: |q: OrderNo| if q.0 == 2 { 5u32 } else if q.0 == 5 { 9u32 } else { 10u32 },
+		bound: |c: u32| if c == 5 { 2int } else if c == 9 { 5int } else { 7int },
+		target: |q: OrderNo| if q.0 >= 7 { 6int } else { 1int },
+		..vote.h
+	};
+	let vote = Trace { h, ..vote };
+	let q = subject();
+	let merged = OrderNo(6);
+	let b = Batch { of: merged, test: Some(OrderNo(7)), first: OrderNo(8), second: None };
+	let pass = Event { order: OrderNo(5), issued: 5, what: What::Checked { of: q, passed: true } };
+	let merge = Event { order: merged, issued: 6, what: What::Worked { values: x.values } };
+	let live = Event { order: OrderNo(7), issued: 7, what: What::Checked { of: merged, passed: true } };
+	let yes = Event { order: OrderNo(8), issued: 8, what: What::Reviewed { of: merged, approved: true, by: Who(8) } };
+	let r = Trace {
+		n: Needs { values: flags }, h,
+		t: vote.t.update(4, turn(Phase::Weighing(q), 3, safe))
+			.push(turn(Phase::Confirming(blank(b)), 3, deployed))
+			.push(turn(Phase::Confirming(put(blank(b), live)), 3, tester))
+			.push(turn(Phase::Done, 3, x.finish)),
+		e: vote.e.update(4, pass).push(merge).push(live).push(yes),
+	};
+	reveal_with_fuel(sent, 10);
+	assert forall|i: int| 0 <= i < r.e.len() implies #[trigger] edge(m, r, i) by {
+		assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7);
+	}
+	assert(history(m,r));
+	assert(uses(d,x.out@[0],q));
+	assert(r.e.take(5)[0].order == q);
+	assert(latest_result(r.e.take(5),q));
+	reveal_with_fuel(fold_gate, 5);
+	assert(ready(fold_gate(slots(true), r.e.take(4))));
+	gate_law(slots(true), r.e.take(4));
+	assert(made(d, r, 0));
+	assert(batch(d, r, 1, slots(true)));
+	assert(latest(d, r, 4, q));
+	assert(crate::trace::live(d, r, 4, slots(true)));
+	assert(certified(slots(true), r.e.take(4)));
+	assert(green(d, r, 4, q));
+	assert(sent(r.t, 6)[4] == Order::Check { step: d.safe, of: q });
+	assert(passed_on(m, h, d.safe, q, r.e[4]));
+	assert(merge_permission(m,d,r,5,q));
+	assert(claim_person_where_needed(m,d,r,5));
+	assert forall|j: int| 0 <= j < vote.e.len() implies #[trigger] edge(m, vote, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+	}
+	assert(history(m, vote));
+	assert(vote.e.take(5)[0].order == q);
+	assert(latest_result(vote.e.take(5),q));
+	assert(merge_permission(m,d,vote,5,q));
+	assert(claim_person_where_needed(m,d,vote,5));
+	let forced = Trace { n: vote.n, ..r };
+	assert(vote_required(d,forced.n));
+	assert(job(forced.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,forced,5,q));
+	assert(!claim_person_where_needed(m,d,forced,5));
+	let failed = Trace { e: r.e.update(4, Event { what: What::Failed, ..pass }), ..r };
+	assert(job(failed.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,failed,5,q));
+	assert(!claim_person_where_needed(m,d,failed,5));
+	assert(!claim_on_red(m,d,failed,5));
+	// A second safe check passes on the very same version.
+	let red = Event { what: if failed_check { What::Failed } else { What::Checked { of: q, passed: false } }, ..pass };
+	let retry = Trace {
+		t: r.t.take(5).push(r.t[4]).push(r.t[5]),
+		e: r.e.take(4).push(red).push(Event { order: OrderNo(6), issued: 6, ..pass }),
+		h: Facts {
+			actor: |s: OrderNo| if s.0 == 6 { 5int } else { s.0 as int },
+			ran: |s: OrderNo| if s.0 == 6 { 9u32 } else { (h.ran)(s) }, ..h
+		}, ..r
+	};
+	assert forall|j: int| 0 <= j < retry.e.len() implies #[trigger] edge(m, retry, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5);
+	}
+	assert(history(m, retry));
+	assert(job(retry.t[6].orders@[0], d.merge));
+	assert(retry.e[4] == red);
+	assert(sent(retry.t, 7)[4] == Order::Check { step: d.safe, of: q });
+	assert forall|j: int| 0 <= j < 6 && (#[trigger] retry.e[j]).order.0 == 5 implies j == 4 by {}
+	assert(!merge_permission(m, d, retry, 6, q));
+	assert(!claim_person_where_needed(m, d, retry, 6));
+	let asked = Trace {
+		t: retry.t.update(5, vote.t[4]),
+		e: retry.e.update(5, Event { order: OrderNo(6), issued: 6, ..vote.e[4] }), ..retry
+	};
+	assert forall|j: int| 0 <= j < asked.e.len() implies #[trigger] edge(m, asked, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5);
+	}
+	assert(history(m, asked));
+	assert(asked.e.take(6)[0].order == q);
+	assert(merge_permission(m, d, asked, 6, q));
+	assert(claim_person_where_needed(m, d, asked, 6));
+	let wrong = Trace { h: Facts { target: |s: OrderNo| 0int, ..h }, ..r };
+	assert(job(wrong.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,wrong,5,q));
+	assert(!claim_person_where_needed(m,d,wrong,5));
+	assert(!claim_confirmed(m,d,wrong,8));
+	assert(deployment(d,r,6,b));
+	assert(trial(m,d,r,7,b));
+	assert forall|j: int| 0 <= j < 8 && #[trigger] made(d,r,j) implies j == 0 by {}
+	assert(r.e.take(8)[5].order == merged);
+	assert(latest_result(r.e.take(8),merged));
+	assert(independent_tester(m,d,r,8,yes.order));
+	assert(confirmation(m,d,r,8,merged));
+	assert(claim_confirmed(m,d,r,8));
+	let missing = Trace { t: r.t.update(6, r.t[8]), ..r };
+	assert(!claim_confirmed(m,d,missing,6));
+	let failure = Event { what: What::Failed, ..live };
+	let broken = Trace {
+		e: r.e.update(6, failure),
+		t: r.t.update(7, turn(Phase::Confirming(put(blank(b), failure)), 3, tester)), ..r
+	};
+	assert(!claim_confirmed(m,d,broken,8));
+	let denied = Trace { e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: false, by: Who(8) }, ..yes }), ..r };
+	assert(!claim_confirmed(m,d,denied,8));
+	let own = Trace {
+		h: Facts { actor: |a: OrderNo| if a.0 == 8 { 1int } else { a.0 as int }, ..h },
+		e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: true, by: Who(1) }, ..yes }), ..r
+	};
+	assert(made(d,own,0));
+	assert(!claim_confirmed(m,d,own,8));
+	// The old exclusions allow the merger to sign its own test.
+	let old = Model { excludes: model().excludes, ..m };
+	let self_test = Trace {
+		h: Facts {
+			actor: |a: OrderNo| if a.0 == 8 { 6int } else { a.0 as int },
+			filled: h.filled.insert((6int, Role(2))), ..h
+		},
+		e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: true, by: Who(6) }, ..yes }), ..r
+	};
+	assert forall|j: int| 0 <= j < self_test.e.len() implies #[trigger] edge(old, self_test, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
+	}
+	assert(history(old, self_test));
+	assert(!claim_confirmed(old, d, r, 8));
+	assert(self_test.h.filled.contains((6int, d.merge.1)));
+	assert(!edge(m, self_test, 7));
+	assert(!claim_confirmed(m, d, self_test, 8));
+	assert(!claim_confirmed(old, d, self_test, 8));
+}
+
+// No other promise is assumed. The safety rule must inspect issued
+// orders as well as answers, including orders next to the merge.
+proof fn safety_orders(x: Sample, flags: Vec<Val>, safe: Vec<Order>, parallel: Vec<Order>,
+	fix: Vec<Order>, again: Vec<Order>, release: Vec<Order>)
+	requires
+		shape(true, x), flags@ == seq![Val::Flag(false)],
+		safe@ == seq![Order::Check { step: Step(9), of: subject() }],
+		parallel@.len() == 2 && parallel@[0] == safe@[0] && uses(ids(true), parallel@[1], subject()),
+		fix@.len() == 1 && job(fix@[0], ids(true).fix),
+		again@ == seq![Order::Check { step: Step(9), of: OrderNo(6) }],
+		release@.len() == 1 && uses(ids(true), release@[0], OrderNo(6)),
+{
+	let d = Ids { confirm: true, conditional: true, ask_before_merge: 1, safe: Step(9), ..ids(true) };
+	let m = Model {
+		valid: |n: Needs| n.values@ == flags@,
+		command: |s: Step| s.0,
+		phase_number: |p: Phase| match p {
+			Phase::Weighing(_) => 4u32, Phase::Deciding(_) => 6u32, Phase::Merging(_) => 7u32,
+			_ => (model().phase_number)(p),
+		},
+		follows: |p: u32, q: u32| (model().follows)(p, q) || (p == 3 && q == 4) || (p == 4 && q == 7),
+		in_state: |p: u32, s: Step| true,
+		declared: |s: Step, k: u32, r: Role| match s.0 {
+			2 | 3 => k == 1 && r == Role(1),
+			4 => k == 1 && r == Role(4),
+			5 | 9 => k == 2 && r == Role(0),
+			6 => k == 3 && r == Role(2),
+			7 => k == 4 && r == Role(3),
+			_ => false,
+		},
+		..model()
+	};
+	let h = Facts {
+		actor: |q: OrderNo| if q.0 == 7 { 5int } else { q.0 as int },
+		bound: |c: u32| if c == 5 { 2int } else { 5int },
+		ran: |q: OrderNo| if q.0 == 2 { 5u32 } else { 9u32 },
+		target: |q: OrderNo| if q.0 == 7 { 6int } else { 1int },
+		filled: facts().filled.insert((6int, Role(1))), ..facts()
+	};
+	let base = run(true, x, 2, false, 1);
+	let q = subject();
+	let t = base.t.take(4).push(turn(Phase::Weighing(q), 3, safe));
+	let check = Event { order: OrderNo(5), issued: 5, what: What::Checked { of: q, passed: true } };
+	let open = Trace {
+		n: Needs { values: flags }, h,
+		t: t.push(turn(Phase::Merging(q), 3, parallel)), e: base.e.take(4).push(check),
+	};
+	reveal_with_fuel(sent, 9);
+	assert forall|j: int| 0 <= j < 5 implies #[trigger] edge(m, open, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+	}
+	assert(history(m, open));
+	assert(open.e.take(5)[0].order == q);
+	assert(claim_outline(m, d, open, 5));
+	assert(pending(sent(open.t, 6), open.e, 6));
+	assert(job(open.t[5].orders@[1], d.merge));
+	assert(!claim_person_where_needed(m, d, open, 5));
+
+	// The same negative safety answer needs Weighing -> Deciding.
+	let red = Event { what: What::Checked { of: q, passed: false }, ..check };
+	let vote = Trace {
+		t: t.push(turn(Phase::Deciding(q), 3, x.vote)),
+		e: base.e.take(4).push(red), ..open
+	};
+	assert forall|j: int| 0 <= j < 5 implies #[trigger] edge(m, vote, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4);
+	}
+	assert(history(m, vote));
+	assert(vote.e.take(5)[0].order == q);
+	assert forall|k: int| #[trigger] pending(sent(vote.t, 6), vote.e.take(5), k) implies k == 6 by {
+		if k <= 5 { assert(vote.e.take(5)[k - 1].order.0 == k); }
+	}
+	assert(!claim_outline(m, d, vote, 5));
+	let listed = Model { follows: |p: u32, q: u32| (m.follows)(p, q) || (p == 4 && q == 6), ..m };
+	assert(claim_outline(listed, d, vote, 5));
+
+	// Safety on a repair cannot borrow the first version's green gate.
+	let v = OrderNo(6);
+	let worked = Event { order: v, issued: 6, what: What::Worked { values: x.values } };
+	let passed = Event { order: OrderNo(7), issued: 7, what: What::Checked { of: v, passed: true } };
+	let skipped = Trace {
+		t: t.push(turn(Phase::Repairing, 3, fix)).push(turn(Phase::Weighing(v), 3, again))
+			.push(turn(Phase::Merging(v), 3, release)),
+		e: base.e.take(4).push(red).push(worked).push(passed), ..open
+	};
+	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, skipped, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+	}
+	assert(history(m, skipped));
+	assert(skipped.e.take(7)[5].order == v);
+	assert(made(d, skipped, 5));
+	assert(claim_outline(m, d, skipped, 7));
+	assert(job(skipped.t[7].orders@[0], d.merge));
+	assert(!claim_person_where_needed(m, d, skipped, 7));
+}
+
+proof fn invalid_turns(x: Sample, flags: Vec<Val>, fix: Vec<Order>, stop: Vec<Order>, ask: Vec<Order>)
+	requires shape(false, x), flags@ == seq![Val::Flag(false)], fix@.len() == 1,
+		fix@[0] matches Order::Work { step, role, after } && step == Step(3) && role == Role(1) && after@.len() == 0,
+		stop@ == seq![Order::End { outcome: Outcome::Stopped, of: None }],
+		ask@ == seq![question(ids(false).ask, subject())],
+{
+	let d = ids(false);
+	let m = model();
+	let yes_vote = run(false, x, 2, false, 1);
+	let flag = Model { valid: |n: Needs| n.values@ == flags@, ..m };
+	let bad = Trace { n: Needs { values: flags }, t: seq![turn(Phase::Building, 2, fix)], e: seq![], h: facts() };
+	reveal_with_fuel(sent, 5);
+	assert(history(flag, bad));
+	assert(allowed(d, bad, 0, fix@[0]));
+	assert(!claim_outline(flag, d, bad, 0));
+	let wrong = Model { declared: |s: Step, k: u32, r: Role| r == Role(2), ..m };
+	assert(!claim_outline(wrong, d, yes_vote, 0));
+
+	let no_release = Model { release_choice: |s: Step| 0u32, ..m };
+	let halt = turn(Phase::Stopped, 2, stop);
+	let acknowledged = Trace { t: yes_vote.t.update(3, halt), ..yes_vote };
+	assert(claim_on_red(no_release, Ids { yes: 0, ..d }, acknowledged, 3));
+	assert(!claim_on_red(no_release, Ids { yes: 0, ..d }, yes_vote, 3));
+	assert(!claim_person_said_yes(no_release, d, yes_vote, 3));
+	// A stop-only question cannot serve as a green gate's vote.
+	assert(batch(d, acknowledged, 1, slots(false)));
+	assert(!claim_on_red(no_release, Ids { yes: 0, ..d }, acknowledged, 2));
+	let empty_done = Trace { t: yes_vote.t.update(3, turn(Phase::Done, 2, stop)), ..yes_vote };
+	assert(!claim_right_result(m, d, empty_done, 3));
+	let escalation = Trace { t: acknowledged.t.update(2, turn(Phase::Asking, 2, ask)), ..acknowledged };
+	assert(claim_on_red(m, d, escalation, 3));
+	let false_stop = turn(Phase::Stopped, 2, x.out);
+	assert(!claim_on_red(m, d, Trace { t: escalation.t.update(3, false_stop), ..escalation }, 3));
+	let no = run(false, x, 1, false, 1);
+	assert(claim_on_red(m, d, Trace { t: no.t.update(3, halt), ..no }, 3));
+	assert(!claim_on_red(m, d, Trace { t: no.t.update(3, turn(Phase::Stopped, 2, x.empty)), ..no }, 3));
+
+	// A review can be permitted in Building. Its answer still counts.
+	let denied = Event { what: What::Reviewed { of: subject(), approved: false, by: Who(2) }, ..yes_vote.e[1] };
+	let ignored = Trace {
+		t: seq![yes_vote.t[0], turn(Phase::Building, 2, x.gate), halt],
+		e: seq![yes_vote.e[0], denied], ..yes_vote
+	};
+	assert(edge(m, ignored, 0));
+	assert(edge(m, ignored, 1));
+	assert forall|j: int| 0 <= j < 2 implies #[trigger] edge(m, ignored, j) by { assert(j == 0 || j == 1); }
+	assert(history(m, ignored));
+	assert(made(d, ignored, 0));
+	assert(batch(d, ignored, 1, slots(false)));
+	reveal_with_fuel(fold_gate, 3);
+	assert(red(d, ignored, 2, slots(false)));
+	assert(!claim_on_red(m, d, ignored, 2));
+	let repaired = Trace { t: ignored.t.update(2, turn(Phase::Repairing, 2, fix)), ..ignored };
+	assert(batch(d, repaired, 1, slots(false)));
+	assert(latest(d, repaired, 2, subject()));
+	assert(red(d, repaired, 2, slots(false)));
+	assert(gate_response(d, repaired, 2, slots(false)));
+	assert(claim_on_red(m, d, repaired, 2));
+
+	// The mark says Yes before the reviewer has answered.
+	let forged = Gate { a: Mark::Yes(Who(2)), ..blank(slots(false)) };
+	let fake = Trace { t: yes_vote.t.update(1, turn(Phase::Checking(forged), 2, x.gate)), ..yes_vote };
+	assert(!claim_on_red(m, d, fake, 2));
+}
+
+proof fn overlapping_orders(x: Sample)
+	requires shape(false, x),
+{
+	let m = model();
+	let d = ids(false);
+	let one = subject();
+	let work = x.draft@[0];
+	let vote = question(d.vote, one);
+	let worked = |q: u32, n: u32| Event { order: OrderNo(q), issued: n, what: What::Worked { values: x.values } };
+	let decision = Event { order: OrderNo(3), issued: 3, what: What::Decided { choice: 2, by: Who(3) } };
+	let h = Facts { filled: facts().filled.insert((2int, Role(1))), ..facts() };
+	let first = seq![worked(1, 2)];
+	let o = seq![work, work, vote];
+	assert(pending(o, first, 2));
+	assert(pending(o, first, 3));
+	assert(!crate::validate::frozen(o, first));
+	let late = first.push(worked(2, 3));
+	assert(fits(m, h, vote, decision));
+	assert(late[1].what is Worked);
+	assert(!crate::validate::latest_work(late, one));
+	assert(!answers(m, h, o, late, decision));
+	assert(!answers(m, h, o, late, Event { what: What::Failed, ..decision }));
+
+	// A green gate followed by a vote and a repair in the same batch.
+	let r = run(false, x, 2, false, 1);
+	let p = r.e.take(2);
+	let both = x.draft@ + x.gate@ + seq![vote, work];
+	let h = Facts { filled: facts().filled.insert((4int, Role(1))), ..facts() };
+	assert(answers(m, h, x.draft@, seq![], p[0]));
+	assert(answers(m, h, x.draft@ + x.gate@, p.take(1), p[1]));
+	assert(answers(m, h, both, p, worked(4, 4)));
+	assert(pending(both, p, 3));
+	assert(pending(both, p, 4));
+	assert(!crate::validate::frozen(both, p));
+	assert(p.push(worked(4, 4))[2].what is Worked);
+	assert(!crate::validate::latest_work(p.push(worked(4, 4)), one));
+	assert(!answers(m, h, both, p.push(worked(4, 4)), Event { issued: 4, ..decision }));
+}
+
+proof fn gates(code: bool, x: Sample)
+	requires shape(code, x),
+{
+	let d = ids(code);
+	let m = model();
+	let r = run(code, x, 2, false, 1);
+	let b = slots(code);
+	let i = r.e.len() - 1;
+	reveal_with_fuel(sent, 6);
+	reveal_with_fuel(fold_gate, 5);
+	assert(made(d, r, 0));
+	assert(batch(d, r, 1, b));
+	assert(latest(d, r, 1, subject()));
+	assert(fold_gate(b, r.e.take(1)) == blank(b));
+	assert(claim_fresh_gate(m, d, r, 1));
+	assert(!claim_fresh_gate(m, d, Trace { t: r.t.update(1, r.t[0]), ..r }, 1));
+	if code {
+		// The test came back. Both reviews are still open.
+		let dropped = Trace { t: r.t.take(2).push(r.t[5]), e: r.e.take(2), ..r };
+		assert(edge(m, dropped, 0));
+		assert(edge(m, dropped, 1));
+		assert forall|j: int| 0 <= j < 2 implies #[trigger] edge(m, dropped, j) by { assert(j == 0 || j == 1); }
+		assert(history(m, dropped));
+		assert(!claim_fresh_gate(m, d, dropped, 2));
+	}
+	assert(claim_on_red(m, d, r, i));
+	assert(!claim_on_red(m, d, Trace { t: r.t.update(i, r.t[0]), ..r }, i));
+	assert(!claim_on_red(Model { human: |v: Role| false, ..m }, d, r, i));
+	let bad = Trace { t: seq![r.t[1]], ..r };
+	assert(!allowed(d, bad, 0, bad.t[0].orders@[0]));
+	assert(!claim_outline(m, d, bad, 0));
+}
+
+proof fn release_claims(code: bool, x: Sample)
+	requires shape(code, x),
+{
+	let d = ids(code);
+	let m = model();
+	let r = run(code, x, 2, false, 1);
+	let b = slots(code);
+	let i = r.e.len() as int;
+	let p = r.e.take(i);
+	reveal_with_fuel(sent, 7);
+	reveal_with_fuel(seen, 6);
+	assert(made(d, r, 0));
+	assert(batch(d, r, 1, b));
+	assert(latest(d, r, i, subject()));
+	assert(latest(d, r, i - 1, subject()));
+	assert(live(d, r, i, b));
+	assert(live(d, r, i - 1, b));
+	reveal_with_fuel(fold_gate, 6);
+	assert(ready(fold_gate(b, p)));
+	assert(ready(fold_gate(b, r.e.take(i - 1))));
+	gate_law(b, p);
+	gate_law(b, r.e.take(i - 1));
+	assert(certified(b, p));
+	assert(certified(b, r.e.take(i - 1)));
+	assert(green(d, r, i - 1, subject()));
+	assert(approved(m, d, r, i, subject(), b.first));
+	if code {
+		assert(approved(m, d, r, i, subject(), OrderNo(4)));
+		assert(checked(m, d, r, i, b));
+		assert(claim_test_before_merge(m, d, r, i));
+	}
+	assert(claim_independent_reviews(m, d, r, i));
+	assert(yes(d, r, i, subject()));
+	assert(claim_person_said_yes(m, d, r, i));
+	if code {
+		let merge = Event { order: OrderNo(6), issued: 6, what: What::Worked { values: x.values } };
+		let done = Trace { t: r.t.push(turn(Phase::Done, 3, x.finish)), e: r.e.push(merge), ..r };
+		assert(made(d, done, 0));
+		assert(!made(d, done, 5));
+		assert(latest(d, done, 6, subject()));
+		assert(claim_right_result(m, d, done, 6));
+	} else {
+		assert(claim_right_result(m, d, r, i));
+	}
+	let wrong = Trace { t: r.t.update(i, turn(Phase::Done, 2, x.finish)), ..r };
+	assert(wrong.t[i].orders@[0] == x.finish@[0]);
+	assert(!latest(d, wrong, i, OrderNo(6)));
+	assert(!claim_right_result(m, d, wrong, i));
+}
+
+proof fn refused_release(code: bool, x: Sample)
+	requires shape(code, x),
+{
+	let d = ids(code);
+	let m = model();
+	let i = if code { 5int } else { 3int };
+	let own = run(code, x, 2, true, 1);
+	let no = run(code, x, 1, false, 1);
+	let stale = run(code, x, 2, false, 0);
+	reveal_with_fuel(sent, 6);
+	assert(made(d, own, 0));
+	assert(release(d, own.t[i].orders@[0]));
+	assert(release(d, no.t[i].orders@[0]));
+	if !code {
+		let false_stop = Trace { t: no.t.update(i, turn(Phase::Stopped, 2, x.out)), ..no };
+		assert(!claim_on_red(m, d, false_stop, i));
+	}
+	assert(release(d, stale.t[i].orders@[0]));
+	assert forall|b: Batch| #[trigger] live(d, own, i, b) implies b == slots(code) by {
+		let u = choose|u: int| 0 < u < i && #[trigger] batch(d, own, u, b);
+		assert(u == 1);
+	}
+	assert(!approved(without_exclusions(), d, own, i, subject(), slots(code).first));
+	assert(!claim_independent_reviews(without_exclusions(), d, no, i));
+	assert(!claim_independent_reviews(without_exclusions(), d, own, i));
+	assert(!claim_independent_reviews(m, d, own, i));
+	assert(!claim_person_said_yes(m, d, no, i));
+	assert(!claim_person_said_yes(m, d, stale, i));
+	assert(!edge(m, stale, i - 1));
+	if code {
+		let broken = Trace { h: Facts { exit: |q: OrderNo| 1int, ..own.h }, ..own };
+		assert(job(broken.t[i].orders@[0], d.merge));
+		assert(!claim_test_before_merge(m, d, broken, i));
+	}
+}
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+	ensures out == 2
+))]
+pub fn examples() -> usize {
+	let values: Vec<Val> = Vec::new();
+	let empty: Vec<Order> = Vec::new();
+	let mut plan = Vec::new();
+	plan.push(Order::Work { step: Step(1), role: Role(1), after: Vec::new() });
+	let mut draft = Vec::new();
+	draft.push(Order::Work { step: Step(2), role: Role(1), after: Vec::new() });
+	let mut gate = Vec::new();
+	gate.push(Order::Check { step: Step(5), of: OrderNo(1) });
+	gate.push(Order::Review { step: Step(6), role: Role(2), of: OrderNo(1) });
+	gate.push(Order::Review { step: Step(6), role: Role(2), of: OrderNo(1) });
+	let mut single = Vec::new();
+	single.push(Order::Review { step: Step(6), role: Role(2), of: OrderNo(1) });
+	let mut vote = Vec::new();
+	vote.push(Order::Decide { step: Step(7), role: Role(3), of: OrderNo(1) });
+	let mut after = Vec::new();
+	after.push(OrderNo(1));
+	let mut merge = Vec::new();
+	merge.push(Order::Work { step: Step(4), role: Role(4), after });
+	let mut done = Vec::new();
+	done.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(1)) });
+	let mut findings = Vec::new();
+	findings.push(OrderNo(1));
+	findings.push(OrderNo(2));
+	let mut fix = Vec::new();
+	fix.push(Order::Work { step: Step(3), role: Role(1), after: findings });
+	let mut reviews = Vec::new();
+	reviews.push(Order::Review { step: Step(6), role: Role(2), of: OrderNo(3) });
+	let mut final_vote = Vec::new();
+	final_vote.push(Order::Decide { step: Step(7), role: Role(3), of: OrderNo(3) });
+	let mut final_done = Vec::new();
+	final_done.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(3)) });
+	let mut flags = Vec::new();
+	flags.push(Val::Flag(false));
+	let mut repair = Vec::new();
+	repair.push(Order::Work { step: Step(3), role: Role(1), after: Vec::new() });
+	let mut stop = Vec::new();
+	stop.push(Order::End { outcome: Outcome::Stopped, of: None });
+	let mut ask = Vec::new();
+	ask.push(Order::Decide { step: Step(8), role: Role(3), of: OrderNo(1) });
+	let mut required = Vec::new();
+	required.push(Val::Flag(true));
+	let mut safe = Vec::new();
+	safe.push(Order::Check { step: Step(9), of: OrderNo(1) });
+	let mut parallel = Vec::new();
+	parallel.push(Order::Check { step: Step(9), of: OrderNo(1) });
+	let mut version = Vec::new();
+	version.push(OrderNo(1));
+	parallel.push(Order::Work { step: Step(4), role: Role(4), after: version });
+	let mut again = Vec::new();
+	again.push(Order::Check { step: Step(9), of: OrderNo(6) });
+	let mut repaired = Vec::new();
+	repaired.push(OrderNo(6));
+	let mut release = Vec::new();
+	release.push(Order::Work { step: Step(4), role: Role(4), after: repaired });
+	let mut deployed = Vec::new();
+	deployed.push(Order::Check { step: Step(10), of: OrderNo(6) });
+	let mut tester = Vec::new();
+	tester.push(Order::Review { step: Step(11), role: Role(2), of: OrderNo(6) });
+	let mut finish = Vec::new();
+	finish.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(6)) });
+	#[cfg(verus_only)]
+	proof! {
+		let code = Sample { values, empty, draft, gate, vote, out: merge, finish };
+		let text = Sample { gate: single, out: done, ..code };
+		assert(gate@ =~= seq![gate@[0], gate@[1], gate@[2]]);
+		assert(single@ =~= seq![single@[0]]);
+		assert(vote@ =~= seq![vote@[0]]);
+		assert(after@ =~= seq![OrderNo(1)]);
+		assert(finish@ =~= seq![finish@[0]]);
+		assert(shape(true, code));
+		assert(shape(false, text));
+		assert(findings@ =~= seq![OrderNo(1), OrderNo(2)]);
+		assert(reviews@ =~= seq![reviews@[0]]);
+		assert(final_vote@ =~= seq![final_vote@[0]]);
+		assert(final_done@ =~= seq![final_done@[0]]);
+		assert(flags@ =~= seq![Val::Flag(false)]);
+		assert(stop@ =~= seq![stop@[0]]);
+		assert(ask@ =~= seq![ask@[0]]);
+		assert(safe@ =~= seq![safe@[0]]);
+		assert(deployed@ =~= seq![deployed@[0]]);
+		assert(tester@ =~= seq![tester@[0]]);
+		assert(required@ =~= seq![Val::Flag(true)]);
+		merge_and_trial(false, code, flags, required, safe, deployed, tester);
+		merge_and_trial(true, code, flags, required, safe, deployed, tester);
+		assert(version@ =~= seq![OrderNo(1)]);
+		assert(again@ =~= seq![again@[0]]);
+		assert(repaired@ =~= seq![OrderNo(6)]);
+		safety_orders(code, flags, safe, parallel, repair, again, release);
+		invalid_turns(text, flags, repair, stop, ask);
+		overlapping_orders(text);
+		repaired_subject(text, fix, reviews, final_vote, final_done);
+		valid_sample(true, code, 2, false);
+		valid_sample(false, text, 2, false);
+		valid_sample(true, code, 2, true);
+		valid_sample(false, text, 2, true);
+		valid_sample(true, code, 1, false);
+		valid_sample(false, text, 1, false);
+		gates(true, code);
+		gates(false, text);
+		release_claims(true, code);
+		release_claims(false, text);
+		refused_release(true, code);
+		refused_release(false, text);
+		first_turn(true, values, plan, empty);
+		first_turn(false, values, draft, empty);
+	}
+	plan.len() + draft.len()
+}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the same library that guild-service builds. Verus supplies its own vstd and Z3.
+# Verus supplies its own vstd and Z3.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -22,6 +22,37 @@ curl --proto '=https' -fsSL --retry 3 "$url/verus-$version-$platform.zip" -o "$w
 printf '%s  %s\n' "$sum" "$work/verus.zip" | shasum -a 256 -c -
 unzip -q "$work/verus.zip" -d "$work"
 
-"$work/verus-$platform/verus" --crate-type lib --crate-name guild_rules --edition 2024 \
-	--no-cheating --output-json crates/guild-rules/src/lib.rs >"$work/results.json"
-python3 scripts/check_proofs.py "$work/results.json"
+if [ "${1:-}" = "--install-verus" ]; then
+    # Use a new directory. The builder needs the whole release alongside the executable.
+    mkdir "$2"
+    mv "$work/verus-$platform" "$2/tools"
+    echo "Verus $version installed in $2/tools"
+    exit 0
+fi
+
+verify_crate() {
+	crate=$1
+	echo "$crate"
+	"$work/verus-$platform/verus" --crate-type lib --crate-name "$(echo "$crate" | tr - _)" --edition 2024 \
+		--no-cheating --output-json "crates/$crate/src/lib.rs" >"$work/$crate.json"
+	python3 scripts/check_proofs.py "$crate" "$work/$crate.json"
+}
+
+verify_crate guild-rules &
+rules=$!
+verify_crate guild-contract-kit &
+kit=$!
+# Always wait for both before removing the shared tools.
+failed=0
+wait "$rules" || failed=1
+wait "$kit" || failed=1
+[ "$failed" = 0 ] || exit 1
+
+rustup target add wasm32-unknown-unknown
+cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
+
+# Use the very same verifier and checksum for the generated logical crate.
+if [ "${1:-}" = "--contracts" ]; then
+    VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
+        --include-ignored --test-threads 2 --nocapture
+fi

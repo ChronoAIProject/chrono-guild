@@ -1,0 +1,250 @@
+//! Build the repository's contracts from a bounded pair of source files.
+
+mod examples;
+mod limits;
+mod outline;
+mod source;
+mod syntax;
+mod tools;
+
+use std::{io, path::Path};
+
+use guild_contract::{
+	common::{Actor, Timestamp},
+	contracts::{BuildRecord, ContractVersion, Problem, Promise, Source, VersionState},
+};
+use program_engine::Engine;
+use serde::Serialize;
+use source::{PROGRAM, digest};
+
+pub use source::source_hash;
+
+const KIT: &str = include_str!("../../guild-contract-kit/src/kit.rs");
+const STATE: &str = include_str!("../../guild-contract-kit/src/state.rs");
+const TRACE: &str = include_str!("../../guild-contract-kit/src/trace.rs");
+const WIRE: &str = include_str!("../../guild-contract-kit/src/wire.rs");
+const VALIDATE: &str = include_str!("../../guild-contract-kit/src/validate.rs");
+const ROOT: &str = "#![cfg_attr(verus_only, feature(proc_macro_hygiene))]\npub mod kit;\npub mod state;\npub mod trace;\npub mod wire;\npub mod validate;\npub mod contract;\npub mod outline;\n";
+
+type Result<T> = std::result::Result<T, Problem>;
+
+/// A refusal before a version can be assembled, or a failure of the build environment.
+#[derive(Debug)]
+pub enum BuildError {
+	Refused(Problem),
+	Tool(io::Error),
+}
+
+impl From<Problem> for BuildError {
+	fn from(p: Problem) -> Self {
+		Self::Refused(p)
+	}
+}
+
+impl From<io::Error> for BuildError {
+	fn from(e: io::Error) -> Self {
+		Self::Tool(e)
+	}
+}
+
+type BuildResult<T> = std::result::Result<T, BuildError>;
+
+// A diagnostic can also be a line in a CI log. Escape legacy commands even
+// in the middle of a line and keep the excerpt bounded after escaping.
+fn excerpt(text: &str) -> String {
+	text.escape_debug().take(80).collect::<String>().replace("##[", r"\u{23}#[").chars().take(80).collect()
+}
+
+fn problem(file: &str, line: usize, column: usize, text: impl AsRef<str>) -> Problem {
+	Problem {
+		file: excerpt(file),
+		line: line.max(1) as u32,
+		column: column.max(1) as u32,
+		text: text.as_ref().chars().take(2000).collect(),
+	}
+}
+
+/// The JSON record is a wire version plus independent file digests.
+/// Only a successful build has module bytes.
+#[derive(Serialize)]
+pub struct Artifact {
+	pub outline_sha256: String,
+	pub contract_sha256: String,
+	#[serde(flatten)]
+	pub version: ContractVersion,
+	#[serde(skip)]
+	pub module: Option<Vec<u8>>,
+}
+
+/// Build a repository contract with a trusted repository library. Before
+/// there is a valid outline a refusal can carry only the list of problems.
+pub fn build(dir: &Path) -> BuildResult<Artifact> {
+	let pair = source::pair(dir)?;
+	let mut version = ContractVersion {
+		contract_id: None,
+		number: 1,
+		hash: source_hash(&pair),
+		state: VersionState::Refused,
+		outline: outline::parse(&pair.outline)?,
+		promises: vec![],
+		proven: false,
+		build: None,
+		problems: vec![],
+		examples: vec![],
+		source: None,
+		published_by: Actor::System,
+		published_at: Timestamp(jiff::Timestamp::now()),
+		approval: None,
+	};
+	let module = match compile(&pair, &mut version) {
+		Ok(bytes) => Some(bytes),
+		Err(BuildError::Tool(e)) => return Err(e.into()),
+		Err(BuildError::Refused(p)) => {
+			version.problems.push(p);
+			None
+		}
+	};
+	let outline_sha256 = digest(pair.outline.as_bytes());
+	let contract_sha256 = digest(pair.rust.as_bytes());
+	version.source = Some(pair);
+	Ok(Artifact { outline_sha256, contract_sha256, version, module })
+}
+
+fn sentence(id: &str) -> Option<&'static str> {
+	TRACE
+		.lines()
+		.filter_map(|line| line.strip_prefix("// promise ")?.split_once(' '))
+		.find_map(|(name, text)| (name == id).then_some(text))
+}
+
+fn promises(text: &str) -> Result<Vec<Promise>> {
+	let mut promises = Vec::<Promise>::new();
+	for (i, line) in text.lines().enumerate() {
+		if let Some(claim) = line.strip_prefix("// promise ") {
+			let (id, supplied) = claim.trim_end().split_once(' ').unwrap_or((claim.trim_end(), ""));
+			let description = match sentence(id) {
+				Some(text) if supplied.is_empty() => text,
+				Some(_) => return Err(problem(PROGRAM, i + 1, 1, "use only the id for a library promise")),
+				None => supplied,
+			};
+			if !outline::identifier(id)
+				|| promises.iter().any(|p| p.id == id)
+				|| description.trim().is_empty()
+				|| description.chars().count() > 300
+			{
+				return Err(problem(
+					PROGRAM,
+					i + 1,
+					1,
+					"expected a unique library id or a new id with a description of 1–300 characters",
+				));
+			}
+			promises.push(Promise { id: id.into(), text: description.into(), proven: false });
+		}
+	}
+	if let Some(i) = promises.iter().position(|p| p.id == "outline") {
+		promises[..=i].rotate_right(1);
+	} else {
+		promises.insert(0, Promise { id: "outline".into(), text: sentence("outline").unwrap().into(), proven: false });
+	}
+	Ok(promises)
+}
+
+fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
+	v.promises = promises(&pair.rust)?;
+	let names = syntax::parse(&pair.rust)?;
+	names.check_phases(&v.outline)?;
+	let (mut generated, adapter) = outline::generate(&v.outline);
+	// Requiring a call for an arbitrary valid prefix prevents a proof
+	// with stronger (possibly impossible) premises from certifying a claim.
+	generated.push_str(&outline::ids_at(&pair.outline, &v.outline, &mut v.promises)?);
+	for p in &v.promises {
+		let id = &p.id;
+		if id == "outline" || names.claims.contains_key(id) {
+			let arity = names.claims.get(id).copied().unwrap_or(0);
+			let args = match arity {
+				0 => "",
+				1 => "r",
+				2 => "r,i",
+				_ => return Err(problem(PROGRAM, 1, 1, "a promise proof takes (), (Trace) or (Trace, int)").into()),
+			};
+			let post = if sentence(id).is_some() {
+				format!("ensures crate::trace::claim_{id}(model(), ids(), r, i),")
+			} else {
+				String::new()
+			};
+			let proof = if names.claims.contains_key(id) {
+				format!("contract::{id}({args});")
+			} else {
+				"if i > 0 { every_edge(model(), r, i - 1); }".to_owned()
+			};
+			generated.push_str(&format!(
+				"
+#[cfg(verus_only)]
+verus! {{
+pub proof fn check_{id}(r: Trace, i: int)
+    requires history(model(), r), 0 <= i < r.t.len(),
+    {post}
+{{
+    {proof}
+}}
+}}
+"
+			));
+		}
+	}
+	let files = [
+		("lib.rs", ROOT),
+		("kit.rs", KIT),
+		("state.rs", STATE),
+		("trace.rs", TRACE),
+		("wire.rs", WIRE),
+		("validate.rs", VALIDATE),
+		("outline.rs", &generated),
+		(PROGRAM, &pair.rust),
+	];
+	let module = tools::Tools::installed()?.module(&files, &adapter, &names).map_err(|mut error| {
+		if let BuildError::Refused(p) = &mut error
+			&& p.text.contains("postcondition")
+			&& v.promises.iter().any(|p| p.id == "on_red")
+		{
+			let steps: Vec<_> = v
+				.outline
+				.steps
+				.iter()
+				.filter(|s| s.kind == guild_contract::contracts::StepKind::Decide && s.release.is_none())
+				.map(|s| s.number.to_string())
+				.collect();
+			if !steps.is_empty() {
+				p.text.push_str(&format!(
+					". Check on_red for decisions without release ({}). Every answer must end the run as Stopped.",
+					steps.join(", ")
+				));
+			}
+		}
+		error
+	})?;
+	let error = |e: program_engine::Error| problem(PROGRAM, 1, 1, format!("module rejected by the engine: {e}"));
+	let engine = Engine::new().map_err(io::Error::other)?;
+	let loaded = engine.load(&module).map_err(error)?;
+	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;
+	v.build = Some(BuildRecord {
+		source_sha256: v.hash.clone(),
+		module_sha256: hex::encode(loaded.sha256()),
+		compiler: format!("rustc {}", tools::RUST),
+		verus: tools::VERUS.into(),
+		library: tools::identity(&files, &adapter),
+		built_by: Actor::System,
+		built_at: Timestamp(jiff::Timestamp::now()),
+	});
+	for promise in &mut v.promises {
+		promise.proven =
+			promise.id == "outline" || sentence(&promise.id).is_some() && names.claims.contains_key(&promise.id);
+	}
+	v.proven = !v.promises.is_empty() && v.promises.iter().all(|p| p.proven);
+	v.state = VersionState::Built;
+	Ok(module)
+}
+
+#[cfg(test)]
+mod tests;

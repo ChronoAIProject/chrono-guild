@@ -163,7 +163,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 - Ids are a prefix, `_` and 26 lowercase characters. Treat them as opaque text.
 - Times that Guild sends are RFC 3339 in UTC and end in `Z`. It accepts any offset. Times can have fractions of a second. A parser that accepts only whole seconds is not enough.
 - Money is an integer number of millionths of the workspace's `spend_unit`.
-- A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. Any other number there is a 64-bit float, so send a longer one as text.
+- A text comes back exactly as it was sent. So does an integer in `input`, `output` or `extensions` that fits into 64 bits. For a [command check](workers.md#report-a-command), Guild keeps the exact spelling of numbers in `input.check.with`. Elsewhere any other number is a 64-bit float. Send a longer one as text if the reader needs it.
 - In an answer or event, a field that is null says the same as a field that is missing. Guild sends some one way and some the other.
 - A name is one line with something to see in it. This holds for `name`, `title`, `display_name` and each label. Line breaks, U+2028 and U+2029, and other control characters are refused, and so is a name of blanks or invisible characters only. Signs for the reading direction are allowed. A name from before this rule stays, and a request that sends it again unchanged is accepted.
 - An address is a complete URI without a user name or password. The `url` of a pause for `authorization` is `https`, because people click it. `http` works there only for `localhost`, `127.0.0.1` and `[::1]`. Every other address can have any scheme except `javascript`, `data`, `vbscript` and `blob`.
@@ -175,11 +175,11 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 ## Sizes and rates
 
-A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB. One event is at most 1 MiB.
+A request body is at most 1 MiB and has to arrive within 30 seconds. `input` and `output` are at most 64 KiB each. `extensions` is at most 16 KiB. A [contract outline](contracts.md#choose-a-version) is at most 32 KiB and the outline and source together are at most 96 KiB, counted as UTF-8 bytes. One event is at most 1 MiB.
 
 **Sizes hold for what you send.** The schemas name a highest length, count or number also for fields of answers and events. A later version can raise it. So do not check it when you read, and do not refuse an answer because something in it is longer than you expected. Three highest numbers stay as they are, so that a small type can hold such a number. These are 255, 65,535 and 4,294,967,295.
 
-What is too large gets `payload_too_large` if it is the body, `extensions`, `input` or `output`. A text with too many characters, a list with too many entries and a number that is too high get `invalid_request`, and `errors` names the field.
+What is too large gets `payload_too_large` if it is the body, `extensions`, `input`, `output` or the contract files. A text with too many characters, a list with too many entries and a number that is too high get `invalid_request`, and `errors` names the field.
 
 Over a limit you get `429 rate_limited`. `limit` names the limit, and `Retry-After` says after how many seconds the request can come again. The refused request changed nothing and used up no other limit.
 

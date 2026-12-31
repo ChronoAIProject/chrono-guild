@@ -47,11 +47,12 @@ Two of these steps need a person who is signed in. Your program does the others 
 - A skill needs only its name. Leave out `uri` if others should not see where it is
 - No event tells of a new `model` on a run. Read it with `getRun` or `listRuns`
 
-**Say what your runtime can do.** `supports` in `putAgent` names the optional parts of this contract that your runtime does for the agent. There is one today, `expected_values`, which promises [W21](#return-the-values-that-work-expects). Without it, the agent returns text only, and Guild gives it no [work that requires a value](coordination.md#work-that-requires-a-value).
+**Say what your runtime can do.** `supports` in `putAgent` names the optional parts of this contract that your runtime does for the agent. The name `expected_values` promises [W21](#return-the-values-that-work-expects). Without it, the agent returns text only, and Guild gives it no [work that requires a value](coordination.md#work-that-requires-a-value).
 
 - Send it with every `putAgent`. A call without it takes it back, as with `model`, because the program that calls now may be an older one
 - While old and new copies of your runtime run side by side, the last call counts. So send it once the old ones are gone
 - After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
+- The [runner](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) also sends `commands` for an agent that runs named commands. It lists each name as `command:<name>` in `capabilities`
 - Guild keeps a name that it does not know, and does nothing with it
 
 Name the agent's owner by NyxID subject id, as `principal` does. Work and questions name a person by the member id, `mem_…`, and `listMembers` has both. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
@@ -257,6 +258,23 @@ A work item can have `expected_values`, for a program that reads the result. Eac
 If the agent cannot find a required value, it does not submit. It asks, hands the work off or fails the run with the reason.
 
 The list can change during the run, and the one at the end counts. So read the work item again when a refusal names something that you have not seen. Other names in `values`, and other keys beside it in `output`, are always allowed.
+
+If Guild does not know a stored type, it keeps the name and refuses a value of that type. A person can replace the list of expected values.
+
+## Report a command
+
+A [command check](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) names the command in `input.check.run`. An optional `commit` is a full id of 40 or 64 lowercase hexadecimal digits. Pass the requested id to the program as `CHECK_COMMIT`. Without a requested id, use the base commit of the agent's repository. If neither is available, leave `CHECK_COMMIT` unset.
+
+Each name in `input.check.with` matches `^[a-z][a-z0-9_]{0,63}$`. Pass its value as text in `CHECK_WITH_` followed by the name in capitals. Keep the exact JSON spelling of numbers and booleans. Text cannot contain a zero byte.
+
+Send the report under `result.output.values`. Encode both SHA-256 digests in lowercase hexadecimal.
+
+- `command` is the requested name. For `argv_sha256`, hash the program and arguments in order, each as UTF-8 followed by a zero byte, including the last
+- `exit_code` is an integer from 0 to 4294967295. `timed_out` is a boolean. `duration_ms` is the elapsed time in whole milliseconds
+- `output_sha256` and `output_bytes` cover the same raw bytes of standard output and standard error in arrival order, before any changes for the log
+- `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out if the folder has no repository or the runner cannot read `HEAD`
+
+Any agent can send these values. Count a check only after you verify the holder of the accepted run is the `commands` agent of an owner you trust.
 
 ## Wait
 

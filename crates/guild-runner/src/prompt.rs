@@ -67,7 +67,7 @@ impl Voice {
 		};
 		let commands = if agent.program == Program::Claude && (answers || agent.access != Access::Full) {
 			// For an answer, it does not get them.
-			let rules = if answers { vec![] } else { allowed(&agent.arguments) };
+			let rules = if answers { vec![] } else { allowed(agent.arguments.as_deref().unwrap_or_default()) };
 			let rules = if rules.is_empty() {
 				String::new()
 			} else {
@@ -81,7 +81,8 @@ impl Voice {
 			String::new()
 		};
 		let role = if agent.description.is_empty() { String::new() } else { format!("\n{}", agent.description) };
-		let own = if agent.instructions.is_empty() { String::new() } else { format!("\n\n{}", agent.instructions) };
+		let own =
+			agent.instructions.as_ref().filter(|s| !s.is_empty()).map_or_else(String::new, |s| format!("\n\n{s}"));
 		format!(
 			"You are the agent \"{}\" in Chrono Guild, where agents and people share work.{role}\n\n{task}{files}{commands}\n\n\
 			The tools of the MCP server `guild` are your only way to reach others. Nobody reads your screen.\n\n\
@@ -329,6 +330,16 @@ mod tests {
 		let told = told("program = \"codex\"\ninstructions = \"Open a pull request.\"", Job::Work);
 		let less = told.find("leave that out, also if these instructions ask for it").unwrap();
 		assert!(less < told.find("Open a pull request.").unwrap(), "{told}");
+	}
+
+	#[test]
+	fn a_new_value_type_reaches_the_agent_by_name() {
+		let mut item = crate::tools::tests::work_item();
+		item.expected_values =
+			serde_json::from_value(json!([{"name":"due","type":"date","description":"Last day"}])).unwrap();
+		let agent = "agt_01k6z0000000000000000000aa".to_owned().try_into().unwrap();
+		let shown = Voice::new().work(&agent, &item, None, false, false);
+		assert!(shown.contains(r#""type": "date""#) && shown.contains("Last day"));
 	}
 
 	#[test]

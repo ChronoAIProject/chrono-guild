@@ -34,8 +34,12 @@ pub fn command(start: &Start, own: &Own) -> Result<Command, Failure> {
 	bring_skills(&mut command, start.agent, &own.0.join("agent"))?;
 	// Never those of the folder, because its files can come from another agent. They could allow more and start
 	// programs.
-	command.args(["--setting-sources", if start.agent.personal_settings { "user" } else { "" }, "--strict-mcp-config"]);
-	if !start.agent.personal_settings {
+	command.args([
+		"--setting-sources",
+		if start.agent.personal_settings.unwrap_or_default() { "user" } else { "" },
+		"--strict-mcp-config",
+	]);
+	if !start.agent.personal_settings.unwrap_or_default() {
 		// It belongs to no source. An agent would read and change what the user's own sessions in this repository
 		// remember.
 		command.env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");

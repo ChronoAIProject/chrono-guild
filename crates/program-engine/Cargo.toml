@@ -1,0 +1,37 @@
+[package]
+name = "program-engine"
+description = "Run deterministic WebAssembly contracts with bounded resources"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+code = ["dep:indexmap", "dep:ryu-js", "dep:serde_json"]
+
+[dependencies]
+# Match the workspace's features for ordered JSON in standalone Code builds.
+indexmap = { version = "2", optional = true }
+ryu-js = { version = "=1.0.4", optional = true }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"], optional = true }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync"] }
+# Metering is part of the engine identity. Keep the translator and its support crates together.
+# Wasmi exposes the SIMD and memory64 off switches only when compiled with support.
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "deterministic", "portable-dispatch", "extra-checks", "simd", "memory64"] }
+wasmparser = { version = "=0.228.0", default-features = false }
+
+[dev-dependencies]
+toml = { version = "1", features = ["preserve_order"] }
+wat = { version = "=1.255.0", default-features = false }
+
+[[test]]
+name = "code_replay"
+path = "tests/code_replay.rs"
+required-features = ["code"]

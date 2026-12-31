@@ -12332,7 +12332,7 @@
           "Contracts"
         ],
         "summary": "Create a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12625,7 +12625,7 @@
           "Contracts"
         ],
         "summary": "Publish a version of a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12766,9 +12766,9 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
             }
           },
           {
@@ -12862,9 +12862,9 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
             }
           }
         ],
@@ -12960,9 +12960,9 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
             }
           }
         ],
@@ -13012,7 +13012,7 @@
           "Contracts"
         ],
         "summary": "Start a contract as a work item",
-        "description": "Requires permission to create work. An agent may use `Acting-Run` for a run it holds. Input errors point to `/needs/<name>`. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Requires permission to create work. The run is a root, so `originator_subject` and `follows_id` have the rules of `createWorkItem` and `Acting-Run` is refused. Input errors point to `/needs/<name>`. Workspace members and above, and connected runtimes for an agent or for themselves.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -13042,16 +13042,6 @@
             "schema": {
               "type": "string",
               "pattern": "^[!-~]{1,255}$"
-            }
-          },
-          {
-            "name": "Acting-Run",
-            "in": "header",
-            "required": false,
-            "description": "The run that lets the agent do this. Required when an agent calls because it holds the work item or its parent. Refused with `stale_fence` once that run has ended.",
-            "schema": {
-              "type": "string",
-              "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
             }
           },
           {
@@ -13094,7 +13084,7 @@
           },
           "409": {
             "$ref": "#/components/responses/Problem",
-            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
           },
           "413": {
             "$ref": "#/components/responses/Problem",
@@ -19023,7 +19013,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "description": "Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
+            "description": "Which optional parts your runtime supports for the agent, such as `expected_values` and `commands`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
             "maxItems": 50
           },
           "skills": {
@@ -19759,6 +19749,16 @@
           },
           {
             "type": "string",
+            "const": "url",
+            "description": "An https address without credentials, spaces or control characters, up to 2048 characters."
+          },
+          {
+            "type": "string",
+            "const": "commit",
+            "description": "A full commit id of 40 or 64 lowercase hexadecimal digits."
+          },
+          {
+            "type": "string",
             "const": "choice",
             "description": "One of the texts in `choices`."
           }
@@ -20033,7 +20033,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends."
           }
         },
         "required": [
@@ -27197,9 +27197,12 @@
           "choices": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
             },
-            "description": "Only for `choice`."
+            "description": "Only for `choice`.",
+            "maxItems": 50
           }
         },
         "required": [
@@ -27340,9 +27343,18 @@
             "type": "array",
             "items": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 200
             },
             "maxItems": 10
+          },
+          "release": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Only for `decide`: the option that lets the work go on, word for word one of `options`.",
+            "maxLength": 200
           }
         },
         "required": [
@@ -27738,6 +27750,7 @@
             "type": "array",
             "items": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 200
             },
             "maxItems": 10
@@ -27865,7 +27878,7 @@
               "string",
               "null"
             ],
-            "pattern": "^[0-9a-f]+$"
+            "pattern": "^[0-9a-f]{64}$"
           },
           "commit": {
             "type": [
@@ -27941,13 +27954,16 @@
               },
               "output_sha256": {
                 "type": "string",
+                "description": "Over the raw bytes of standard output and standard error in the order they arrived.",
                 "pattern": "^[0-9a-f]{64}$"
               },
               "commit": {
                 "type": [
                   "string",
                   "null"
-                ]
+                ],
+                "description": "The full id of the commit that the command ended on. Absent if it ran outside a repository.",
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
               },
               "passed": {
                 "type": "boolean"
@@ -28245,20 +28261,22 @@
       },
       "CreateContract": {
         "type": "object",
-        "description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+        "description": "Send `built_in` alone or `outline` and `source` together. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
         "additionalProperties": false,
         "properties": {
           "built_in": {
             "type": "string",
-            "maxLength": 1048576
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_-]+$"
           },
           "outline": {
             "type": "string",
-            "maxLength": 32768
+            "x-max-bytes": 32768
           },
           "source": {
             "type": "string",
-            "maxLength": 98304
+            "x-max-bytes": 98304
           }
         }
       },
@@ -28337,7 +28355,7 @@
               "null"
             ],
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "maximum": 4294967295
           },
           "needs": {
@@ -28390,6 +28408,35 @@
               "maxLength": 50
             },
             "maxItems": 20
+          },
+          "originator_subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same rule as in `createWorkItem` for a root.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "creator_ref": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The same rule as in `createWorkItem`.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "follows_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The same rule as in `createWorkItem` for a root."
           }
         },
         "required": [
@@ -28573,7 +28620,15 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "body": {
-            "description": "Absent after erasure. A JSON null is still a body."
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true,
+            "description": "Always an object. Absent only after erasure."
+          },
+          "erased": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -28661,7 +28716,7 @@
           "to_version": {
             "type": "integer",
             "format": "uint32",
-            "minimum": 0,
+            "minimum": 1,
             "maximum": 4294967295
           }
         },
