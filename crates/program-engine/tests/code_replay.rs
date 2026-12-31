@@ -400,7 +400,7 @@ fn a_full_answer_and_four_mebibytes_of_successes_and_rejections() {
 	for n in [1, 4] {
 		let r = ENGINE.replay(&p, &data!(n), &h[..2 * n], Limits::CODE).unwrap();
 		assert_eq!(r.outcome, Done(data!(n * ((1 << 20) - 2))));
-		assert_eq!(r.steps, if n == 1 { 36_891_623 } else { 135_087_680 });
+		assert_eq!(r.steps, if n == 1 { 36_891_623 } else { 135_087_698 });
 	}
 	h.extend([ask(5, "x", data!(0)), ok(5, 1)]);
 	assert_eq!(replay(&p, &h).unwrap_err(), Error::TotalAnswerSize);
@@ -465,9 +465,9 @@ fn instances_never_share_globals_jobs_or_buffers() {
 #[test]
 fn code_fixtures_and_the_shared_meter() {
 	for (p, input, h, value, steps) in [
-		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_664),
+		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_673),
 		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_119_491),
-		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_569),
+		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_614),
 		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_532_716),
 		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_823_916),
 	] {
@@ -1097,6 +1097,7 @@ fn finally_can_await_another_tool() {
 	for body in [
 		"try {\n await tools.a(0)\n} finally {\n await tools.b(0)\n}",
 		"const p =\n tools.a(0)\nreturn await p.finally(() =>\n tools.b(0))",
+		"async function* g() {\n  const p = tools.a(0)\n  await p.finally(() =>\n    tools.b(0))\n}\nreturn g().next()",
 	] {
 		let p = Program::with_tools(Language::Js, body, &["a", "b"]).unwrap();
 		assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "b", data!(0))]));
@@ -1105,6 +1106,66 @@ fn finally_can_await_another_tool() {
 		rejected[3] = Answer(2, Err(data!("second")));
 		uncaught_at(&p, &rejected, 4);
 	}
+}
+
+fn check_loop_failure(source: &str, expected_line: u32) {
+	let Failed(Fault::Uncaught { message, line, column, .. }) = run(source).unwrap().outcome else { panic!() };
+	assert!(message.contains("missing"));
+	assert_eq!((line, column), (expected_line, 3));
+}
+
+#[test]
+fn closing_a_generator_keeps_the_loop_failure() {
+	let source = "function* rows() {\n  try {\n    yield 1\n  } finally {\n    closeRows()\n  }\n}\n\
+	              for (const row of rows())\n  missing()";
+	check_loop_failure(source, 9);
+}
+
+fn closing_iterator(close: &str) -> String {
+	format!(
+		"const rows = {{ [Symbol.iterator]() {{ return this }}, next() {{ return {{done:false}} }},\n\
+	         {close} }};\nfor (const row of rows)\n  missing()"
+	)
+}
+
+#[test]
+fn closing_an_iterator_can_suspend_without_losing_the_loop_failure() {
+	let source = closing_iterator("async return() { try { return {} } finally { await 0 } }");
+	check_loop_failure(&source, 4);
+}
+
+#[test]
+fn closing_an_iterator_can_handle_its_own_error() {
+	let source = closing_iterator("return() { try { closeRows() } catch {} return {} }");
+	check_loop_failure(&source, 4);
+}
+
+#[test]
+fn closing_after_a_break_reports_the_cleanup_failure() {
+	let p = js("function* rows() { try { yield 1 } finally {\n closeRows() } }\nfor (const row of rows()) break");
+	uncaught_at(&p, &[], 2);
+}
+
+#[test]
+fn an_async_generator_keeps_the_rejected_call() {
+	let p = js("async function* g() {\n  const p = Promise.reject('first')\n  await p\n}\nreturn g().next()");
+	uncaught_at(&p, &[], 2);
+}
+
+#[test]
+fn a_completed_async_generator_keeps_the_rejection_passed_to_return() {
+	let p = js(
+		"async function* g() {}\nconst it = g(); await it.next()\nconst p = Promise.reject('first')\nreturn it.return(p)",
+	);
+	uncaught_at(&p, &[], 3);
+}
+
+#[test]
+fn for_await_keeps_the_rejected_call() {
+	let p = js("await 0;\nconst first = request('a', 0)\nfor await (const item of [first]) {}");
+	let h = [ask(1, "a", data!(0)), Answer(1, Err(data!("first")))];
+	let Failed(Fault::Uncaught { message, line, answer, .. }) = replay(&p, &h).unwrap().outcome else { panic!() };
+	assert_eq!((message.as_str(), line, answer), ("first", 2, Some(1)));
 }
 
 #[test]

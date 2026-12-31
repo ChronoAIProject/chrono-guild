@@ -111,6 +111,8 @@ lost any duplicate keys. `Data` stores compact JSON in property order. Clones
 share the text. Use `as_str()` for that text, `len()` for its UTF-8 byte count
 and `to_json()` to expand it into a tree. Histories contain ordinary JSON
 values. Equality compares the compact text, including property order.
+`Serialize` writes negative zero as `-0.0`, so use `as_str()` when comparing
+or hashing saved text.
 When a request differs from its history entry, the engine compares the
 arguments in RFC 8785 form, including UTF-16 key order.
 
