@@ -49,6 +49,7 @@ all)
 	lint
 	suites 0 1
 	units
+	cargo test -q --locked -p program-engine --features code
 	;;
 *) echo "there is no part \"$1\"" >&2; exit 2 ;;
 esac
