@@ -382,8 +382,15 @@ impl Worktree {
 			];
 			output(copy.command(&args), "checkout", &[]).await?;
 			// Git can carry local edits across a checkout. Never run a check on those edits.
-			let diff = copy.command(&["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"]);
-			output(diff, "diff", &[]).await.map_err(|_| "The checkout has local changes or cannot be read")?;
+			// Check staged submodule ids against HEAD without looking inside the submodules.
+			for args in [
+				&["diff", "--quiet", "--no-ext-diff", "--ignore-submodules=all", "HEAD", "--"][..],
+				&["diff", "--cached", "--quiet", "--no-ext-diff", "--ignore-submodules=dirty", "HEAD", "--"],
+			] {
+				output(copy.command(args), "diff", &[])
+					.await
+					.map_err(|_| "The checkout has local changes or cannot be read")?;
+			}
 			Some(copy)
 		} else {
 			let mut add =

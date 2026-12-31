@@ -334,6 +334,15 @@ impl Setup {
 		.await
 	}
 
+	fn assume_different_owner(&mut self) {
+		// Ignore safe.directory entries from the test machine.
+		self.environment.extend([
+			("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()),
+			("GIT_CONFIG_NOSYSTEM", "1".into()),
+			("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+		]);
+	}
+
 	async fn give_check(&self, check: Value) -> Outcome<WorkItem> {
 		let task = CreateWorkItem { input: Some(json!({ "check": check })), ..self.office.task(0) };
 		Ok(self.office.person.create_work_item(&self.office.workspace.id, &task, &random()).await?)
@@ -727,7 +736,7 @@ run = ["true"]"#,
 	)
 	.await?;
 	let id = git(&setup.repository(), &["rev-parse", "HEAD"]);
-	setup.environment.push(("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()));
+	setup.assume_different_owner();
 	setup.again(|s| without(&s, &["repository"])).await?;
 	let item = setup.give_check(json!({"run":"test","commit":id})).await?;
 	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Submitted);
@@ -748,7 +757,7 @@ folder = "repository"
 run = ["sh", "-ec", 'printf x >> starts; test -z "${CHECK_COMMIT+set}"']"#,
 	)
 	.await?;
-	setup.environment.push(("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()));
+	setup.assume_different_owner();
 	setup.environment.push(("CHECK_COMMIT", "inherited".into()));
 	setup.again(|s| without(&s, &["repository"])).await?;
 	let item = setup.give_check(json!({"run":"test"})).await?;
@@ -952,6 +961,7 @@ if test ! -d inner/.git; then
   git clone -q "$OUTPUT/source" inner
   echo 'README.md filter=mark' > inner/.git/info/attributes
   git -C inner config filter.mark.clean 'touch ../mark; cat'
+  git -C inner config core.fsmonitor 'touch ../monitored; echo ok'
   sleep 1
   echo Other > inner/README.md
 fi
@@ -963,13 +973,27 @@ printf x >> starts
 		let item = setup.give_check(json!({"run":"build"})).await?;
 		let run = setup.first_end(&item.id).await?;
 		assert!(!folder.join("mark").exists());
+		assert!(!folder.join("monitored").exists());
 		assert_eq!(run.state, RunState::Submitted);
 		assert_eq!(values(&setup.read(&item.id).await?)["exit_code"], 0);
 		assert_eq!(fs::read_to_string(folder.join("starts"))?, starts);
 		assert_eq!(fs::read_to_string(folder.join("inner/README.md"))?, "Other\n");
 	}
+	let source = setup.folder.join("source");
+	git(&source, &["commit", "--allow-empty", "-qm", "Next"]);
+	let other = git(&source, &["rev-parse", "HEAD"]);
+	git(&folder, &["update-index", "--cacheinfo", &format!("160000,{other},inner")]);
+	let item = setup.give_check(json!({"run":"build"})).await?;
+	let run = setup.first_end(&item.id).await?;
+	assert_eq!(fs::read_to_string(folder.join("starts"))?, "xx");
+	assert_eq!(run.state, RunState::Failed);
+	assert_eq!(run.failure.unwrap().code, "program_failed");
+	assert!(!folder.join("mark").exists());
+	assert!(!folder.join("monitored").exists());
 	git(&folder.join("inner"), &["add", "--renormalize", "README.md"]);
 	assert!(folder.join("mark").is_file());
+	git(&folder.join("inner"), &["status", "--porcelain"]);
+	assert!(folder.join("monitored").is_file());
 	setup.clean().await
 }
 
