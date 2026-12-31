@@ -4,7 +4,9 @@
 //!
 //! An async host should share a [BlockingPool] across loads and calls. Save
 //! [Engine::contract_id] in the first history entry and [Run::steps] on each
-//! call. Compare results on every replay and fuel only for the same engine.
+//! call. Compare results on every replay and fuel only for the same meter.
+
+const _: () = assert!(usize::BITS == 64);
 
 mod limits;
 mod module;
@@ -47,10 +49,15 @@ pub struct Run<T> {
 	pub steps: u64,
 }
 
-impl<T: PartialEq> Run<T> {
+impl Run<Vec<u8>> {
 	/// A different meter may charge different fuel for the same state and orders.
-	pub fn agrees_with(&self, engine: &EngineId, recorded: &Self, recorded_engine: &EngineId) -> bool {
-		self.value == recorded.value && (engine != recorded_engine || self.steps == recorded.steps)
+	pub fn agrees_with(&self, current: &ContractId, recorded: &Self, original: &ContractId) -> bool {
+		current.module_sha256 == original.module_sha256
+			&& current.engine.abi == original.engine.abi
+			&& self.steps <= original.limits.fuel
+			&& recorded.steps <= original.limits.fuel
+			&& self.value == recorded.value
+			&& (current.engine.metering != original.engine.metering || self.steps == recorded.steps)
 	}
 }
 
@@ -76,6 +83,9 @@ pub enum Error {
 	Steps,
 	#[error("memory or table limit exceeded")]
 	Memory,
+	/// The host could not allocate memory. Retry outside the program history.
+	#[error("host out of memory")]
+	HostMemory,
 	#[error("program too large")]
 	ProgramSize,
 	#[error("input too large")]

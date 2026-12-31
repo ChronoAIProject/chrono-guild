@@ -133,10 +133,15 @@ jobs:
       - run: test "$(uname -m)" = "${{ matrix.arch }}"
       - run: rustup target add wasm32-unknown-unknown
       - run: crates/program-engine/tests/fixtures/build.sh
-      - name: Check the versions and features in the engine identity
+      - name: Check the engine identity alone and with workspace features
         run: |
-          cargo tree --locked -p program-engine --target all -e normal --prefix none --format '{p} [{f}]' --no-dedupe |
-            sed '1d' | LC_ALL=C sort -u | diff -u crates/program-engine/src/runtime.txt -
+          check_runtime() {
+            cargo tree --locked --target all --prefix none --format '{p} [{f}]' --no-dedupe "$@" |
+              grep -E '^(wasmi(_collections|_core|_ir)?|wasmparser) v' |
+              LC_ALL=C sort -u | diff -u crates/program-engine/src/runtime.txt -
+          }
+          check_runtime -p program-engine -e normal
+          check_runtime --workspace --all-features -e normal,dev
       - run: cargo test --locked -p program-engine -- --nocapture
       - run: cargo test --locked --release -p program-engine -- --nocapture
 

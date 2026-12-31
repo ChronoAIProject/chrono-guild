@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 use wasmi::{
 	ExternType, Instance, Store, TrapCode,
 	ValType::{I32, I64},
-	errors::{ErrorKind, InstantiationError},
+	errors::{ErrorKind, InstantiationError, MemoryError, TableError},
 };
-use wasmparser::{Parser, Payload};
+use wasmparser::{ElementItems, Parser, Payload};
 
 use crate::{ContractId, EngineId, Error, Export, Limits, Run, limits};
 
@@ -63,9 +63,9 @@ impl Engine {
 		ContractId { engine: self.identity(), module_sha256: module.sha256(), limits: limits.contract() }
 	}
 
-	/// Validate the binary, including unused functions, before caching it.
+	/// Check section limits, validate the whole binary, then check exports before caching.
 	pub fn load(&self, wasm: &[u8]) -> Result<Module, Error> {
-		if wasm.len() > Limits::CONTRACT.program {
+		if wasm.len() as u64 > Limits::CONTRACT.program {
 			return Err(Error::ProgramSize);
 		}
 		self.compile(wasm, Sha256::digest(wasm).into(), Limits::CONTRACT.depth)
@@ -80,7 +80,7 @@ impl Engine {
 		// Never hold the cache lock during validation, translation or execution.
 		check_sections(wasm)?;
 		let engine = wasmi::Engine::new(&limits::config(depth));
-		let code = wasmi::Module::new(&engine, wasm).map_err(|_| Error::InvalidModule)?;
+		let code = wasmi::Module::new(&engine, wasm).map_err(translation_error)?;
 		check_exports(&code)?;
 		let module = Module { hash, bytes: wasm.into(), depth, code };
 
@@ -99,10 +99,10 @@ impl Engine {
 	/// and addresses in the interface count bytes.
 	pub fn call(&self, m: &Module, export: Export, input: &[u8], limits: Limits) -> Result<Run<Vec<u8>>, Error> {
 		let limits = limits.contract();
-		if m.bytes.len() > limits.program {
+		if m.bytes.len() as u64 > limits.program {
 			return Err(Error::ProgramSize);
 		}
-		if input.len() > limits.input {
+		if input.len() as u64 > limits.input {
 			return Err(Error::InputSize);
 		}
 		if !input.len().is_multiple_of(8) {
@@ -123,10 +123,10 @@ impl Engine {
 		let mut store = Store::new(code.engine(), limits.store());
 		store.limiter(|limit| limit);
 		store.set_fuel(limits.fuel).map_err(trap)?;
-		let instance = Instance::new(&mut store, code, &[]).map_err(trap)?;
+		let instance = Instance::new(&mut store, code, &[]).map_err(|e| store_error(&store, e))?;
 		let memory = instance.get_memory(&store, "memory").ok_or(Error::BadAbi)?;
 		let pointer = instance.get_typed_func::<(), i32>(&store, "input").map_err(|_| Error::BadAbi)?;
-		let address = pointer.call(&mut store, ()).map_err(trap)? as u32;
+		let address = pointer.call(&mut store, ()).map_err(|e| store_error(&store, e))? as u32;
 		let range = words(address, input.len(), memory.data_size(&store))?;
 		memory.data_mut(&mut store)[range].copy_from_slice(input);
 
@@ -135,9 +135,9 @@ impl Engine {
 			Export::Next => "next",
 		};
 		let function = instance.get_typed_func::<i32, i64>(&store, name).map_err(|_| Error::BadAbi)?;
-		let packed = function.call(&mut store, input.len() as i32).map_err(trap)? as u64;
+		let packed = function.call(&mut store, input.len() as i32).map_err(|e| store_error(&store, e))? as u64;
 		let len = (packed >> 32) as usize;
-		if len > limits.output {
+		if len as u64 > limits.output {
 			return Err(Error::OutputSize);
 		}
 		let range = words(packed as u32, len, memory.data_size(&store))?;
@@ -157,13 +157,19 @@ fn words(address: u32, len: usize, size: usize) -> Result<Range<usize>, Error> {
 // Inspect declarations first so even an unsupported import names its origin.
 // Wasmi then validates and translates the complete module with strict limits.
 fn check_sections(wasm: &[u8]) -> Result<(), Error> {
+	const FUNCTION_LOCALS: u32 = 1024;
+	const MODULE_LOCALS: u32 = 100_000;
+	const TYPES: u32 = 1000;
+	let mut remaining_locals = MODULE_LOCALS;
+	let mut remaining_elements = limits::TABLE_ELEMENTS as u32;
 	for section in Parser::new(0).parse_all(wasm) {
 		match section.map_err(|_| Error::InvalidModule)? {
 			Payload::Version { num, .. } if num != 1 => return Err(Error::Version),
 			Payload::ImportSection(imports) => {
 				if let Some(import) = imports.into_iter().next() {
 					let import = import.map_err(|_| Error::InvalidModule)?;
-					return Err(Error::Import(import.module.into(), import.name.into()));
+					let name = |s: &str| s[..s.floor_char_boundary(100)].to_owned();
+					return Err(Error::Import(name(import.module), name(import.name)));
 				}
 			}
 			Payload::StartSection { .. } => return Err(Error::BadAbi),
@@ -190,12 +196,37 @@ fn check_sections(wasm: &[u8]) -> Result<(), Error> {
 					if ty.memory64 || ty.shared || ty.page_size_log2.is_some() {
 						return Err(Error::BadAbi);
 					}
-					if ty.initial > (Limits::CONTRACT.memory / 65536) as u64 {
+					if ty.initial > Limits::CONTRACT.memory / 65536 {
 						return Err(Error::Memory);
 					}
 				}
 			}
-			Payload::CodeSectionStart { .. } => break,
+			Payload::TypeSection(types) => {
+				if types.count() > TYPES {
+					return Err(Error::InvalidModule);
+				}
+				// Each supported group contains exactly one function type.
+				for ty in types.into_iter_err_on_gc_types() {
+					ty.map_err(|_| Error::InvalidModule)?;
+				}
+			}
+			Payload::ElementSection(segments) => {
+				for segment in segments {
+					let count = match segment.map_err(|_| Error::InvalidModule)?.items {
+						ElementItems::Functions(items) => items.count(),
+						ElementItems::Expressions(_, items) => items.count(),
+					};
+					remaining_elements = remaining_elements.checked_sub(count).ok_or(Error::InvalidModule)?;
+				}
+			}
+			Payload::CodeSectionEntry(body) => {
+				let mut remaining = FUNCTION_LOCALS;
+				for local in body.get_locals_reader().map_err(|_| Error::InvalidModule)? {
+					let (count, _) = local.map_err(|_| Error::InvalidModule)?;
+					remaining = remaining.checked_sub(count).ok_or(Error::InvalidModule)?;
+					remaining_locals = remaining_locals.checked_sub(count).ok_or(Error::InvalidModule)?;
+				}
+			}
 			_ => {}
 		}
 	}
@@ -217,13 +248,36 @@ fn check_exports(module: &wasmi::Module) -> Result<(), Error> {
 	Ok(())
 }
 
+fn translation_error(error: wasmi::Error) -> Error {
+	// Wasmi 2.0.6 exposes the Translation variant but keeps its inner enum private.
+	if let ErrorKind::Translation(reason) = error.kind()
+		&& reason.to_string() == "ran out of system memory during translation"
+	{
+		return Error::HostMemory;
+	}
+	Error::InvalidModule
+}
+
+fn store_error(store: &Store<limits::Budget>, error: wasmi::Error) -> Error {
+	if store.data().host_memory { Error::HostMemory } else { trap(error) }
+}
+
 fn trap(error: wasmi::Error) -> Error {
 	use InstantiationError::{FailedToInstantiateMemory, FailedToInstantiateTable};
 
 	match (error.as_trap_code(), error.kind()) {
 		(Some(TrapCode::OutOfFuel), _) => Error::Steps,
 		(Some(TrapCode::StackOverflow), _) => Error::Depth,
-		(Some(TrapCode::GrowthOperationLimited | TrapCode::OutOfSystemMemory), _)
+		(Some(TrapCode::OutOfSystemMemory), _)
+		| (_, ErrorKind::Memory(MemoryError::OutOfSystemMemory) | ErrorKind::Table(TableError::OutOfSystemMemory))
+		| (
+			_,
+			ErrorKind::Instantiation(
+				FailedToInstantiateMemory(MemoryError::OutOfSystemMemory)
+				| FailedToInstantiateTable(TableError::OutOfSystemMemory),
+			),
+		) => Error::HostMemory,
+		(Some(TrapCode::GrowthOperationLimited), _)
 		| (_, ErrorKind::Instantiation(FailedToInstantiateMemory(_) | FailedToInstantiateTable(_))) => Error::Memory,
 		_ => Error::Trap,
 	}
@@ -253,5 +307,26 @@ mod tests {
 		engine.call(&first, Export::Start, &60u64.to_le_bytes(), Limits::CONTRACT).unwrap();
 		drop(first);
 		assert!(owner.upgrade().is_none());
+	}
+
+	#[test]
+	fn host_exhaustion_is_distinct_from_a_guest_limit() {
+		use wasmi::ResourceLimiter;
+		for error in [
+			TrapCode::OutOfSystemMemory.into(),
+			MemoryError::OutOfSystemMemory.into(),
+			TableError::OutOfSystemMemory.into(),
+			InstantiationError::FailedToInstantiateMemory(MemoryError::OutOfSystemMemory).into(),
+			InstantiationError::FailedToInstantiateTable(TableError::OutOfSystemMemory).into(),
+		] {
+			assert_eq!(trap(error), Error::HostMemory);
+		}
+		let mut store = Store::new(&wasmi::Engine::default(), Limits::CONTRACT.store());
+		assert_eq!(store_error(&store, TrapCode::GrowthOperationLimited.into()), Error::Memory);
+		assert!(store.data_mut().memory_grow_failed(&MemoryError::OutOfSystemMemory).is_err());
+		assert_eq!(store_error(&store, TrapCode::GrowthOperationLimited.into()), Error::HostMemory);
+		let mut store = Store::new(&wasmi::Engine::default(), Limits::CONTRACT.store());
+		assert!(store.data_mut().table_grow_failed(&TableError::OutOfSystemMemory).is_err());
+		assert_eq!(store_error(&store, TrapCode::GrowthOperationLimited.into()), Error::HostMemory);
 	}
 }

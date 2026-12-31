@@ -11,7 +11,7 @@ Translate eagerly so the first call pays the same fuel as every later call.
 
 ## What crosses the boundary
 
-[Loading](../../crates/program-engine/src/module.rs) checks the size before parsing and validates the whole module.
+[Loading](../../crates/program-engine/src/module.rs) checks the size and section limits before translation. It checks exports after validation of the whole module.
 Refuse all imports, an automatic start and any difference from these four exports.
 
 | Export | Meaning |
@@ -33,15 +33,22 @@ and holds it until the blocking work ends, even if the caller stops waiting. A f
 ## What a call can spend
 
 The [contract limits](../../crates/program-engine/src/limits.rs) cap a module at 2 MiB and input and output at 64 KiB each.
-One instance has at most 16 MiB of memory and one table of at most 4,096 elements. Denied growth traps.
+Translation has a bounded cost. A module can declare up to 1,000 types, 1,024 locals per function,
+100,000 locals in all and 4,096 entries across all element segments.
+
+One instance has at most 16 MiB of memory and one table of at most 4,096 elements.
+Growth beyond a policy or declared maximum traps. A request beyond the 32-bit address range
+returns `-1` under WebAssembly rules before the limiter runs. Running out of fuel during growth
+gives `Steps`. A host allocation failure gives `HostMemory`. Keep it out of program history.
 The stack holds up to 1,024 frames and 2 MiB of values. A caller can lower the limits.
 The input function and the chosen entry point share 250 million units of fuel without a refill.
 Wasmi charges its default operator costs, including local initialization and bulk memory operations.
 
 The host saves the engine release, [dependency versions and features](../../crates/program-engine/src/runtime.txt),
 fuel schedule, limits profile, ABI, effective limits and module hash with the first entry.
-Record fuel for each call. When checking a history, compare the returned words at every step,
-including state and orders. Compare fuel only when the engine identity is unchanged.
+Record fuel for each call. On a 64-bit host, check the module hash, ABI and returned words
+at every step, including state and orders. Both runs must fit the recorded fuel budget.
+Compare fuel counts whenever the metering schedule is unchanged, even across releases.
 This lets the current engine check old histories without keeping old executables.
 
 ## Cost and upkeep

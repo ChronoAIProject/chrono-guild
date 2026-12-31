@@ -100,7 +100,7 @@ fn cap_memory_and_tables_before_allocating() {
 }
 
 #[test]
-fn denied_growth_traps_even_when_the_guest_drops_the_result() {
+fn growth_past_policy_or_declared_limits_traps_even_if_ignored() {
 	for (decl, grow) in [
 		("", "i32.const 256 memory.grow drop"),
 		("(table 4096 funcref)", "ref.null func i32.const 1 table.grow drop"),
@@ -141,18 +141,18 @@ fn both_sides_check_word_alignment_overflow_and_memory_bounds() {
 #[test]
 fn byte_limits_apply_before_copying_or_running_the_guest() {
 	let engine = Engine::new().unwrap();
-	assert_eq!(engine.load(&vec![0; POLICY.program + 1]).unwrap_err(), Error::ProgramSize);
+	assert_eq!(engine.load(&vec![0; POLICY.program as usize + 1]).unwrap_err(), Error::ProgramSize);
 	let binary = wasm(&contract("", "unreachable", "unreachable"));
 	let m = engine.load(&binary).unwrap();
-	let small = Limits { program: binary.len() - 1, ..POLICY };
+	let small = Limits { program: binary.len() as u64 - 1, ..POLICY };
 	assert_eq!(engine.call(&m, Export::Start, &[], small), Err(Error::ProgramSize));
 	let small = Limits { input: 7, ..POLICY };
 	assert_eq!(engine.call(&m, Export::Start, &[0; 8], small), Err(Error::InputSize));
-	assert_eq!(engine.call(&m, Export::Start, &vec![0; POLICY.input + 1], POLICY), Err(Error::InputSize));
+	assert_eq!(engine.call(&m, Export::Start, &vec![0; POLICY.input as usize + 1], POLICY), Err(Error::InputSize));
 	assert_eq!(engine.call(&m, Export::Start, &[], POLICY), Err(Error::Trap));
 
 	let echo = "local.get 0 i64.extend_i32_u i64.const 32 i64.shl";
-	let bytes = (0..=255).cycle().take(POLICY.input).collect::<Vec<u8>>();
+	let bytes = (0..=255).cycle().take(POLICY.input as usize).collect::<Vec<u8>>();
 	assert_eq!(invoke("", "i32.const 0", echo, &bytes, POLICY).unwrap().value, bytes);
 	let small = Limits { output: 7, ..POLICY };
 	assert_eq!(invoke("", "i32.const 0", echo, &[0; 8], small), Err(Error::OutputSize));
@@ -162,11 +162,11 @@ fn byte_limits_apply_before_copying_or_running_the_guest() {
 fn callers_can_only_reduce_the_policy() {
 	let large = Limits {
 		fuel: u64::MAX,
-		memory: usize::MAX,
-		program: usize::MAX,
-		input: usize::MAX,
-		answer: usize::MAX,
-		output: usize::MAX,
+		memory: u64::MAX,
+		program: u64::MAX,
+		input: u64::MAX,
+		answer: u64::MAX,
+		output: u64::MAX,
 		depth: u32::MAX,
 	};
 	assert_eq!(large.contract(), POLICY);
@@ -197,7 +197,7 @@ fn meter_the_input_function_locals_and_bulk_operations() {
 	assert_eq!(invoke("", "(loop br 0) unreachable", "i64.const 0", &[], small), Err(Error::Steps));
 	let fill = "i32.const 0 i32.const 0 i32.const 65536 memory.fill i64.const 0";
 	assert_eq!(invoke("", "i32.const 0", fill, &[], small), Err(Error::Steps));
-	let locals = format!("(local {}) i64.const 0", "i64 ".repeat(4096));
+	let locals = format!("(local {}) i64.const 0", "i64 ".repeat(1024));
 	assert_eq!(invoke("", "i32.const 0", &locals, &[], small), Err(Error::Steps));
 	assert_eq!(invoke("", "i32.const 0", "unreachable", &[], POLICY), Err(Error::Trap));
 }
@@ -313,7 +313,7 @@ fn traps_do_not_affect_another_call() {
 #[test]
 fn exhausted_at_the_contract_ceiling() {
 	let engine = Engine::new().unwrap();
-	let bytes = vec![0; POLICY.input];
+	let bytes = vec![0; POLICY.input as usize];
 	for (name, body) in
 		[("branch", ""), ("call", "call $noop"), ("fill", "i32.const 0 i32.const 1 i32.const 65536 memory.fill")]
 	{
@@ -328,4 +328,100 @@ fn exhausted_at_the_contract_ceiling() {
 		assert_eq!(engine.call(&m, Export::Start, &bytes, POLICY), Err(Error::Steps));
 		println!("{name} stopped at the fuel limit in {:?}", start.elapsed());
 	}
+}
+
+fn load_extra(extra: &str) -> Result<(), Error> {
+	Engine::new()?.load(&wasm(&contract(extra, "i32.const 0", "i64.const 0"))).map(drop)
+}
+
+#[test]
+fn local_groups_share_one_function_limit() {
+	let locals = |n| format!("(func (local {}) (local f64))", "i32 ".repeat(n));
+	load_extra(&locals(1023)).unwrap();
+	assert_eq!(load_extra(&locals(1024)), Err(Error::InvalidModule));
+}
+
+#[test]
+fn all_functions_share_the_module_local_limit() {
+	let functions = format!("(func (local {}))", "i64 ".repeat(1000)).repeat(100);
+	load_extra(&functions).unwrap();
+	assert_eq!(load_extra(&(functions + "(func (local i32))")), Err(Error::InvalidModule));
+}
+
+#[test]
+fn types_are_bounded_before_translation() {
+	// The contract declares two more signatures.
+	let types = "(type (func))".repeat(998);
+	load_extra(&types).unwrap();
+	assert_eq!(load_extra(&(types + "(type (func))")), Err(Error::InvalidModule));
+}
+
+#[test]
+fn active_passive_and_declared_elements_share_one_limit() {
+	let segments = format!(
+		"(table 1 funcref) (elem (i32.const 0) func 0) (elem func {}) (elem declare funcref (ref.null func))",
+		"0 ".repeat(4094)
+	);
+	load_extra(&segments).unwrap();
+	assert_eq!(load_extra(&(segments + "(elem funcref (ref.null func))")), Err(Error::InvalidModule));
+}
+
+#[test]
+fn running_out_of_fuel_during_growth_is_a_step_limit() {
+	let memory = "i32.const 1 memory.grow drop i64.const 0";
+	assert!(invoke("", "i32.const 0", memory, &[], POLICY).unwrap().steps > 500);
+	assert_eq!(invoke("", "i32.const 0", memory, &[], Limits { fuel: 500, ..POLICY }), Err(Error::Steps));
+}
+
+#[test]
+fn running_out_of_fuel_during_table_growth_is_a_step_limit() {
+	let table = "(table 0 funcref)";
+	let grow = "ref.null func i32.const 4096 table.grow drop i64.const 0";
+	assert!(invoke(table, "i32.const 0", grow, &[], POLICY).unwrap().steps > 100);
+	assert_eq!(invoke(table, "i32.const 0", grow, &[], Limits { fuel: 100, ..POLICY }), Err(Error::Steps));
+}
+
+#[test]
+fn import_names_end_on_a_character_boundary() {
+	let space = "x".repeat(99);
+	let name = "💡".repeat(25);
+	let source = format!(r#"(module (import "{space}é" "{name}more" (func)))"#);
+	let err = Engine::new().unwrap().load(&wasm(&source)).unwrap_err();
+	assert_eq!(err, Error::Import(space, name));
+}
+
+#[test]
+fn validation_precedes_the_export_check() {
+	let bad_body = wasm("(module (func (result i64) i32.const 0))");
+	let engine = Engine::new().unwrap();
+	assert_eq!(engine.load(&bad_body).unwrap_err(), Error::InvalidModule);
+	assert_eq!(engine.load(&wasm("(module (func))")).unwrap_err(), Error::BadAbi);
+}
+
+#[test]
+fn simd_is_refused_even_if_a_dependency_compiles_support_for_it() {
+	assert_eq!(load_extra("(func (local v128))"), Err(Error::InvalidModule));
+}
+
+#[test]
+fn memory64_is_refused_even_if_a_dependency_compiles_support_for_it() {
+	let source = with_memory("i64 1", "", "i32.const 0", "i64.const 0");
+	assert_eq!(Engine::new().unwrap().load(&wasm(&source)).unwrap_err(), Error::BadAbi);
+}
+
+#[test]
+fn growth_outside_the_wasm32_address_range_returns_minus_one() {
+	for (extra, op) in
+		[("", "i32.const 65536 memory.grow"), ("(table 1 funcref)", "ref.null func i32.const -1 table.grow")]
+	{
+		let body = format!("i32.const 0 {op} i64.extend_i32_s i64.store i64.const 0x800000000");
+		assert_eq!(invoke(extra, "i32.const 0", &body, &[], POLICY).unwrap().value, (-1i64).to_le_bytes());
+	}
+}
+
+#[test]
+fn runtime_identity_tracks_only_execution_dependencies() {
+	let id = Engine::new().unwrap().identity();
+	let names: Vec<_> = id.runtime.lines().map(|line| line.split_whitespace().next().unwrap()).collect();
+	assert_eq!(names, ["wasmi", "wasmi_collections", "wasmi_core", "wasmi_ir", "wasmparser"]);
 }

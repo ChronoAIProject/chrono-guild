@@ -59,14 +59,30 @@ fn history_checks_the_returned_words_across_engine_releases() {
 	assert_eq!(id.engine.abi, "wasm32-le64-v1");
 	assert_eq!(id.engine.profile, "contract-v1");
 	assert!(id.engine.runtime.contains("wasmi v2.0.6"));
-	let mut older = id.engine.clone();
-	older.release = "previous".into();
 	let run = engine.call(&module, Export::Next, &words(&[60, 0, 1]), limits).unwrap();
-	let mut recorded = Run { value: words(&[1, 1]), steps: NEXT + 1 };
-	assert!(!run.agrees_with(&id.engine, &recorded, &id.engine));
-	assert!(run.agrees_with(&id.engine, &recorded, &older));
+	let recorded = Run { value: words(&[1, 1]), steps: NEXT };
+	assert!(run.agrees_with(&id, &recorded, &id));
+
+	let mut original = id.clone();
+	original.engine.release = "previous".into();
+	assert!(run.agrees_with(&id, &recorded, &original));
+	let repriced = Run { steps: NEXT + 1, ..recorded.clone() };
+	assert!(!run.agrees_with(&id, &repriced, &original));
+	original.engine.metering = "previous".into();
+	assert!(run.agrees_with(&id, &repriced, &original));
 	for changed in [[2, 1], [1, 2]] {
-		recorded.value = words(&changed);
-		assert!(!run.agrees_with(&id.engine, &recorded, &older));
+		assert!(!run.agrees_with(&id, &Run { value: words(&changed), ..repriced.clone() }, &original));
 	}
+
+	let mut wrong_module = original.clone();
+	wrong_module.module_sha256[0] ^= 1;
+	assert!(!run.agrees_with(&id, &recorded, &wrong_module));
+	let mut wrong_abi = original.clone();
+	wrong_abi.engine.abi = "different".into();
+	assert!(!run.agrees_with(&id, &recorded, &wrong_abi));
+
+	original.limits.fuel = NEXT;
+	assert!(run.agrees_with(&id, &recorded, &original));
+	assert!(!run.agrees_with(&id, &repriced, &original));
+	assert!(!repriced.agrees_with(&id, &recorded, &original));
 }
