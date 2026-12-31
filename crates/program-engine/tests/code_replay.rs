@@ -226,7 +226,7 @@ fn restricted_realm() {
 #[test]
 fn positions_and_messages_are_in_the_original_source() {
 	let e = run("(async()=>{throw Error('bad')})()").unwrap();
-	assert_eq!(e.steps, 4_193_658);
+	assert_eq!(e.steps, 4_252_561);
 	assert_eq!(e.outcome, Failed(Fault::Uncaught { message: "Error: bad".into(), line: 1, column: 12, answer: None }));
 	for p in [js("1;\r\nconst a = '😀'; missing()"), ts("1;\nconst a: '😀' = '😀'; missing()")] {
 		let prefix = p.source.split_once("missing").unwrap().0.lines().last().unwrap();
@@ -400,7 +400,7 @@ fn a_full_answer_and_four_mebibytes_of_successes_and_rejections() {
 	for n in [1, 4] {
 		let r = ENGINE.replay(&p, &data!(n), &h[..2 * n], Limits::CODE).unwrap();
 		assert_eq!(r.outcome, Done(data!(n * ((1 << 20) - 2))));
-		assert_eq!(r.steps, if n == 1 { 36_891_623 } else { 135_087_698 });
+		assert_eq!(r.steps, if n == 1 { 36_950_820 } else { 135_147_111 });
 	}
 	h.extend([ask(5, "x", data!(0)), ok(5, 1)]);
 	assert_eq!(replay(&p, &h).unwrap_err(), Error::TotalAnswerSize);
@@ -465,11 +465,11 @@ fn instances_never_share_globals_jobs_or_buffers() {
 #[test]
 fn code_fixtures_and_the_shared_meter() {
 	for (p, input, h, value, steps) in [
-		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_171_673),
-		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_119_491),
-		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_571_614),
-		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_532_716),
-		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_823_916),
+		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_230_547),
+		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_178_342),
+		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_630_771),
+		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_592_009),
+		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_884_009),
 	] {
 		let r = ENGINE.replay(&p, &input, &h, Limits::CODE).unwrap();
 		println!("fixture {:?} {} entries {} fuel", p.language, h.len(), r.steps);
@@ -795,7 +795,7 @@ fn fifty_serial_answers_rebuild_all_prefixes() {
 			assert_eq!(r.issued, next);
 		}
 	}
-	assert_eq!(total, 256_405_876);
+	assert_eq!(total, 259_445_619);
 }
 
 #[test]
@@ -1118,6 +1118,34 @@ fn check_loop_failure(source: &str, expected_line: u32) -> Replay {
 }
 
 #[test]
+fn helpers_can_close_array_iterators_without_return() {
+	for helper in ["map(x => x)", "filter(x => x)", "take(2)", "drop(1)", "flatMap(x => [x])"] {
+		let source = format!("for (const x of [1, 2].values().{helper}) break; return 42");
+		assert_eq!(run(&source).unwrap().outcome, Done(data!(42)), "{helper}");
+	}
+}
+
+#[test]
+fn concat_closes_only_a_live_source_and_returns_a_done_result() {
+	let r = run("for (const x of Iterator.concat([1], [2])) break; return Iterator.concat([]).return().done").unwrap();
+	assert_eq!(r.outcome, Done(data!(true)));
+	for methods in [
+		"next() {throw 'failed'}, return() {console.log(1); return {}}",
+		"next() {return {value:1}}, return() {throw 'failed'}",
+	] {
+		let source = format!(
+			"const rows = {{ [Symbol.iterator]() {{ return this }}, {methods} }};\n\
+			 const it = Iterator.concat(rows);\n\
+			 try {{it.next(); it.return()}} catch (e) {{console.log(e)}}\n\
+			 return [it.next().done, it.return().done]"
+		);
+		let r = run(&source).unwrap();
+		assert_eq!(r.log, ["\"failed\""]);
+		assert_eq!(r.outcome, Done(data!([true, true])));
+	}
+}
+
+#[test]
 fn closing_a_generator_keeps_the_loop_failure() {
 	let source = "function* rows() {\n  try {\n    yield 1\n  } finally {\n    closeRows()\n  }\n}\n\
 	              for (const row of rows())\n  missing()";
@@ -1129,6 +1157,56 @@ fn closing_iterator(close: &str) -> String {
 		"const rows = {{ [Symbol.iterator]() {{ return this }}, next() {{ return {{done:false}} }},\n\
 	         {close} }};\nfor (const row of rows)\n  missing()"
 	)
+}
+
+#[test]
+fn a_failed_body_takes_precedence_over_an_unhandled_close_rejection() {
+	for statement in [
+		"for (const row of rows) fail()",
+		"const [{0: x}] = rows",
+		"[target.x] = rows",
+		"Array.from(rows, fail)",
+		"Object.fromEntries(rows)",
+		"new Map(rows)",
+		"new (class extends Set { add() { fail() } })(rows)",
+		"Object.groupBy(rows, fail)",
+		"Map.groupBy(rows, fail)",
+		"rows.every(fail)",
+		"rows.find(fail)",
+		"rows.some(fail)",
+		"rows.forEach(fail)",
+		"rows.reduce(fail, 0)",
+		"rows.map(fail).next()",
+		"rows.filter(fail).next()",
+		"rows.flatMap(fail).next()",
+		"for (const x of rows.flatMap(() => [1])) fail()",
+	] {
+		for close in [
+			"async return() { console.log(1); await 0; return {} }",
+			"return() { console.log(1); throw 'closed' }",
+			"async return() { console.log(1); await 0; throw 'closed' }",
+		] {
+			let source = format!(
+				"function fail() {{\n  missing()\n}}\n\
+				 const target = {{ set x(v) {{ fail() }} }};\n\
+				 const rows = {{ __proto__: Iterator.prototype,\n\
+				   next() {{ return {{ value: {{ get 0() {{ fail() }} }} }} }},\n\
+				   {close} }};\n{statement}"
+			);
+			assert_eq!(check_loop_failure(&source, 2).log, ["1"], "{statement}, {close}");
+		}
+	}
+}
+
+#[test]
+fn a_rejected_request_keeps_its_number_when_close_also_rejects() {
+	let source =
+		closing_iterator("async return() { await 0; throw 'closed' }").replace("missing()", "await request('read', 0)");
+	let h = [ask(1, "read", data!(0)), Answer(1, Err(data!("refused")))];
+	let Failed(Fault::Uncaught { message, line, column, answer }) = replay(&js(&source), &h).unwrap().outcome else {
+		panic!()
+	};
+	assert_eq!((message.as_str(), line, column, answer), ("refused", 4, 16, Some(1)));
 }
 
 #[test]
@@ -1154,7 +1232,7 @@ fn check_flat_map_failure(close: &str) {
 		"const inner = {{ [Symbol.iterator]() {{ return this }},\nnext() {{\n  missing() }},\n{close}\n}};\n\
 		 for (const x of [1].values().flatMap(() => inner)) {{}}"
 	);
-	assert_eq!(check_loop_failure(&source, 3).log, ["1"]);
+	assert!(check_loop_failure(&source, 3).log.is_empty());
 }
 
 #[test]
@@ -1178,6 +1256,122 @@ fn flat_map_skips_return_on_an_exhausted_inner_iterator() {
 	              return() { console.log(1); throw 'closed' } };\n\
 	              for (const x of [1].values().flatMap(() => inner)) {}\n  missing()";
 	assert!(check_loop_failure(source, 4).log.is_empty());
+}
+
+#[test]
+fn flat_map_closes_inner_then_outer_once() {
+	for (inner, outer, expected) in [
+		("return {}", "throw 'outer'", Some(("outer", 2))),
+		("throw 'inner'", "throw 'outer'", Some(("inner", 4))),
+		("return {get done() {throw 'unused'}}", "return {}", None),
+	] {
+		let source = format!(
+			"const outer = {{ __proto__: Iterator.prototype, next() {{return {{value:1}}}},\n\
+			 return() {{console.log(1); {outer}}} }};\n\
+			 const inner = {{next() {{return {{value:2}}}},\n\
+			 return() {{console.log(2); {inner}}} }};\n\
+			 for (const x of outer.flatMap(() => inner)) break; return 42"
+		);
+		let r = run(&source).unwrap();
+		assert_eq!(r.log, ["2", "1"], "{inner}, {outer}");
+		if let Some(expected) = expected {
+			let Failed(Fault::Uncaught { message, line, .. }) = r.outcome else { panic!() };
+			assert_eq!((message.as_str(), line), expected);
+		} else {
+			assert_eq!(r.outcome, Done(data!(42)));
+		}
+	}
+}
+
+#[test]
+fn flat_map_issues_one_request_when_an_inner_close_throws() {
+	let p = js("let pending;
+		const inner = {next() {return {value:1}}, return() {pending = request('close', 0); throw 1}};
+		try { for (const x of [1].values().flatMap(() => inner)) break } catch {}
+		return await pending");
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "close", data!(0))]));
+	assert_eq!(replay(&p, &[ask(1, "close", data!(0)), ok(1, 42)]).unwrap().outcome, Done(data!(42)));
+}
+
+#[test]
+fn flat_map_does_not_resume_after_the_inner_next_fails() {
+	let source = "const outer = { __proto__: Iterator.prototype, next() {return {value:1}},
+			return() {console.log(1); return {}} };
+		const inner = {next() {throw 2}, return() {console.log(3); return {}}};
+		const it = outer.flatMap(() => inner);
+		try {it.next()} catch(e) {console.log(e)}
+		return [it.next().done, it.return().done]";
+	let r = run(source).unwrap();
+	assert_eq!(r.log, ["1", "2"]);
+	assert_eq!(r.outcome, Done(data!([true, true])));
+}
+
+#[test]
+fn flat_map_reads_inner_next_once() {
+	let source = "let n = 0;
+		const inner = {get next() {console.log(1); return () => ({done:n++ > 0, value:42})}};
+		return [1].values().flatMap(() => inner).toArray()";
+	let r = run(source).unwrap();
+	assert_eq!(r.log, ["1"]);
+	assert_eq!(r.outcome, Done(data!([42])));
+}
+
+#[test]
+fn invalid_iterator_results_point_to_the_loop_or_its_exit() {
+	for (keyword, symbol) in [("for", "iterator"), ("for await", "asyncIterator")] {
+		for (value, expected) in [("1", 2), ("{}", 3)] {
+			let source = format!(
+				"const rows = {{ [Symbol.{symbol}]() {{return this}}, next() {{return {value}}}, return() {{return 1}} }};\n\
+				 {keyword} (const x of rows) {{\n  if (!x) break;\n  missing()\n}}"
+			);
+			uncaught_at(&js(&source), &[], expected);
+		}
+		uncaught_at(&js(&format!("let y = 1;\n{keyword} (const x of 42) {{}}")), &[], 2);
+	}
+}
+
+#[test]
+fn empty_reduce_throws_without_closing() {
+	let r = run("const rows = {__proto__:Iterator.prototype, next(){return {done:true}}, return(){console.log(1)}};
+		try {rows.reduce(() => 1)} catch(e) {return e instanceof TypeError}")
+	.unwrap();
+	assert_eq!(r.outcome, Done(data!(true)));
+	assert!(r.log.is_empty());
+}
+
+#[test]
+fn callers_do_not_close_an_iterator_when_next_fails() {
+	for (method, calls) in [
+		("get next() {throw 2}", &["Object.fromEntries(rows)", "rows.map(x => x)", "rows.reduce(x => x)"][..]),
+		("next() {throw 2}", &["Object.fromEntries(rows)", "[...rows]", "new AggregateError(rows)"][..]),
+	] {
+		for call in calls {
+			let source = format!(
+				"const rows = {{__proto__: Iterator.prototype, {method}, return() {{console.log(1); return {{}}}}}};
+				 try {{{call}}} catch(e) {{return e}}"
+			);
+			let r = run(&source).unwrap();
+			assert_eq!(r.outcome, Done(data!(2)));
+			assert!(r.log.is_empty(), "{method}, {call}");
+		}
+	}
+}
+
+#[test]
+fn yield_star_checks_close_before_reporting_a_missing_throw() {
+	for (prefix, symbol) in [("", "iterator"), ("async ", "asyncIterator")] {
+		let source = format!(
+			"const rows = {{[Symbol.{symbol}]() {{return this}}, next() {{return {{value:1}}}},\n\
+			 {prefix}return() {{console.log(arguments.length); return 1}} }};\n\
+			 {prefix}function* g() {{\n  yield* rows\n}}\n\
+			 const it = g(); await it.next(); return it.throw(42)"
+		);
+		let r = run(&source).unwrap();
+		assert_eq!(r.log, ["0"]);
+		let Failed(Fault::Uncaught { line, message, .. }) = r.outcome else { panic!() };
+		assert_eq!(line, 4);
+		assert!(message.starts_with("TypeError") && message.contains("object"), "{message}");
+	}
 }
 
 fn check_set_close(method: &str, key: i32) {
@@ -1217,6 +1411,120 @@ fn a_completed_async_generator_keeps_the_rejection_passed_to_return() {
 		"async function* g() {}\nconst it = g(); await it.next()\nconst p = Promise.reject('first')\nreturn it.return(p)",
 	);
 	uncaught_at(&p, &[], 3);
+}
+
+fn async_rows(body: &str) -> Program {
+	js(&format!(
+		"let done = false;\nasync function* rows() {{\n try {{yield 1}} finally {{\n  await request('close', 0); done = true\n }}\n}}\n{body}"
+	))
+}
+
+#[test]
+fn for_await_waits_for_cleanup_on_every_exit() {
+	let h = [ask(1, "close", data!(0)), ok(1, 0)];
+	let refused = [h[0].clone(), Answer(1, Err(data!("closed")))];
+	let closed = Failed(Fault::Uncaught { message: "closed".into(), line: 4, column: 16, answer: Some(1) });
+	for (body, expected, failed) in [
+		("for await (const x of rows()) break; return done", data!(true), closed.clone()),
+		("for await (const x of rows()) return x", data!(1), closed.clone()),
+		("outer: for (const n of [1]) for await (const x of rows()) continue outer; return done", data!(true), closed),
+		(
+			"try { for await (const x of rows()) throw 'body' } catch(e) { return [e, done] }",
+			data!(["body", true]),
+			Done(data!(["body", false])),
+		),
+	] {
+		let p = async_rows(body);
+		assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "close", data!(0))]), "{body}");
+		assert_eq!(replay(&p, &h).unwrap().outcome, Done(expected), "{body}");
+		assert_eq!(replay(&p, &refused).unwrap().outcome, failed, "{body}");
+	}
+}
+
+#[test]
+fn for_await_waits_before_rethrowing_the_original_failure() {
+	let p = async_rows("for await (const x of rows())\n  missing()");
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "close", data!(0))]));
+	for result in [Ok(data!(0)), Err(data!("closed"))] {
+		let h = [ask(1, "close", data!(0)), Answer(1, result)];
+		let Failed(Fault::Uncaught { message, line, column, answer }) = replay(&p, &h).unwrap().outcome else {
+			panic!()
+		};
+		assert!(message.contains("missing"));
+		assert_eq!((line, column, answer), (8, 3, None));
+	}
+}
+
+#[test]
+fn for_await_keeps_the_first_of_two_refused_requests() {
+	let p = async_rows("for await (const x of rows())\n  await request('read', 0)");
+	let h = [
+		ask(1, "read", data!(0)),
+		Answer(1, Err(data!("refused"))),
+		ask(2, "close", data!(0)),
+		Answer(2, Err(data!("closed"))),
+	];
+	assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "close", data!(0))]));
+	assert_eq!(
+		replay(&p, &h).unwrap().outcome,
+		Failed(Fault::Uncaught { message: "refused".into(), line: 8, column: 16, answer: Some(1) })
+	);
+}
+
+#[test]
+fn returning_from_an_async_generator_only_awaits_async_closes() {
+	let s = "const rows = { [Symbol.iterator]() {return this}, next() {return {}},
+		return() {return {then() {throw 1}}} };
+		async function* g() {for (const x of rows) return 42}
+		return (await g().next()).value";
+	assert_eq!(run(s).unwrap().outcome, Done(data!(42)));
+	let p = async_rows(
+		"async function* g() {for await (const x of rows()) yield x}
+		const it = g(); await it.next(); return (await it.return(3)).value",
+	);
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "close", data!(0))]));
+	assert_eq!(replay(&p, &[ask(1, "close", data!(0)), ok(1, 0)]).unwrap().outcome, Done(data!(3)));
+}
+
+#[test]
+fn for_await_can_catch_a_failed_close() {
+	let p = async_rows("try { for await (const x of rows()) break } catch(e) { return e }");
+	let h = [ask(1, "close", data!(0)), Answer(1, Err(data!("closed")))];
+	assert_eq!(replay(&p, &[]).unwrap().outcome, Waiting(vec![req(1, "close", data!(0))]));
+	assert_eq!(replay(&p, &h).unwrap().outcome, Done(data!("closed")));
+	for method in ["async return() { await 0; throw 2 }", "get return() { throw 2 }", "return() { throw 2 }"] {
+		let rows = format!(
+			"const rows = {{[Symbol.asyncIterator]() {{return this}}, next() {{return {{value:1}}}}, {method}}};"
+		);
+		let caught = format!("{rows}\ntry {{for await (const x of rows) break}} catch(e) {{return e}}");
+		assert_eq!(run(&caught).unwrap().outcome, Done(data!(2)));
+		check_loop_failure(&format!("{rows}\nfor await (const x of rows)\n  missing()"), 3);
+	}
+}
+
+#[test]
+fn for_await_checks_the_awaited_close_result_at_the_exit() {
+	let source = "const rows = { [Symbol.asyncIterator]() {return this}, next() {return {}}, async return() {return 1} };\n\
+	              for await (const x of rows)\n  break";
+	assert!(
+		matches!(run(source).unwrap().outcome, Failed(Fault::Uncaught { line: 3, column: 3, message, .. }) if message.starts_with("TypeError"))
+	);
+}
+
+#[test]
+fn for_await_skips_close_when_next_ends_or_fails() {
+	for (next, expected) in [
+		("return {done: true, get value() {throw 'unused'}}", "done"),
+		("throw 'next'", "next"),
+		("return {get value() {throw 'next'}}", "next"),
+	] {
+		let s = format!(
+			"const rows = {{[Symbol.asyncIterator]() {{return this}}, async next() {{{next}}},\n\
+			 return() {{throw 'closed'}} }};\n\
+			 try {{for await (const x of rows) {{}}}} catch(e) {{return e}} return 'done'"
+		);
+		assert_eq!(run(&s).unwrap().outcome, Done(data!(expected)));
+	}
 }
 
 #[test]

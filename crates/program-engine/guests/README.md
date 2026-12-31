@@ -228,40 +228,77 @@ Run both builds of the fixtures on each supported architecture.
 
 ### Closing an iterator
 
-If a failure is pending, pass `TRUE` to `JS_IteratorClose` so the exception and
-its position survive looking up and calling `return`. Otherwise pass `FALSE`
-and check the result so a failed close reaches the caller. An exhausted
-iterator needs no close.
+Leaving a loop early calls the iterator's `return` method if it has one.
+A `for await` loop waits for that call, including any request it makes.
+If the body failed, its failure takes precedence. Otherwise the caller can
+catch a failed close. A synchronous loop does not await a returned promise.
 
-[check.sh](check.sh) checks the call sites against this table. Lines refer
-to the original QuickJS 2026-06-04 `quickjs.c`. The pending column describes
-the guest after patching.
+When `next()` reports `done: true`, a loop ends without calling `return`.
+On an empty iterator, `reduce` without an initial value throws a `TypeError`
+without calling `return`. A failed `next` also ends iteration. In `flatMap`,
+a failed inner step leaves only the outer iterator to close.
 
-| Line | Pending | Reason |
-| --- | --- | --- |
-| 16917 | Yes | Spreading elements failed. |
-| 19046 | No | The bytecode closes an iterator on normal control flow. |
-| 20563 | Yes | The interpreter is unwinding a thrown exception. |
-| 40704 | Yes | `Object.fromEntries` failed to read or store an entry. |
-| 41317 | Yes | Collecting an iterator into an array failed. |
-| 41686 | Yes | `Array.from` failed to map or store a value. |
-| 43916 | Yes | Creating an iterator helper failed. |
-| 43961 | No | `every` found a false predicate. |
-| 43991 | No | `find` found a match. |
-| 44047 | No | `some` found a match. |
-| 44068 | Yes | An iterator predicate or callback failed. |
-| 44132 | Yes | `reduce` failed during setup or in the reducer. |
-| 44393 | Yes | `flatMap` failed to read or call an inner method. |
-| 44409 | No (removed) | `flatMap` has finished with the inner iterator. |
-| 44469 | No | `take` reached its limit. |
-| 44486 | Yes | A helper failed and must close its source. |
-| 47122 | Yes | `Math.sumPrecise` received a non-number. |
-| 51643 | Yes | A collection constructor failed to add an entry. |
-| 52220 | Yes | `groupBy` failed to compute a key or exceeded the index limit. |
-| 52572 | No | `isDisjointFrom` found a shared key. |
-| 52670 | No | `isSupersetOf` found a missing key. |
-| 53811 | Yes | A promise combinator failed to resolve or attach a handler. |
-| 53941 | Yes | `Promise.race` failed to resolve or attach a handler. |
-| 54247 | Yes | The async adapter is forwarding a rejected value. |
-| 54289 | No | The adapter closes before reporting a missing `throw` method. |
-| 54321 | Yes | The adapter failed to wrap a value in a promise. |
+[check.sh](check.sh) compares these sites in QuickJS 2026-06-04. The first
+two columns give line numbers in the original and patched `quickjs.c`.
+With a pending failure, `JS_IteratorClose` takes `TRUE` and restores the
+failure and its position. Otherwise it takes `FALSE` and the caller checks
+for a negative result. A dash marks a removed call.
+
+| Upstream | Guest | Receiver | Pending | Reason |
+| --- | --- | --- | --- | --- |
+| 16917 | 16936 | `enumobj` | Yes | Spreading elements failed. |
+| 19046 | 19080 | `sp[-1]` | No | The bytecode closes a synchronous iterator on normal control flow. |
+| 20563 | 20602 | `sp[-1]` | Yes | A synchronous loop or assignment threw. |
+| 40704 | 40760 | `iter` | Yes | `Object.fromEntries` failed to read or store an entry. |
+| 41317 | 41309 | `iter` | Yes | Collecting a value into an array failed. |
+| 41686 | 41678 | `enum_obj` | Yes | `Array.from` failed to map or store a value. |
+| 43683 | 43686 | `it->iter` | No | `Iterator.concat` closes its active source. |
+| 43916 | 43912 | `this_val` | Yes | Creating an iterator helper failed. |
+| 43961 | 43957 | `this_val` | No | `every` found a false predicate. |
+| 43991 | 43987 | `this_val` | No | `find` found a match. |
+| 44047 | 44043 | `this_val` | No | `some` found a match. |
+| 44068 | 44064 | `this_val` | Yes | An iterator predicate or callback failed. |
+| 44132 | 44128 | `this_val` | Yes | The reducer was invalid or threw. |
+| 44390 | 44265 | `it->inner` | No | Leaving `flatMap` closes a live inner iterator first. |
+| 44393 | - | `it->inner` | No | A failed inner step or close ends the inner iterator. |
+| 44409 | - | `it->inner` | No | The inner iterator ended normally. |
+| 44469 | 44419 | `it->obj` | No | A helper received `return` or `take` reached its limit. |
+| 44486 | 44438 | `it->obj` | Yes | A helper failed and must close its source. |
+| 47122 | 47074 | `iter` | Yes | `Math.sumPrecise` received a non-number. |
+| 51643 | 51600 | `iter` | Yes | A collection constructor failed to add an entry. |
+| 52220 | 52177 | `iter` | Yes | `groupBy` failed to compute a key or exceeded the index limit. |
+| 52572 | 52529 | `iter` | No | `isDisjointFrom` found a shared key. |
+| 52670 | 52628 | `iter` | No | `isSupersetOf` found a missing key. |
+| 53811 | 53796 | `iter` | Yes | A promise combinator failed to resolve or attach a handler. |
+| 53941 | 53926 | `iter` | Yes | `Promise.race` failed to resolve or attach a handler. |
+| 54247 | 54241 | `func_data[0]` | Yes | The async adapter is forwarding a rejected value. |
+| 54289 | 54283 | `s->sync_iter` | No | The adapter closes before reporting a missing `throw` method. |
+| 54321 | 54315 | `s->sync_iter` | Yes | The adapter failed to wrap a value in a promise. |
+
+The guest uses the same close operation for the five helper methods.
+Their separate lookups at 44264, 44300, 44343, 44425 and 44455 now share
+the call at guest line 44419. The lookups for `concat` and the inner
+iterator of `flatMap` also use `JS_IteratorClose`.
+
+#### Bytecode
+
+`OP_iterator_close` handles synchronous destructuring, jumps and returns.
+`OP_iterator_call` dispatches `yield*` to the delegate at `sp[-4]`.
+A missing `throw` leads to a call to `return` with no argument. The
+delegate's failure takes precedence over the missing-method error.
+An async close checks that the awaited result is an object.
+
+| Upstream | Guest | Receiver | Pending | Operation |
+| --- | --- | --- | --- | --- |
+| 19092 | 19126 | `sp[-4]` | No | Check the method lookup and both calls in `OP_iterator_call`. |
+| 26648 | 26706 | `iterator` | No | Destructuring closes an unfinished iterator. |
+| 27963 | 27980 | `sp[-4]` | No | Forward `return(value)` and check the result. |
+| 27984 | 28001 | `sp[-4]` | No | Forward `throw(value)` if available. |
+| 27996 | 28013 | `sp[-4]` | No | Close and check the result before reporting a missing `throw`. |
+| 28251 | 28290 | `iterator` | No | Close on a synchronous jump. |
+| 28310 | 28250 | `iterator` | No | Look up `return`, call it if present, await and check. |
+| 28327 | 28359 | `iterator` | No | Close on a synchronous return. |
+| 28766 | - | `iterator` | No | Exhaustion only drops the iterator record. |
+| - | 28288 | `iterator` | No | Await the close on a jump out of an async loop. |
+| - | 28355 | `iterator` | No | Await the close on return from an async loop. |
+| - | 28822 | `iterator` | Yes | Await the close, then rethrow the original failure. |
