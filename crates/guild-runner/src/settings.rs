@@ -1,6 +1,7 @@
 //! The settings file. It alone decides what an agent may do on this machine.
 
 use std::{
+	collections::BTreeMap,
 	fs,
 	path::{Path, PathBuf},
 };
@@ -101,6 +102,34 @@ impl Default for Programs {
 pub enum Program {
 	Claude,
 	Codex,
+	Commands,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+	pub run: Vec<String>,
+	pub folder: Option<PathBuf>,
+	#[serde(default)]
+	pub checkout: Checkout,
+	#[serde(default = "hour")]
+	pub timeout_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Checkout {
+	#[default]
+	Runner,
+	Command,
+}
+
+fn hour() -> u64 {
+	3600
+}
+
+pub fn command_name(name: &str) -> bool {
+	(1..=56).contains(&name.len()) && name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
 /// What the program may do without asking. Nobody is there to ask.
@@ -133,6 +162,8 @@ pub struct Agent {
 	/// Who may give it work.
 	pub offered_by: Option<AgentAccess>,
 	pub program: Program,
+	#[serde(default)]
+	pub commands: BTreeMap<String, Command>,
 	pub model: Option<String>,
 	/// Whether the workspace sees the name of the model, on the agent and on its work.
 	#[serde(default)]
@@ -141,11 +172,9 @@ pub struct Agent {
 	pub access: Access,
 	/// Whether the program also gets what the user of this machine set up for themselves. Otherwise the agent is
 	/// the same on every machine.
-	#[serde(default)]
-	pub personal_settings: bool,
+	pub personal_settings: Option<bool>,
 	/// Told to the program in addition to the work.
-	#[serde(default)]
-	pub instructions: String,
+	pub instructions: Option<String>,
 	/// The agent's own skills, with a folder for each one and a `SKILL.md` in it.
 	pub skills: Option<PathBuf>,
 	/// Each work item gets a worktree of its own. Without a repository it gets an empty folder.
@@ -157,11 +186,9 @@ pub struct Agent {
 	pub at_once: u32,
 	/// More arguments for the program while it works. They can allow it more than to look, so it does not get them for
 	/// a question.
-	#[serde(default)]
-	pub arguments: Vec<String>,
+	pub arguments: Option<Vec<String>>,
 	/// Arguments that the program always gets, because it finds no model without them.
-	#[serde(default)]
-	pub sign_in_arguments: Vec<String>,
+	pub sign_in_arguments: Option<Vec<String>>,
 }
 
 fn lease() -> u32 {
@@ -184,7 +211,8 @@ impl Settings {
 		settings.path = std::path::absolute(path)?;
 		settings.folder = std::path::absolute(beside.join(&settings.folder))?;
 		for agent in &mut settings.agents {
-			for path in [&mut agent.repository, &mut agent.skills].into_iter().flatten() {
+			let folders = agent.commands.values_mut().map(|command| &mut command.folder);
+			for path in [&mut agent.repository, &mut agent.skills].into_iter().chain(folders).flatten() {
 				*path = std::path::absolute(beside.join(&*path))?;
 			}
 		}
@@ -203,6 +231,46 @@ impl Settings {
 			return Err("there is no agent".into());
 		}
 		for agent in &self.agents {
+			if agent.program == Program::Commands {
+				for (name, set) in [
+					("model", agent.model.is_some()),
+					("arguments", agent.arguments.is_some()),
+					("sign_in_arguments", agent.sign_in_arguments.is_some()),
+					("skills", agent.skills.is_some()),
+					("personal_settings", agent.personal_settings.is_some()),
+					("instructions", agent.instructions.is_some()),
+				] {
+					if set {
+						return Err(format!("the commands agent `{}` does not take `{name}`", agent.id).into());
+					}
+				}
+				if agent.commands.is_empty() {
+					return Err(format!("the agent `{}` needs at least one command", agent.id).into());
+				}
+				if agent.commands.len() > 50 {
+					return Err(format!("the agent `{}` can have at most 50 commands", agent.id).into());
+				}
+				for (name, command) in &agent.commands {
+					if let Some(path) = &command.folder
+						&& !path.is_dir()
+					{
+						return Err(format!("the folder of `{name}` is not a directory").into());
+					}
+					if !command_name(name) {
+						return Err("a command name needs 1 to 56 letters A-Z or a-z, digits, _, . or -".into());
+					}
+					if command.run.first().is_none_or(String::is_empty)
+						|| command.run.iter().any(|arg| arg.contains('\0'))
+					{
+						return Err(format!("`{name}` needs a program in `run` and no NUL in its arguments").into());
+					}
+					if !(1..=86400).contains(&command.timeout_seconds) {
+						return Err(format!("`{name}` needs `timeout_seconds` from 1 to 86400").into());
+					}
+				}
+			} else if !agent.commands.is_empty() {
+				return Err(format!("the agent `{}` needs program = \"commands\" to list commands", agent.id).into());
+			}
 			if agent.at_once == 0 {
 				return Err(format!("the agent `{}` has at_once = 0", agent.id).into());
 			}
@@ -234,6 +302,10 @@ impl Agent {
 	}
 
 	pub fn registration(&self, usual_owner: &NewAgentOwner) -> PutAgent {
+		let mut supports = vec![EXPECTED_VALUES.into()];
+		if self.program == Program::Commands {
+			supports.push("commands".into());
+		}
 		PutAgent {
 			name: self.name.clone(),
 			description: self.description.clone(),
@@ -244,8 +316,8 @@ impl Agent {
 			takes_work: None,
 			scopes: None,
 			max_concurrent_runs: Some(self.at_once),
-			capabilities: vec![],
-			supports: vec![EXPECTED_VALUES.into()],
+			capabilities: self.commands.keys().map(|name| format!("command:{name}")).collect(),
+			supports,
 			skills: vec![],
 			resources: vec![],
 			extensions: Default::default(),

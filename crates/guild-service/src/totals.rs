@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use guild_contract::{common::*, ids::*, usage::*, work::WorkItem};
+use guild_contract::{common::*, ids::*, usage::*};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -87,7 +87,7 @@ impl Cx<'_> {
 
 	/// Counts a run, or an ask that starts an agent. Keep what it returns until the cost is known. The caller stores
 	/// the work item.
-	pub async fn count_start(&mut self, mut item: Option<&mut WorkItem>, by: &Party) -> Result<Counted, Fault> {
+	pub async fn count_start(&mut self, mut item: Option<&mut StoredItem>, by: &Party) -> Result<Counted, Fault> {
 		self.charge(item.as_deref(), 1, 0).await?;
 		let department_id = item.as_ref().and_then(|item| item.department_id.clone());
 		let counted = Counted { on: self.today(), department_id };
@@ -107,7 +107,7 @@ impl Cx<'_> {
 	/// stores the work item.
 	pub async fn count_use(
 		&mut self,
-		mut item: Option<&mut WorkItem>,
+		mut item: Option<&mut StoredItem>,
 		by: &Party,
 		used: Usage,
 		started: &mut Option<Counted>,
@@ -131,7 +131,7 @@ impl Cx<'_> {
 
 	pub async fn cost_is_known(
 		&mut self,
-		mut item: Option<&mut WorkItem>,
+		mut item: Option<&mut StoredItem>,
 		by: &Party,
 		started: &mut Option<Counted>,
 	) -> Result<(), Fault> {
@@ -145,7 +145,7 @@ impl Cx<'_> {
 	async fn tally(
 		&mut self,
 		counted: &Counted,
-		item: Option<&WorkItem>,
+		item: Option<&StoredItem>,
 		by: &Party,
 		is_spender: bool,
 		change: impl Fn(&mut Amount),

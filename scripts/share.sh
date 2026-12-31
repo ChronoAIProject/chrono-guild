@@ -1,10 +1,11 @@
 #!/bin/sh
 # Prints the test suites of one share, the longest first: share.sh <share, from 0> <of>
-# Every file in crates/*/tests is in exactly one share. The seconds only make the shares equally long, so a
-# new suite needs no entry here unless it takes long.
+# Every file in crates/*/tests is in exactly one share, except those of program-engine, which has a job of its
+# own on both platforms. The seconds only make the shares equally long, so a new suite needs no entry here
+# unless it takes long.
 set -eu
 cd "$(dirname "$0")/.."
-ls crates/*/tests/*.rs | sed 's|.*/||; s|\.rs$||' | awk '
+ls crates/*/tests/*.rs | grep -v '^crates/program-engine/' | sed 's|.*/||; s|\.rs$||' | awk '
 	BEGIN {
 		split("erasure 430 board 248 runner 179 organizations 163 outage 160 old_transactions 139 " \
 			"queues 134 new_owner 131 review5_cache 124 streams 108 replicas 86 period 76 teams 70 inbox 68 " \

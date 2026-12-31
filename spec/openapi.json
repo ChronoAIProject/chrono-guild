@@ -19013,7 +19013,7 @@
               "minLength": 1,
               "maxLength": 64
             },
-            "description": "Which optional parts of this contract your runtime can do for the agent. Today there is `expected_values`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
+            "description": "Which optional parts your runtime supports for the agent, such as `expected_values` and `commands`.\nGuild keeps a name that it does not know and does nothing with it. As with every field of `putAgent`, a call\nwithout it takes back what an earlier one said.",
             "maxItems": 50
           },
           "skills": {
@@ -19749,6 +19749,16 @@
           },
           {
             "type": "string",
+            "const": "url",
+            "description": "An https address without credentials, spaces or control characters, up to 2048 characters."
+          },
+          {
+            "type": "string",
+            "const": "commit",
+            "description": "A full commit id of 40 or 64 lowercase hexadecimal digits."
+          },
+          {
+            "type": "string",
             "const": "choice",
             "description": "One of the texts in `choices`."
           }
@@ -20023,7 +20033,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends."
           }
         },
         "required": [

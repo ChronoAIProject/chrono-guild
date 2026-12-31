@@ -35,7 +35,7 @@ impl Cx<'_> {
 		}
 	}
 
-	pub async fn holder(&mut self, item: &WorkItem) -> Result<Option<Party>, Fault> {
+	pub async fn holder(&mut self, item: &StoredItem) -> Result<Option<Party>, Fault> {
 		let Some(run) = &item.run_id else { return Ok(None) };
 		Ok(Some(self.run(run).await?.run.holder.clone()))
 	}

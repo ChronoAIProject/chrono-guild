@@ -12,7 +12,7 @@ use guild_contract::{
 	common::*,
 	event::{Event, EventBody, RunSummary},
 	org::Role,
-	work::{Run, SpendSource, WorkItem},
+	work::{Run, SpendSource},
 };
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -29,7 +29,7 @@ pub trait Costs: Clone {
 	fn complete(&mut self, _spend: u64) {}
 }
 
-impl Costs for WorkItem {
+impl Costs for StoredItem {
 	fn used(&mut self) -> &mut Used {
 		&mut self.usage
 	}

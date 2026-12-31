@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        share: [0, 1, 2]
+        share: [0, 1, 2, 3]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -141,9 +141,29 @@ jobs:
               LC_ALL=C sort -u | diff -u crates/program-engine/src/runtime.txt -
           }
           check_runtime -p program-engine -e normal
+          check_runtime -p program-engine --features code -e normal
           check_runtime --workspace --all-features -e normal,dev
       - run: cargo test --locked -p program-engine -- --nocapture
       - run: cargo test --locked --release -p program-engine -- --nocapture
+      - name: Rebuild QuickJS on both systems and the stripper on Linux, then check both hashes
+        run: crates/program-engine/guests/check.sh
+      - name: Check the Code identity alone and with workspace features
+        run: |
+          check_code_runtime() {
+            expected=$1
+            shift
+            cargo tree --locked --target all --prefix none --format '{p} [{f}]' --no-dedupe "$@" |
+              grep -E '^(indexmap|ryu-js|serde_json) v' |
+              LC_ALL=C sort -u | diff -u "$expected" -
+          }
+          runtime=crates/program-engine/src/code-runtime.txt
+          check_code_runtime "$runtime" -p program-engine --features code -e normal
+          # The service and runner enable one additional JSON feature.
+          sed '/^serde_json /s/,preserve_order,/,preserve_order,raw_value,/' "$runtime" > target/workspace-code-runtime.txt
+          check_code_runtime target/workspace-code-runtime.txt --workspace --all-features -e normal,dev
+      - run: cargo test --locked --release -p program-engine --features code,serde_json/raw_value keeps_every_key
+      - run: cargo test --locked -p program-engine --features code -- --nocapture
+      - run: cargo test --locked --release -p program-engine --features code -- --nocapture
 
   # One name for all of them. It must not be skipped, because GitHub takes a skipped check for a good one.
   rust:
