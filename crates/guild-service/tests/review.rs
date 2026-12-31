@@ -11,6 +11,7 @@ use guild_client::{
 		lifecycle::Status,
 		org::{PutMember, Role},
 		runtime::{AgentAccess, Delivery, NewAgentOwner, PutAgent},
+		usage::{WorkStatsBy, WorkStatsQuery},
 		work::*,
 	},
 };
@@ -63,6 +64,11 @@ async fn hand_in(office: &Office, agent: usize, held: &Held) -> Result<WorkItem,
 
 async fn read(office: &Office, item: &WorkItem) -> Outcome<WorkItem> {
 	Ok(office.person.get_work_item(&office.workspace.id, item.id.as_str()).await?)
+}
+
+async fn check(office: &Office, item: &WorkItem, agent: usize) -> Outcome<WorkItem> {
+	let task = CreateWorkItem { checks_id: Some(item.id.clone()), ..office.task(agent) };
+	Ok(office.person.create_work_item(&office.workspace.id, &task, &random()).await?)
 }
 
 /// The one open ask about the work item.
@@ -130,6 +136,91 @@ async fn only_a_read_of_the_item_reports_no_reviews() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_separate_review_follows_the_check_to_completion() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let item = office.assign(0).await?;
+	let review = check(&office, &item, 1).await?;
+	let mut expected = json!({"kind":"work_item","work_item_id":review.id,"reviewer":review.assignee,
+		"since":review.created_at,"status":review.status,"open":true});
+	assert_eq!(to_value(read(&office, &item).await?.reviews)?, json!([expected]));
+
+	let (_, held) = hold(&office, 1, &review).await?;
+	let done = hand_in(&office, 1, &held).await?;
+	assert_eq!(done.status, Status::Completed);
+	expected["status"] = json!(done.status);
+	expected["open"] = false.into();
+	expected["ended_at"] = json!(done.closed_at.unwrap());
+	assert_eq!(to_value(read(&office, &item).await?.reviews)?, json!([expected]));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_review_and_an_ask_share_one_history_and_the_ask_takes_priority() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
+	let before = check(&office, &item, 1).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	let after = check(&office, &item, 1).await?;
+	let reviews = read(&office, &item).await?.reviews.unwrap();
+	assert_eq!(reviews.len(), 3);
+	assert_eq!(reviews[0].work_item_id, Some(before.id));
+	assert_eq!(reviews[1].ask_id, Some(ask.id));
+	assert_eq!(reviews[2].work_item_id, Some(after.id));
+	assert!(reviews.windows(2).all(|pair| pair[0].since <= pair[1].since));
+	let again = check(&office, &item, 1).await?;
+	assert_eq!(again.notes.len(), 1);
+	assert_eq!(again.notes[0].review.as_ref(), Some(&reviews[1]));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_review_warns_only_for_another_open_check_by_the_same_worker() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let item = office.assign(0).await?;
+	let first = check(&office, &item, 1).await?;
+	assert!(first.notes.is_empty());
+	assert!(check(&office, &item, 2).await?.notes.is_empty());
+	let second = check(&office, &item, 1).await?;
+	assert_eq!(second.notes.len(), 1);
+	let note = &second.notes[0];
+	assert_eq!(note.code, NoteCode::ReviewOpen);
+	assert_eq!(note.work_item_id, Some(item.id.clone()));
+	assert_eq!(note.review.as_ref().unwrap().work_item_id, Some(first.id.clone()));
+	for review in [first, second] {
+		let (_, held) = hold(&office, 1, &review).await?;
+		hand_in(&office, 1, &held).await?;
+	}
+	assert!(check(&office, &item, 1).await?.notes.is_empty());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_review_must_be_visible_in_both_the_item_and_the_briefing() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let child = create(&office, &office.person, |task| task.parent_id = Some(parent.id.clone())).await?;
+	let hidden = check(&office, &child, 1).await?;
+	let visible = check(&office, &child, 2).await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	let worker = office.worker(2);
+	let id = &office.workspace.id;
+	assert_eq!(code(worker.get_work_item(id, &hidden.key).await), Some(ErrorCode::NotFound));
+	let seen = worker.get_work_item(id, &child.key).await?;
+	assert_eq!(briefing.related[0].reviews, seen.reviews);
+	let reviews = seen.reviews.unwrap();
+	assert_eq!(reviews.len(), 1);
+	assert_eq!(reviews[0].work_item_id, Some(visible.id));
+	assert_eq!(read(&office, &child).await?.reviews.unwrap().len(), 2);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;
@@ -141,7 +232,7 @@ async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> O
 	let check = CreateWorkItem { checks_id: Some(item.id.clone()), ..office.task(1) };
 	let after = CreateWorkItem { blocked_by: vec![item.id.clone()], ..office.task(1) };
 	let both = CreateWorkItem { checks_id: check.checks_id.clone(), ..after.clone() };
-	let different = CreateWorkItem { assignee: office.task(2).assignee, ..check.clone() };
+	let different = CreateWorkItem { assignee: office.task(2).assignee, ..after.clone() };
 	let other = person.create_work_item(id, &different, &random()).await?;
 	assert!(to_value(other)?.get("notes").is_none());
 	let key = random();
@@ -162,6 +253,10 @@ async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> O
 	}
 	office.worker(1).answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
 	assert_eq!(person.create_work_item(id, &check, &key).await?, first);
+	let close = Close { outcome: CloseAs::Canceled, reason: String::new() };
+	for review in [first, twice] {
+		person.close_work_item(id, &review.id, &close, &random()).await?;
+	}
 	let later = person.create_work_item(id, &check, &random()).await?;
 	assert!(to_value(later)?.get("notes").is_none());
 	let (visible, _) = hold(&office, 1, &blocked).await?;
@@ -199,11 +294,16 @@ async fn the_last_twenty_reviews_stay_in_order() -> Outcome {
 	}
 	let (_, held) = hold(&office, 0, &item).await?;
 	hand_in(&office, 0, &held).await?;
-	let item = to_value(read(&office, &item).await?)?;
-	assert_eq!(item["reviews"][0]["round"], 2);
-	assert_eq!(item["reviews"].as_array().unwrap().len(), 20);
-	assert_eq!(item["reviews"][19]["round"], 21);
-	assert_eq!(item["reviews"][19]["open"], true);
+	let history = to_value(read(&office, &item).await?)?;
+	assert_eq!(history["reviews"][0]["round"], 2);
+	assert_eq!(history["reviews"].as_array().unwrap().len(), 20);
+	assert_eq!(history["reviews"][19]["round"], 21);
+	assert_eq!(history["reviews"][19]["open"], true);
+	let separate = check(&office, &item, 1).await?;
+	let reviews = read(&office, &item).await?.reviews.unwrap();
+	assert_eq!(reviews.len(), 20);
+	assert_eq!(reviews[0].round, Some(3));
+	assert_eq!(reviews[19].work_item_id, Some(separate.id));
 	guild.clean().await
 }
 
@@ -253,6 +353,59 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	assert_eq!(reviews[1]["open"], false);
 	assert_eq!(reviews[1]["verdict"], "approve");
 	assert_eq!(reviews[1]["ended_at"], json!(approved.answered_at));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_separate_review_from_version_five_keeps_its_timing_and_the_report() -> Outcome {
+	let mut guild = Guild::start(2).await?;
+	let office = open(&guild, 2).await?;
+	let item = office.assign(0).await?;
+	let review = check(&office, &item, 1).await?;
+	let (_, held) = hold(&office, 1, &review).await?;
+	let done = hand_in(&office, 1, &held).await?;
+	let start = done.first_agent_started_at.unwrap();
+	let id = &office.workspace.id;
+	let query = WorkStatsQuery {
+		by: WorkStatsBy::Agent,
+		from: None,
+		to: None,
+		all: Some(true),
+		id: None,
+		limit: None,
+		cursor: None,
+	};
+	let report = office.person.get_work_stats(id, &query).await?;
+	assert_eq!(report.items[0].timed, 1);
+
+	for replica in &mut guild.replicas {
+		replica.kill().await;
+	}
+	let items = guild.data().await?.collection::<Document>("work_items");
+	let key = doc! { "_id": format!("{id}/{}", review.id) };
+	let timing = async |guild: &Guild| {
+		let stored = items.find_one(key.clone()).await?.unwrap();
+		Outcome::Ok(opened(&guild.data_keys().await?, "work_items", &stored)?["timing"].clone())
+	};
+	let before = timing(&guild).await?;
+	let old = doc! { "$set": { "i.v": 5_i64 }, "$unset": { "i.checks": "" } };
+	items.update_one(key.clone(), old).await?;
+	let mut lock = items.client().start_session().await?;
+	lock.start_transaction().await?;
+	items.update_one(key.clone(), doc! { "$inc": { "held": 1 } }).session(&mut lock).await?;
+	guild.add().await?;
+	assert_eq!(office.person.get_work_stats(id, &query).await?, report);
+	assert!(read(&office, &item).await?.reviews.unwrap().is_empty());
+	lock.abort_transaction().await?;
+	guild.add().await?;
+	let reviews = until("the separate review is indexed", 30, async || {
+		Ok(read(&office, &item).await?.reviews.filter(|list| !list.is_empty()))
+	})
+	.await?;
+	assert_eq!(reviews[0].work_item_id, Some(review.id.clone()));
+	assert_eq!(read(&office, &review).await?.first_agent_started_at, Some(start));
+	assert_eq!(timing(&guild).await?, before);
+	assert_eq!(office.person.get_work_stats(id, &query).await?, report);
 	guild.clean().await
 }
 

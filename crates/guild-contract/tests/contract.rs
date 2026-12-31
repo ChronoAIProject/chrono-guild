@@ -487,6 +487,7 @@ fn work_items_and_questions_keep_their_old_shape() {
 
 #[test]
 fn reviews_and_notes_allow_older_and_newer_answers() {
+	wire::<ItemReview>(json!({"kind":"work_item","work_item_id":ITEM,"since":AT,"open":true,"status":"queued"}));
 	let schema = schema_for!(WorkItem).to_value();
 	let mut item = sample(&schema, &schema, false);
 	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
