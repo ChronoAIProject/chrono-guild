@@ -105,7 +105,7 @@ as private.
 
 | Resource | Code limit |
 | --- | --- |
-| Fuel for stripping, prelude, program, jobs and encoding together | 250,000,000 |
+| Fuel for stripping, prelude, program, jobs and encoding together | 2,000,000,000 |
 | Instance memory, including the interpreter heap | 64 MiB |
 | QuickJS heap and stack | 48 MiB and 128 KiB |
 | WebAssembly stack | 1,024 frames and 2 MiB of values |
@@ -117,6 +117,17 @@ as private.
 | Returned value or prefix | 256 KiB |
 | Log, including line ends and truncation marker | 16 lines and 1,024 bytes |
 | Nested JSON containers | 64 |
+
+Fuel starts afresh on every replay, including the work of repeating earlier
+requests and answers. The host must bound the sum of `Replay.steps` across
+the whole run, including waits and continuations. For example, with a total
+budget of 10 billion units, reserve up to 2 billion before each replay and
+charge the amount actually spent.
+
+With this guest and no prelude, a simple loop such as
+`let s=0; for (let i=0;i<5000;i++) s+=i; return s` fits about 9,400 iterations
+when the loop bound is raised. The interpreter charges fuel for each
+instruction it executes. A different loop body can change that count.
 
 The host must set a transport byte limit before reading or deserializing a history.
 Replay checks the entry cap and the two separate 4 MiB budgets after decoding.

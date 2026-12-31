@@ -51,6 +51,7 @@ impl Limits {
 
 	#[cfg(feature = "code")]
 	pub const CODE: Self = Self {
+		fuel: 2_000_000_000,
 		memory: 64 * MIB,
 		program: 32 * KIB,
 		answer: MIB,

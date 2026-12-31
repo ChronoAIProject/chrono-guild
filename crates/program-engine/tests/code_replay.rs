@@ -334,7 +334,7 @@ fn code_policy_can_only_be_lowered() {
 	assert_eq!(
 		max,
 		Limits {
-			fuel: 250_000_000,
+			fuel: 2_000_000_000,
 			memory: 64 << 20,
 			program: 32768,
 			input: 65536,
@@ -799,4 +799,15 @@ fn a_rejected_tool_is_a_program_fault_at_the_call_site() {
 		let r = replay(&p, &h).unwrap();
 		assert!(matches!(r.outcome, Failed(Fault::Uncaught { answer: Some(1), line: 2, .. })));
 	}
+}
+
+#[test]
+fn code_has_its_own_fuel_for_each_replay() {
+	let p = js("let s=0; for (let i=0;i<5000;i++) s+=i; return s");
+	let r = replay(&p, &[]).unwrap();
+	assert_eq!(r.outcome, Done(json!(12_497_500)));
+	assert!(r.steps > Limits::CONTRACT.fuel);
+	assert_eq!(replay(&p, &[]).unwrap(), r);
+	let reduced = Limits { fuel: Limits::CONTRACT.fuel, ..Limits::CODE };
+	assert_eq!(ENGINE.replay(&p, &Json::Null, &[], reduced).unwrap().outcome, Failed(Fault::Steps));
 }
