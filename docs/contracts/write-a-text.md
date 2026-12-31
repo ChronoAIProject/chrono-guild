@@ -19,7 +19,7 @@ owns both. The approver must be a person.
 The [outline](../../contracts/built-in/write-a-text/outline.json) sets a fixed
 limit of seven days from the start of the run. Waiting for an answer or
 stopping the workspace does not extend the deadline. If the run is still
-open after seven days, it ends as **Stopped** without a result.
+open after seven days, it ends as **Failed** without a result.
 
 ## What happens
 
