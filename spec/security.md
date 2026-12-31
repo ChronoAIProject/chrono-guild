@@ -194,6 +194,7 @@ A limit is only hard if an agent cannot lift it. These need a signed-in person, 
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
 - Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
+- Approving a [contract](contracts.md), revoking its approval or moving a run to another version
 - Moving an agent to another runtime, tying a key to an agent, and registering an agent [that calls by itself](workers.md#an-agent-that-calls-by-itself)
 - Registering a runtime, changing it, connecting it and replacing its secret
 - Triggers and their secrets. Only creating or updating a schedule can use page approval. Deleting it, changing a webhook or source of issues, and rotating a secret still need a sign-in
