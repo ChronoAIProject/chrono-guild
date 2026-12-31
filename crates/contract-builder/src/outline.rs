@@ -1,0 +1,632 @@
+//! Only indices, lengths and closed enums enter the generated source.
+use std::collections::{BTreeMap, BTreeSet};
+
+use guild_contract::{common::name_problem, contracts::*, values::ValueType};
+
+use crate::{Result, excerpt, limits, problem, source::OUTLINE};
+
+// Wire readers tolerate future fields. For source files we also need the
+// exact input keys, including empty lists that serialization would omit.
+fn at(json: &str, offset: usize, message: &str) -> Problem {
+	let mut lines = json[..offset].split('\n');
+	let column = lines.next_back().unwrap().chars().count() + 1;
+	problem(OUTLINE, lines.count() + 1, column, message)
+}
+
+type Fields = BTreeMap<String, usize>;
+
+fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -> Result<Fields> {
+	let names: &[&str] = match section {
+		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands"],
+		"needs" => &["name", "type", "required", "about", "choices"],
+		"roles" => &["name", "about", "never", "apart", "person"],
+		"limits" => &["steps", "at_once", "days"],
+		"steps" => &["number", "name", "kind", "role", "gives", "run", "options", "release"],
+		"gives" => &["name", "type", "choices", "required", "description"],
+		"states" => &["number", "name", "steps", "next"],
+		"next" => &["to", "when"],
+		_ => unreachable!(),
+	};
+	let mut found = Fields::new();
+	take(json, rest, '{')?;
+	while !rest.starts_with('}') {
+		let offset = json.len() - rest.len();
+		let key = token::<String>(json, rest)?;
+		if !names.contains(&key.as_str()) {
+			return Err(at(json, offset, &format!("unknown field {}", excerpt(&key))));
+		}
+		take(json, rest, ':')?;
+		match (section, key.as_str()) {
+			("steps", "options") => options(json, rest)?,
+			("outline", "limits") => {
+				fields(json, &key, rest, steps)?;
+			}
+			("outline", "needs" | "roles" | "steps" | "states") | ("steps", "gives") | ("states", "next") => {
+				take(json, rest, '[')?;
+				while !rest.starts_with(']') {
+					let item = fields(json, &key, rest, steps)?;
+					if key == "steps" {
+						steps.push(item);
+					}
+					if !rest.starts_with(',') {
+						break;
+					}
+					take(json, rest, ',')?;
+				}
+				take(json, rest, ']')?;
+			}
+			_ => {
+				token::<serde::de::IgnoredAny>(json, rest)?;
+			}
+		}
+		found.insert(key, offset);
+		if !rest.starts_with(',') {
+			break;
+		}
+		take(json, rest, ',')?;
+	}
+	take(json, rest, '}')?;
+	Ok(found)
+}
+
+fn options(json: &str, rest: &mut &str) -> Result<()> {
+	take(json, rest, '[')?;
+	while !rest.starts_with(']') {
+		let offset = json.len() - rest.len();
+		if !limits::label(&token::<String>(json, rest)?) {
+			return Err(at(json, offset, "use a visible option without quotes, controls or surrounding spaces"));
+		}
+		if !rest.starts_with(',') {
+			break;
+		}
+		take(json, rest, ',')?;
+	}
+	take(json, rest, ']')
+}
+
+fn take(json: &str, rest: &mut &str, ch: char) -> Result<()> {
+	*rest =
+		rest.strip_prefix(ch).ok_or_else(|| at(json, json.len() - rest.len(), &format!("expected {ch}")))?.trim_start();
+	Ok(())
+}
+
+fn token<T: serde::de::DeserializeOwned>(json: &str, rest: &mut &str) -> Result<T> {
+	let mut tokens = serde_json::Deserializer::from_str(rest).into_iter::<T>();
+	let value = tokens
+		.next()
+		.transpose()
+		.map_err(|e| at(json, json.len() - rest.len(), &excerpt(&e.to_string())))?
+		.ok_or_else(|| at(json, json.len(), "incomplete outline"))?;
+	*rest = rest[tokens.byte_offset()..].trim_start();
+	Ok(value)
+}
+
+pub fn parse(json: &str) -> Result<Outline> {
+	limits::json(json)?;
+	let mut steps = vec![];
+	let top = fields(json, "outline", &mut json.trim_start(), &mut steps)?;
+	let o: Outline =
+		serde_json::from_str(json).map_err(|e| problem(OUTLINE, e.line(), e.column(), excerpt(&e.to_string())))?;
+	let invalid = |field: &str, message: &str| at(json, top[field], message);
+	limits::tables(&o, invalid)?;
+	if name_problem(&o.name).is_some() || o.name.chars().count() > 200 {
+		return Err(invalid("name", "expected a visible name on one line of at most 200 characters"));
+	}
+	if !(1..=200).contains(&o.limits.steps)
+		|| !(1..=20).contains(&o.limits.at_once)
+		|| !(1..=30).contains(&o.limits.days)
+	{
+		return Err(invalid("limits", "expected 1–200 steps, 1–20 at once and 1–30 days"));
+	}
+	let mut names = BTreeSet::new();
+	for n in &o.needs {
+		if !key(&n.name, 64)
+			|| !names.insert(&n.name)
+			|| n.kind == NeedType::Unknown
+			|| n.choices.len() > 50
+			|| n.about.as_ref().is_some_and(|a| a.chars().count() > 500)
+			|| !choices(&n.choices, n.kind == NeedType::Choice)
+		{
+			return Err(invalid(
+				"needs",
+				"expected unique input names, known types and distinct choices for choice inputs",
+			));
+		}
+	}
+	let roles: BTreeSet<_> = o.roles.iter().map(|r| &r.name).collect();
+	if roles.len() != o.roles.len()
+		|| o.roles.iter().any(|r| {
+			!identifier(&r.name)
+				|| r.apart == Some(Apart::Unknown)
+				|| r.about.chars().count() > 500
+				|| r.never.iter().any(|n| !roles.contains(n))
+		}) {
+		return Err(invalid("roles", "expected distinct role identifiers and known exclusions"));
+	}
+	if o.roles.iter().any(|r| r.never.contains(&r.name)) {
+		return Err(invalid("roles", "a role cannot exclude itself in never. A reviewer needs a role of its own"));
+	}
+	let commands: BTreeSet<_> = o.commands.iter().collect();
+	if commands.len() != o.commands.len() || o.commands.iter().any(|s| !key(s, 56)) {
+		return Err(invalid("commands", "expected distinct command names"));
+	}
+	for (i, s) in o.steps.iter().enumerate() {
+		let keys = &steps[i];
+		if let Some(&offset) = keys.get("gives")
+			&& (s.kind != StepKind::Work || s.gives.len() > 30)
+		{
+			return Err(at(json, offset, "only work can have gives, with at most 30 outputs"));
+		}
+		if let Some((second, _)) = s.gives.iter().enumerate().filter(|(_, v)| v.kind == ValueType::Commit).nth(1) {
+			return Err(at(json, item_offset(json, keys["gives"], second)?, "a work step can give at most one commit"));
+		}
+		if s.kind == StepKind::Decide {
+			if keys.contains_key("release") && !s.release.as_ref().is_some_and(|label| s.options.contains(label)) {
+				return Err(at(
+					json,
+					*keys.get("release").unwrap_or(&keys["kind"]),
+					"release must name one of the decision options",
+				));
+			}
+			if s.release.is_none() && !o.roles.iter().any(|r| r.person && Some(&r.name) == s.role.as_ref()) {
+				return Err(at(
+					json,
+					*keys.get("role").unwrap_or(&keys["kind"]),
+					"a decision without release needs a person",
+				));
+			}
+		} else if let Some(&offset) = keys.get("release") {
+			return Err(at(json, offset, "only decisions can have release"));
+		}
+		let mut outputs = BTreeSet::new();
+		if s.number as usize != i + 1
+			|| s.name.chars().count() > 200
+			|| s.kind == StepKind::Unknown
+			|| s.role.as_ref().is_some_and(|r| !roles.contains(r))
+			|| (s.kind != StepKind::Check && s.role.is_none())
+			|| s.run.as_ref().is_some_and(|r| !commands.contains(r))
+			|| (s.kind == StepKind::Check) != s.run.is_some()
+			|| s.options.len() > 10
+			|| !choices(&s.options, s.kind == StepKind::Decide)
+			|| s.gives.iter().any(|v| {
+				!key(&v.name, 64)
+					|| !outputs.insert(&v.name)
+					|| matches!(v.kind, ValueType::Unknown(_))
+					|| v.description.chars().count() > 500
+					|| v.choices.len() > 50
+					|| !choices(&v.choices, v.kind == ValueType::Choice)
+			}) {
+			return Err(invalid(
+				"steps",
+				&format!("check step {}, its number, kind, role, command, outputs and options", i + 1),
+			));
+		}
+	}
+	if o.states.is_empty() {
+		return Err(invalid("states", "expected at least one state"));
+	}
+	let mut phases = BTreeSet::new();
+	for (i, s) in o.states.iter().enumerate() {
+		if s.number as usize != i + 1
+			|| !phases.insert(phase(s))
+			|| s.name.chars().count() > 100
+			|| s.steps.iter().any(|n| *n == 0 || *n as usize > o.steps.len())
+			|| s.next.iter().any(|f| {
+				f.to == 0 || f.to as usize > o.states.len() || f.when.as_ref().is_some_and(|v| v.chars().count() > 200)
+			}) {
+			return Err(invalid("states", &format!("check state {}, its number, steps and transitions", i + 1)));
+		}
+	}
+	Ok(o)
+}
+
+fn key(name: &str, max: usize) -> bool {
+	(1..=max).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+pub fn identifier(name: &str) -> bool {
+	(1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn choices(values: &[String], required: bool) -> bool {
+	values.is_empty() != required
+		&& values.iter().all(|v| (1..=200).contains(&v.chars().count()))
+		&& values.iter().collect::<BTreeSet<_>>().len() == values.len()
+}
+
+pub fn role(o: &Outline, name: &str) -> u32 {
+	(o.roles.iter().position(|r| r.name == name).unwrap() + 1) as u32
+}
+
+fn value(v: &str, variant: &str, required: bool, choices: usize) -> String {
+	let mut test = format!("{v} is {variant}");
+	if variant == "Number" {
+		let max = guild_contract_kit::wire::MAX_NUMBER;
+		test = format!("({v} matches Val::Number(x) && -{max} <= x <= {max})");
+	} else if choices > 0 {
+		test = format!("({v} matches Val::Choice(c) && 1 <= c <= {choices})");
+	}
+	if !required {
+		test = format!("({test} || {v} is Absent)");
+	}
+	test
+}
+
+fn any(cases: Vec<String>) -> String {
+	if cases.is_empty() { "false".into() } else { format!("\n    ||| {}", cases.join("\n    ||| ")) }
+}
+
+// Only the kit's closed set of phase names can carry data. Give every
+// other display name a numeric variant, keeping user text out of Rust.
+const PHASES: &[&str] =
+	&["Planning", "Building", "Checking", "Repairing", "Deciding", "Merging", "Asking", "Done", "Stopped"];
+
+pub fn phase(s: &StateOutline) -> String {
+	if PHASES.contains(&s.name.as_str()) || matches!(s.name.as_str(), "Weighing" | "Confirming") {
+		s.name.clone()
+	} else {
+		format!("State{}", s.number)
+	}
+}
+
+// The history model names steps by their purpose. Bind them by phase and
+// kind, independently of display labels, author code and declaration order.
+pub fn release(step: &StepOutline) -> u32 {
+	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
+}
+
+// The vote policy is known only when binding promises. On a refusal,
+// locate the selected option in the original JSON, including escapes.
+fn option_offset(json: &str, step: &StepOutline) -> Result<usize> {
+	let mut steps = vec![];
+	fields(json, "outline", &mut json.trim_start(), &mut steps)?;
+	item_offset(json, steps[step.number as usize - 1]["options"], release(step) as usize - 1)
+}
+
+fn item_offset(json: &str, key: usize, index: usize) -> Result<usize> {
+	let mut rest = &json[key..];
+	token::<String>(json, &mut rest)?;
+	take(json, &mut rest, ':')?;
+	take(json, &mut rest, '[')?;
+	for _ in 0..index {
+		token::<serde::de::IgnoredAny>(json, &mut rest)?;
+		take(json, &mut rest, ',')?;
+	}
+	Ok(json.len() - rest.len())
+}
+
+#[cfg(test)]
+pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
+	ids_at(&serde_json::to_string(o).unwrap(), o, promises)
+}
+
+pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<String> {
+	let state = |name: &str| o.states.iter().find(|s| s.name == name);
+	let code = state("Planning").is_some() || state("Merging").is_some();
+	let confirm = state("Confirming").is_some();
+	let conditional = promises.iter().any(|p| p.id == "person_where_needed");
+	let always = promises.iter().any(|p| p.id == "person_said_yes");
+	let invalid = |msg: &str| problem(OUTLINE, 1, 1, msg);
+	if !confirm && (conditional || promises.iter().any(|p| p.id == "confirmed")) {
+		return Err(invalid("confirmed and person_where_needed require a Confirming phase"));
+	}
+	if confirm && (!code || always == conditional) {
+		return Err(invalid("Confirming needs a merge and exactly one of person_said_yes and person_where_needed"));
+	}
+	let mut ask_before_merge = 0;
+	if conditional {
+		let n = o.needs.iter().position(|n| n.name == "ask_before_merge" && n.kind == NeedType::YesNo && n.required);
+		ask_before_merge =
+			n.ok_or_else(|| invalid("person_where_needed needs a required yes_no input ask_before_merge"))? + 1;
+	}
+	let repairs = if confirm {
+		if o.limits.steps < 12 || o.limits.at_once < 3 {
+			return Err(invalid("Confirming needs at least 12 steps and 3 orders at once"));
+		}
+		(o.limits.steps - 12) / 9
+	} else if code {
+		3
+	} else {
+		2
+	};
+	if confirm {
+		for (id, description) in
+			crate::TRACE.lines().filter_map(|line| line.strip_prefix("// confirming ")?.split_once(' '))
+		{
+			if let Some(p) = promises.iter_mut().find(|p| p.id == id) {
+				p.text = description
+					.replace("{repairs}", &repairs.to_string())
+					.replace("{answers}", &(11 + 9 * repairs).to_string())
+					.replace("{orders}", &(12 + 9 * repairs).to_string());
+			}
+		}
+	}
+	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
+		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
+	}
+	let versions = promises.iter().any(|p| {
+		crate::sentence(&p.id).is_some()
+			&& !matches!(p.id.as_str(), "outline" | "start_order" | "frontier" | "progress")
+	});
+	let start = promises.iter().any(|p| p.id == "start_order");
+	let mut used = BTreeSet::new();
+	let mut contributors = BTreeSet::new();
+	let mut fields = format!(
+		"confirm: {confirm}, conditional: {conditional}, repairs: {repairs}, ask_before_merge: {ask_before_merge},\n"
+	);
+	for (field, name, kind, code_only) in [
+		("plan", "Planning", StepKind::Work, true),
+		("make", "Building", StepKind::Work, false),
+		("test", "Checking", StepKind::Check, true),
+		("review", "Checking", StepKind::Review, false),
+		("fix", "Repairing", StepKind::Work, false),
+		("vote", "Deciding", StepKind::Decide, false),
+		("merge", "Merging", StepKind::Work, true),
+		("ask", "Asking", StepKind::Decide, false),
+		("safe", "Weighing", StepKind::Check, true),
+		("deployed", "Confirming", StepKind::Check, true),
+		("tester", "Confirming", StepKind::Review, true),
+	] {
+		let unused = match field {
+			"safe" => !confirm || (!conditional && state(name).is_none()),
+			"deployed" | "tester" => !confirm,
+			_ => !code && code_only,
+		};
+		let (step, role) = if unused {
+			(0, 0)
+		} else {
+			let mut candidates = state(name)
+				.into_iter()
+				.flat_map(|s| &s.steps)
+				.map(|n| &o.steps[*n as usize - 1])
+				.filter(|s| s.kind == kind);
+			let candidate = candidates.next().filter(|s| candidates.next().is_none() && used.insert(s.number));
+			if candidate.is_none() && (versions || (start && matches!(field, "plan" | "make"))) {
+				return Err(problem(
+					OUTLINE,
+					1,
+					1,
+					format!("library promises need one distinct {kind:?} step in {name}"),
+				));
+			}
+			if confirm && let Some(s) = candidate {
+				if kind == StepKind::Check && s.run.as_deref() != Some(field) {
+					return Err(invalid(&format!("the check in {name} must run the {field} command")));
+				}
+				if matches!(field, "vote" | "ask")
+					&& !o.roles.iter().any(|r| r.person && Some(&r.name) == s.role.as_ref())
+				{
+					return Err(invalid(&format!("the decision in {name} needs a person")));
+				}
+				if field == "ask" && s.release.is_some() {
+					return Err(invalid("Asking must have no release option"));
+				}
+				if matches!(field, "make" | "fix" | "merge") {
+					contributors.insert(s.role.as_ref().unwrap());
+				}
+				if field == "tester" {
+					if state(name).unwrap().steps.len() != 2 {
+						return Err(invalid("Confirming issues exactly one deployed check and one tester review"));
+					}
+					let tester = &o.roles[role(o, s.role.as_ref().unwrap()) as usize - 1];
+					for role in &contributors {
+						if !tester.never.contains(role) {
+							return Err(invalid(&format!("the tester must list {role} in never")));
+						}
+					}
+				}
+			}
+			if field == "vote" {
+				fields.push_str(&format!("yes: {},\n", candidate.map_or(0, release)));
+				if let Some(p) =
+					promises.iter_mut().find(|p| matches!(p.id.as_str(), "person_said_yes" | "person_where_needed"))
+				{
+					let (step, label) = candidate
+						.and_then(|s| Some((s, s.release.as_deref()?)))
+						.ok_or_else(|| invalid(&format!("{} needs a Deciding step with a release option", p.id)))?;
+					let available = 300 - p.text.replace("{release}", "").chars().count();
+					if label.chars().count() > available {
+						return Err(at(
+							json,
+							option_offset(json, step)?,
+							&format!("the release option for {} can have at most {available} characters", p.id),
+						));
+					}
+					p.text = p.text.replace("{release}", label);
+				}
+			}
+			candidate.map_or((0, 0), |s| (s.number, s.role.as_ref().map_or(0, |r| role(o, r))))
+		};
+		if kind == StepKind::Check {
+			fields.push_str(&format!("{field}: Step({step}),\n"));
+		} else {
+			fields.push_str(&format!("{field}: (Step({step}), Role({role})),\n"));
+		}
+	}
+	if versions && let Some(s) = o.steps.iter().find(|s| s.kind == StepKind::Work && !used.contains(&s.number)) {
+		return Err(problem(
+			OUTLINE,
+			1,
+			1,
+			format!(
+				"work step {} ({}) must be bound to planning, making, repairing or merging for these promises",
+				s.number,
+				excerpt(&s.name)
+			),
+		));
+	}
+	Ok(format!(
+		"
+#[cfg(verus_only)]
+verus! {{
+pub open spec fn ids() -> Ids {{
+    Ids {{ code: {code}, {fields} }}
+}}
+}}
+"
+	))
+}
+
+pub fn generate(o: &Outline) -> (String, String) {
+	let mut variants = String::new();
+	let mut states = Vec::new();
+	let mut transitions = Vec::new();
+	let mut numbers = String::new();
+	let mut read = String::new();
+	let mut write = String::new();
+	for s in &o.states {
+		let name = phase(s);
+		let id = s.number;
+		let (ty, pattern, payload) = match name.as_str() {
+			"Checking" | "Confirming" => ("(Gate)", "(g)", "Checking(g)"),
+			"Deciding" | "Merging" | "Weighing" => ("(OrderNo)", "(q)", "Subject(q)"),
+			_ => ("", "", "Plain"),
+		};
+		for step in &s.steps {
+			states.push(format!("p == {id} && s.0 == {step}"));
+		}
+		for follow in &s.next {
+			transitions.push(format!("p == {id} && q == {}", follow.to));
+		}
+		let field = if ty.is_empty() { "" } else { "(_)" };
+		numbers.push_str(&format!("Phase::{name}{field} => {id}u32,\n"));
+		variants.push_str(&format!("    {name}{ty},\n"));
+		read.push_str(&format!("            ({id}, Payload::{payload}) => Phase::{name}{pattern},\n"));
+		write.push_str(&format!("        Phase::{name}{pattern} => ({id}, Payload::{payload}),\n"));
+	}
+	// Keep the model's vocabulary even for partial outlines. No absent
+	// phase has a wire number or a constructor in the author's language.
+	for name in PHASES {
+		if !o.states.iter().any(|s| s.name == *name) {
+			let ty = match *name {
+				"Checking" => "(Gate)",
+				"Deciding" | "Merging" => "(OrderNo)",
+				_ => "",
+			};
+			variants.push_str(&format!("    {name}{ty},\n"));
+		}
+	}
+	if !PHASES.iter().all(|name| o.states.iter().any(|s| s.name == *name)) {
+		numbers.push_str("_ => 0u32,\n");
+		write.push_str("_ => unreachable!(),\n");
+	}
+	let mut valid = vec![format!("n.values@.len() == {}", o.needs.len())];
+	for (i, n) in o.needs.iter().enumerate() {
+		let variant = match n.kind {
+			NeedType::Number => "Number",
+			NeedType::YesNo => "Flag",
+			NeedType::Choice => "Choice",
+			NeedType::Text | NeedType::Url | NeedType::Commit => "Hidden",
+			NeedType::Unknown => unreachable!(),
+		};
+		valid.push(value(&format!("n.values@[{i}]"), variant, n.required, n.choices.len()));
+	}
+	let (mut owners, mut human, mut excludes) = (vec![], vec![], vec![]);
+	for (i, r) in o.roles.iter().enumerate() {
+		let index = i + 1;
+		if r.apart == Some(Apart::Owners) {
+			owners.push(format!("r.0 == {index}"));
+		}
+		if r.person {
+			human.push(format!("r.0 == {index}"));
+		}
+		for other in &r.never {
+			excludes.push(format!("r.0 == {index} && t.0 == {}", role(o, other)));
+		}
+	}
+	let mut declared = Vec::new();
+	let mut outputs = vec![];
+	let mut choices = vec![];
+	let mut releases = String::new();
+	let mut commands = String::new();
+	for step in &o.steps {
+		let index = step.number;
+		let kind = match step.kind {
+			StepKind::Work => 1,
+			StepKind::Check => 2,
+			StepKind::Review => 3,
+			StepKind::Decide => 4,
+			StepKind::Unknown => unreachable!(),
+		};
+		let r = step.role.as_ref().filter(|_| kind != 2).map_or(0, |name| role(o, name));
+		declared.push(format!("s.0 == {index} && kind == {kind} && r.0 == {r}"));
+		match step.kind {
+			StepKind::Work => {
+				let mut check = format!("s.0 == {index} && v.len() == {}", step.gives.len());
+				for (i, v) in step.gives.iter().enumerate() {
+					let variant = match v.kind {
+						ValueType::Number => "Number",
+						ValueType::Boolean => "Flag",
+						ValueType::Text | ValueType::Url | ValueType::Commit => "Hidden",
+						ValueType::Choice => "Choice",
+						ValueType::Unknown(_) => unreachable!(),
+					};
+					check.push_str(" && ");
+					check.push_str(&value(&format!("v[{i}]"), variant, v.required, v.choices.len()));
+				}
+				outputs.push(check);
+			}
+			StepKind::Check => {
+				let command = o.commands.iter().position(|v| Some(v) == step.run.as_ref()).unwrap() + 1;
+				commands.push_str(&format!("{index} => {command}u32,\n"));
+			}
+			StepKind::Decide => {
+				choices.push(format!("s.0 == {index} && 1 <= c <= {}", step.options.len()));
+				releases.push_str(&format!("{index} => {}u32,\n", release(step)));
+			}
+			StepKind::Review => (),
+			StepKind::Unknown => unreachable!(),
+		}
+	}
+	// Old outlines keep their original enum, including exhaustive matches.
+	let gate = if o.states.iter().any(|s| s.name == "Confirming") {
+		"match p { Phase::Confirming(g) => Some(g), _ => None }"
+	} else {
+		"None"
+	};
+	let subject = if o.states.iter().any(|s| s.name == "Weighing") {
+		"match p { Phase::Weighing(q) => Some(q), _ => None }"
+	} else {
+		"None"
+	};
+	let tables = format!(
+		"
+pub open spec fn confirming_phase(p: Phase) -> Option<Gate> {{ {gate} }}
+pub open spec fn weighing_phase(p: Phase) -> Option<OrderNo> {{ {subject} }}
+pub open spec fn phase_number(p: Phase) -> u32 {{ match p {{ {numbers} }} }}
+pub open spec fn in_state(p: u32, s: Step) -> bool {{ {} }}
+pub open spec fn follows(p: u32, q: u32) -> bool {{ {} }}
+pub open spec fn declared(s: Step, kind: u32, r: Role) -> bool {{ {} }}
+pub open spec fn limits() -> (u32, u32, u32) {{ ({}u32, {}u32, {}u32) }}
+pub open spec fn valid(n: Needs) -> bool {{
+    &&& {}
+}}
+pub open spec fn output(s: Step, v: Seq<Val>) -> bool {{ {} }}
+pub open spec fn command(s: Step) -> u32 {{ match s.0 {{ {commands} _ => 0u32 }} }}
+pub open spec fn owners(r: Role) -> bool {{ {} }}
+pub open spec fn human(r: Role) -> bool {{ {} }}
+pub open spec fn excludes(r: Role, t: Role) -> bool {{ {} }}
+pub open spec fn release_choice(s: Step) -> u32 {{ match s.0 {{ {releases} _ => 0u32 }} }}
+pub open spec fn choice(s: Step, c: u32) -> bool {{ {} }}
+",
+		any(states),
+		any(transitions),
+		any(declared),
+		o.limits.steps,
+		o.limits.at_once,
+		o.limits.days,
+		valid.join("\n    &&& "),
+		any(outputs),
+		any(owners),
+		any(human),
+		any(excludes),
+		any(choices)
+	);
+	let generated = include_str!("../../../contracts/builder/outline.rs")
+		.replace("@tables@", &tables)
+		.replace("@phases@", &variants);
+	let adapter = include_str!("../../../contracts/builder/adapter.rs")
+		.replace("// READ PHASE", &read)
+		.replace("// WRITE PHASE", &write);
+	(generated, adapter)
+}

@@ -51,25 +51,77 @@
 +        location = (Location){0};
 @@ -16673,0 +16692 @@
 +        location = saved;
-@@ -18960,0 +18980,2 @@
+@@ -16731,2 +16750,2 @@
+-    sp[-1] = JS_UNDEFINED; /* disable the catch offset so that
+-                              exceptions do not close the iterator */
++    /* Suspend the loop's handler until next, done and value succeed. */
++    sp[-1] = JS_NewInt32(ctx, JS_VALUE_GET_INT(sp[-1]));
+@@ -16743 +16762 @@
+-                                           BOOL *pdone)
++                                           BOOL *pdone, BOOL skip_done_value)
+@@ -16751 +16770 @@
+-    value = JS_GetProperty(ctx, obj, JS_ATOM_value);
++    value = done && skip_done_value ? JS_UNDEFINED : JS_GetProperty(ctx, obj, JS_ATOM_value);
+@@ -16770 +16789 @@
+-    value = JS_IteratorGetCompleteValue(ctx, obj, &done);
++    value = JS_IteratorGetCompleteValue(ctx, obj, &done, TRUE);
+@@ -16901 +16920 @@
+-                goto exception;
++                goto fail_no_close;
+@@ -16917,0 +16937 @@
++ fail_no_close:
+@@ -18960,0 +18981,2 @@
 +                save_site(ctx, sp);
 +                sp += SAVED_SITE;
-@@ -18980 +19001,2 @@
+@@ -18980 +19002,2 @@
 -                sp--;
 +                sp -= 1 + SAVED_SITE;
 +                restore_site(ctx, sp);
-@@ -20545,0 +20568,5 @@
+@@ -19027,4 +19050,10 @@
+-            sf->cur_pc = pc;
+-            if (js_iterator_get_value_done(ctx, sp))
+-                goto exception;
+-            sp += 1;
++            {
++                /* Use the loop's async handler in place of the default
++                   synchronous close marker. */
++                int handler = JS_VALUE_GET_INT(sp[-2]);
++                sf->cur_pc = pc;
++                if (js_iterator_get_value_done(ctx, sp))
++                    goto exception;
++                sp[-2] = JS_NewCatchOffset(ctx, handler);
++                sp += 1;
++            }
+@@ -19038,0 +19068,5 @@
++        CASE(OP_iterator_from_finally):
++            /* iter next exception saved_site return_address catch */
++            sp[0] = JS_DupValue(ctx, sp[-(5 + SAVED_SITE)]);
++            sp++;
++            BREAK;
+@@ -19046 +19080 @@
+-                if (JS_IteratorClose(ctx, sp[-1], FALSE))
++                if (JS_IteratorClose(ctx, sp[-1], FALSE) < 0)
+@@ -20545,0 +20580,5 @@
 +    /* Keep the innermost program frame while this exception unwinds. */
 +    if (!location.line) {
 +        sf->cur_pc = pc;
 +        location = caller(ctx);
 +    }
-@@ -20567,0 +20595,4 @@
+@@ -20567,0 +20607,4 @@
 +                    /* A synthetic handler calls finally and rethrows, or
 +                       rethrows directly when the empty call was removed. */
 +                    if (*pc != OP_gosub && *pc != OP_throw)
 +                        location = (Location){0};
-@@ -23194,0 +23226,12 @@
+@@ -21483 +21526 @@
+-            goto done;
++            break;
+@@ -21565 +21607,0 @@
+-        /* resume next case in AWAITING_RETURN state */
+@@ -21573,0 +21616 @@
++        js_async_generator_resume_next(ctx, s);
+@@ -21783,0 +21827 @@
++    uint8_t async_iterator : 1;
+@@ -23194,0 +23239,12 @@
 +    /* Avoid growing a string buffer one character at a time for plain text. */
 +    p = *pp;
 +    while (p < s->buf_end && *p >= 32 && *p < 128 && *p != '\\' && *p != sep)
@@ -82,10 +134,10 @@
 +        return JS_IsException(s->token.u.str.str) ? -1 : 0;
 +    }
 +
-@@ -23353,0 +23397,2 @@
+@@ -23353,0 +23410,2 @@
 +    if (!isfinite(d) || fabs(d) > 9007199254740991.0)
 +        return js_parse_error_pos(s, p_start, "JSON number outside safe range");
-@@ -26936,42 +26981 @@
+@@ -26936,42 +26994 @@
 -        if (next_token(s))
 -            return -1;
 -        if (s->token.val == '.') {
@@ -129,25 +181,162 @@
 -        }
 -        break;
 +        return js_parse_error(s, "imports are disabled");
-@@ -28843 +28847 @@
+@@ -28000,0 +28018 @@
++            emit_op(s, OP_iterator_check_object);
+@@ -28214,0 +28233 @@
++    be->async_iterator = FALSE;
+@@ -28224,0 +28244,21 @@
++/* AsyncIteratorClose consumes the iterator. Only await a present method's
++   result, and check the object after the await. */
++static void emit_async_iterator_close(JSParseState *s)
++{
++    int absent, end;
++    emit_op(s, OP_get_field2);
++    emit_atom(s, JS_ATOM_return);
++    emit_op(s, OP_dup);
++    emit_op(s, OP_is_undefined_or_null);
++    absent = emit_goto(s, OP_if_true, -1);
++    emit_op(s, OP_call_method);
++    emit_u16(s, 0);
++    emit_op(s, OP_await);
++    emit_op(s, OP_iterator_check_object);
++    end = emit_goto(s, OP_goto, -1);
++    emit_label(s, absent);
++    emit_op(s, OP_drop);
++    emit_label(s, end);
++    emit_op(s, OP_drop);
++}
++
+@@ -28241,0 +28282,12 @@
++        /* Close at the exit statement, before jumping to its target. */
++        i = 0;
++        if (top->has_iterator) {
++            if (top->async_iterator) {
++                emit_op(s, OP_drop); /* catch */
++                emit_op(s, OP_drop); /* next */
++                emit_async_iterator_close(s);
++            } else {
++                emit_op(s, OP_iterator_close);
++            }
++            i = 3;
++        }
+@@ -28249,5 +28300,0 @@
+-        i = 0;
+-        if (top->has_iterator) {
+-            emit_op(s, OP_iterator_close);
+-            i += 3;
+-        }
+@@ -28305,2 +28352 @@
+-                if (s->cur_func->func_kind == JS_FUNC_ASYNC_GENERATOR) {
+-                    int label_next, label_next2;
++                if (top->async_iterator) {
+@@ -28309,15 +28355 @@
+-                    emit_op(s, OP_get_field2);
+-                    emit_atom(s, JS_ATOM_return);
+-                    /* stack: iter_obj return_func */
+-                    emit_op(s, OP_dup);
+-                    emit_op(s, OP_is_undefined_or_null);
+-                    label_next = emit_goto(s, OP_if_true, -1);
+-                    emit_op(s, OP_call_method);
+-                    emit_u16(s, 0);
+-                    emit_op(s, OP_iterator_check_object);
+-                    emit_op(s, OP_await);
+-                    label_next2 = emit_goto(s, OP_goto, -1);
+-                    emit_label(s, label_next);
+-                    emit_op(s, OP_drop);
+-                    emit_label(s, label_next2);
+-                    emit_op(s, OP_drop);
++                    emit_async_iterator_close(s);
+@@ -28474,0 +28507 @@
++                emit_source_pos(s, s->token.ptr);
+@@ -28546,2 +28578,0 @@
+-/* XXX: handle IteratorClose when exiting the loop before the
+-   enumeration is done */
+@@ -28556,0 +28588,2 @@
++    int label_error = -1;
++    const uint8_t *of_ptr;
+@@ -28583,0 +28617,3 @@
++    /* A for-await binding can yield after the iterator has advanced. */
++    break_entry.has_iterator = is_async;
++    break_entry.async_iterator = is_async;
+@@ -28665,0 +28702 @@
++    of_ptr = s->token.ptr;
+@@ -28685,0 +28723,2 @@
++        /* A yield in the iterable expression precedes iterator creation. */
++        break_entry.has_iterator = FALSE;
+@@ -28696,3 +28734,0 @@
+-        /* set has_iterator after the iterable expression is parsed so
+-           that a yield in the expression does not try to close a
+-           not-yet-created iterator */
+@@ -28701 +28737,2 @@
+-        if (is_async)
++        emit_source_pos(s, of_ptr);
++        if (is_async) {
+@@ -28703 +28740,3 @@
+-        else
++            emit_op(s, OP_drop); /* replace the synchronous close marker */
++            label_error = emit_goto(s, OP_catch, -1);
++        } else {
+@@ -28704,0 +28744 @@
++        }
+@@ -28742,0 +28783 @@
++        emit_source_pos(s, of_ptr);
+@@ -28763 +28804 @@
+-    emit_label(s, label_break);
++    /* Exhaustion drops the record without calling return. */
+@@ -28765,3 +28805,0 @@
+-        /* close and drop enum_rec */
+-        emit_op(s, OP_iterator_close);
+-    } else {
+@@ -28768,0 +28807,21 @@
++        emit_op(s, OP_drop);
++        emit_op(s, OP_drop);
++    }
++    if (is_async) {
++        int cleanup, ignore;
++        emit_goto(s, OP_goto, label_break);
++
++        /* As in finally, keep the exception and its site on this frame
++           across await. Ignore a second failure only on this path. */
++        emit_label(s, label_error);
++        cleanup = emit_goto(s, OP_gosub, -1);
++        emit_op(s, OP_throw);
++        emit_label(s, cleanup);
++        ignore = emit_goto(s, OP_catch, -1);
++        emit_op(s, OP_iterator_from_finally);
++        emit_async_iterator_close(s);
++        emit_op(s, OP_drop); /* catch offset */
++        emit_op(s, OP_ret);
++        emit_label(s, ignore);
++        emit_op(s, OP_drop); /* close failure */
++        emit_op(s, OP_ret);
+@@ -28769,0 +28829,3 @@
++    emit_label(s, label_break);
++    if (!is_for_of)
++        emit_op(s, OP_drop);
+@@ -28843 +28905 @@
 -            if (s->cur_func->is_eval) {
 +            if (s->cur_func->is_eval && s->cur_func->func_kind != JS_FUNC_ASYNC) {
-@@ -28854 +28858 @@
+@@ -28854 +28916 @@
 -            if (s->token.val != ';' && s->token.val != '}' && !s->got_lf) {
 +            if (s->token.val != ';' && s->token.val != '}' && s->token.val != TOK_EOF && !s->got_lf) {
-@@ -29392 +29396 @@
+@@ -29154,0 +29217 @@
++            const uint8_t *op_token_ptr = s->token.ptr;
+@@ -29161,0 +29225 @@
++            emit_source_pos(s, op_token_ptr);
+@@ -29392 +29456 @@
 -                /* on the stack: ret_value gosub_ret_value */
 +                /* value, saved failure site and return address */
-@@ -29394 +29398 @@
+@@ -29394 +29458 @@
 -                                 -1, -1, 2);
 +                                 -1, -1, 2 + SAVED_SITE);
-@@ -35748 +35752 @@
+@@ -35748 +35812 @@
 -            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1, catch_pos))
 +            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1 + SAVED_SITE, catch_pos))
-@@ -36976 +36980 @@
+@@ -36976 +37040 @@
 -    if (!s->is_module) {
 +    if (!s->is_module && fd->func_kind != JS_FUNC_ASYNC) {
-@@ -36988,17 +36992,3 @@
+@@ -36988,17 +37052,3 @@
 -    if (!s->is_module) {
 -        /* return the value of the hidden variable eval_ret_idx  */
 -        if (fd->func_kind == JS_FUNC_ASYNC) {
@@ -168,8 +357,7 @@
 +    if (fd->eval_ret_idx >= 0) {
 +        emit_op(s, OP_get_loc);
 +        emit_u16(s, fd->eval_ret_idx);
-@@ -37143,0 +37134,8 @@
-+    }
+@@ -37144,0 +37195,8 @@
 +    /* Parse user.js as the body of a strict async function, without
 +       wrapping the source or changing the line and column tables. */
 +    if (flags & JS_EVAL_FLAG_ASYNC) {
@@ -177,10 +365,22 @@
 +        fd->eval_type = JS_EVAL_TYPE_INDIRECT;
 +        fd->has_arguments_binding = TRUE;
 +        fd->new_target_allowed = TRUE;
-@@ -39766 +39764 @@
++    }
+@@ -39766 +39824 @@
 -    return JS_EvalObject(ctx, ctx->global_obj, argv[0], JS_EVAL_TYPE_INDIRECT, -1);
 +    return JS_ThrowTypeError(ctx, "eval disabled");
-@@ -40941,65 +40939 @@
+@@ -40694 +40752 @@
+-            goto fail;
++            goto fail_close;
+@@ -40700,0 +40759,2 @@
++ fail_close:
++    JS_IteratorClose(ctx, iter, TRUE);
+@@ -40702,4 +40761,0 @@
+-    if (JS_IsObject(iter)) {
+-        /* close the iterator object, preserving pending exception */
+-        JS_IteratorClose(ctx, iter, TRUE);
+-    }
+@@ -40941,65 +40997 @@
 -    JSFunctionKindEnum func_kind = magic;
 -    int i, n, ret;
 -    JSValue s, proto, obj = JS_UNDEFINED;
@@ -247,36 +447,270 @@
 -    JS_FreeValue(ctx, obj);
 -    return JS_EXCEPTION;
 +    return JS_ThrowTypeError(ctx, "function constructors disabled");
-@@ -47202 +47135,0 @@
+@@ -41305 +41297 @@
+-            goto exception_close;
++            goto exception;
+@@ -43593,0 +43586,10 @@
++static void js_iterator_concat_done(JSContext *ctx, JSIteratorConcatData *it)
++{
++    while (it->index < it->count)
++        JS_FreeValue(ctx, it->values[it->index++]);
++    JS_FreeValue(ctx, it->iter);
++    JS_FreeValue(ctx, it->next);
++    it->iter = JS_UNDEFINED;
++    it->next = JS_UNDEFINED;
++}
++
+@@ -43664,0 +43667,2 @@
++    if (JS_IsException(ret))
++        js_iterator_concat_done(ctx, it);
+@@ -43673 +43677 @@
+-    JSValue ret;
++    int failed = 0;
+@@ -43680 +43684 @@
+-    ret = JS_UNDEFINED;
++    it->running = TRUE;
+@@ -43682,8 +43686,2 @@
+-        it->running = TRUE;
+-        ret = JS_GetProperty(ctx, it->iter, JS_ATOM_return);
+-        if (JS_IsException(ret)) {
+-            it->running = FALSE;
+-            return JS_EXCEPTION;
+-        }
+-        ret = JS_CallFree(ctx, ret, it->iter, 0, NULL);
+-        it->running = FALSE;
++        if (JS_IteratorClose(ctx, it->iter, FALSE) < 0)
++            failed = 1;
+@@ -43691,7 +43689,5 @@
+-    while (it->index < it->count)
+-        JS_FreeValue(ctx, it->values[it->index++]);
+-    JS_FreeValue(ctx, it->iter);
+-    JS_FreeValue(ctx, it->next);
+-    it->iter = JS_UNDEFINED;
+-    it->next = JS_UNDEFINED;
+-    return ret;
++    js_iterator_concat_done(ctx, it);
++    it->running = FALSE;
++    if (failed)
++        return JS_EXCEPTION;
++    return js_create_iterator_result(ctx, JS_UNDEFINED, TRUE);
+@@ -43820 +43816 @@
+-    JSValue inner; // innerValue (flatMap)
++    JSValue inner, inner_next; // current iterator record (flatMap)
+@@ -43891 +43887 @@
+-        goto fail;
++        return JS_EXCEPTION;
+@@ -43907 +43903 @@
+-    it->inner = JS_UNDEFINED;
++    it->inner = it->inner_next = JS_UNDEFINED;
+@@ -44093 +44089 @@
+-        goto exception;
++        goto exception_no_close;
+@@ -44103 +44099 @@
+-            goto exception;
++            goto exception_no_close;
+@@ -44218,0 +44215 @@
++        JS_FreeValueRT(rt, it->inner_next);
+@@ -44232,0 +44230 @@
++        JS_MarkValue(rt, it->inner_next, mark_func);
+@@ -44235,0 +44234,7 @@
++static void js_iterator_clear_inner(JSContext *ctx, JSIteratorHelperData *it)
++{
++    JS_FreeValue(ctx, it->inner);
++    JS_FreeValue(ctx, it->inner_next);
++    it->inner = it->inner_next = JS_UNDEFINED;
++}
++
+@@ -44256,0 +44262,9 @@
++    /* A helper's return closes its source without reading done or value. */
++    if (magic == GEN_MAGIC_RETURN) {
++        if (!JS_IsUndefined(it->inner)) {
++            if (JS_IteratorClose(ctx, it->inner, FALSE) < 0)
++                goto fail; /* close the source with the inner failure pending */
++        }
++        goto close_source;
++    }
++
+@@ -44260,8 +44274 @@
+-            JSValue item, method;
+-            if (magic == GEN_MAGIC_NEXT) {
+-                method = JS_DupValue(ctx, it->next);
+-            } else {
+-                method = JS_GetProperty(ctx, it->obj, JS_ATOM_return);
+-                if (JS_IsException(method))
+-                    goto fail;
+-            }
++            JSValue item;
+@@ -44270,3 +44277,2 @@
+-                item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-                if (JS_IsException(item)) {
+-                    JS_FreeValue(ctx, method);
++                item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
++                if (JS_IsException(item))
+@@ -44274 +44279,0 @@
+-                }
+@@ -44276,2 +44280,0 @@
+-                if (magic == GEN_MAGIC_RETURN)
+-                    *pdone = TRUE;
+@@ -44279 +44281,0 @@
+-                    JS_FreeValue(ctx, method);
+@@ -44285,2 +44287 @@
+-            item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-            JS_FreeValue(ctx, method);
++            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+@@ -44295 +44296 @@
+-            JSValue item, method, selected, index_val;
++            JSValue item, selected, index_val;
+@@ -44297,7 +44297,0 @@
+-            if (magic == GEN_MAGIC_NEXT) {
+-                method = JS_DupValue(ctx, it->next);
+-            } else {
+-                method = JS_GetProperty(ctx, it->obj, JS_ATOM_return);
+-                if (JS_IsException(method))
+-                    goto fail;
+-            }
+@@ -44305,3 +44299,2 @@
+-            item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-            if (JS_IsException(item)) {
+-                JS_FreeValue(ctx, method);
++            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
++            if (JS_IsException(item))
+@@ -44309,3 +44302 @@
+-            }
+-            if (*pdone || magic == GEN_MAGIC_RETURN) {
+-                JS_FreeValue(ctx, method);
++            if (*pdone) {
+@@ -44322 +44312,0 @@
+-                JS_FreeValue(ctx, method);
+@@ -44326 +44315,0 @@
+-                JS_FreeValue(ctx, method);
+@@ -44340,9 +44329 @@
+-                if (magic == GEN_MAGIC_NEXT) {
+-                    method = JS_DupValue(ctx, it->next);
+-                } else {
+-                    method = JS_GetProperty(ctx, it->obj, JS_ATOM_return);
+-                    if (JS_IsException(method))
+-                        goto fail;
+-                }
+-                item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-                JS_FreeValue(ctx, method);
++                item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+@@ -44351 +44332 @@
+-                if (*pdone || magic == GEN_MAGIC_RETURN) {
++                if (*pdone) {
+@@ -44384,0 +44366,3 @@
++                it->inner_next = JS_GetProperty(ctx, iter, JS_ATOM_next);
++                if (JS_IsException(it->inner_next))
++                    goto fail;
+@@ -44387,9 +44371,2 @@
+-            if (magic == GEN_MAGIC_NEXT)
+-                method = JS_GetProperty(ctx, it->inner, JS_ATOM_next);
+-            else
+-                method = JS_GetProperty(ctx, it->inner, JS_ATOM_return);
+-            if (JS_IsException(method)) {
+-            inner_fail:
+-                JS_IteratorClose(ctx, it->inner, FALSE);
+-                JS_FreeValue(ctx, it->inner);
+-                it->inner = JS_UNDEFINED;
++            item = JS_IteratorNext(ctx, it->inner, it->inner_next, 0, NULL, pdone);
++            if (JS_IsException(item))
+@@ -44397,9 +44373,0 @@
+-            }
+-            if (magic == GEN_MAGIC_RETURN && (JS_IsUndefined(method) || JS_IsNull(method))) {
+-                goto inner_end;
+-            } else {
+-                item = JS_IteratorNext(ctx, it->inner, method, 0, NULL, pdone);
+-                JS_FreeValue(ctx, method);
+-                if (JS_IsException(item))
+-                    goto inner_fail;
+-            }
+@@ -44407 +44374,0 @@
+-            inner_end:
+@@ -44409,3 +44376 @@
+-                JS_IteratorClose(ctx, it->inner, FALSE);
+-                JS_FreeValue(ctx, it->inner);
+-                it->inner = JS_UNDEFINED;
++                js_iterator_clear_inner(ctx, it);
+@@ -44420 +44385 @@
+-            JSValue item, method, index_val;
++            JSValue item, index_val;
+@@ -44422,9 +44387 @@
+-            if (magic == GEN_MAGIC_NEXT) {
+-                method = JS_DupValue(ctx, it->next);
+-            } else {
+-                method = JS_GetProperty(ctx, it->obj, JS_ATOM_return);
+-                if (JS_IsException(method))
+-                    goto fail;
+-            }
+-            item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-            JS_FreeValue(ctx, method);
++            item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+@@ -44433 +44390 @@
+-            if (*pdone || magic == GEN_MAGIC_RETURN) {
++            if (*pdone) {
+@@ -44450 +44407 @@
+-            JSValue item, method;
++            JSValue item;
+@@ -44452,7 +44408,0 @@
+-                if (magic == GEN_MAGIC_NEXT) {
+-                    method = JS_DupValue(ctx, it->next);
+-                } else {
+-                    method = JS_GetProperty(ctx, it->obj, JS_ATOM_return);
+-                    if (JS_IsException(method))
+-                        goto fail;
+-                }
+@@ -44460,2 +44410 @@
+-                item = JS_IteratorNext(ctx, it->obj, method, 0, NULL, pdone);
+-                JS_FreeValue(ctx, method);
++                item = JS_IteratorNext(ctx, it->obj, it->next, 0, NULL, pdone);
+@@ -44467,0 +44417 @@
++        close_source:
+@@ -44469 +44419 @@
+-            if (JS_IteratorClose(ctx, it->obj, FALSE))
++            if (JS_IteratorClose(ctx, it->obj, FALSE) < 0)
+@@ -44481 +44431,3 @@
+-    it->done = magic == GEN_MAGIC_NEXT ? *pdone : 1;
++    it->done = *pdone || JS_IsException(ret);
++    if (it->done && !JS_IsUndefined(it->inner))
++        js_iterator_clear_inner(ctx, it);
+@@ -47202 +47153,0 @@
 -    JS_CFUNC_DEF("random", 0, js_math_random ),
-@@ -49257 +49190 @@
+@@ -49257 +49208 @@
 -static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
 +static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr, unsigned depth)
-@@ -49266,0 +49200,2 @@
+@@ -49266,0 +49218,2 @@
 +    if (depth == 64 && (s->token.val == '{' || s->token.val == '['))
 +        fail(DEPTH);
-@@ -49307 +49242,5 @@
+@@ -49307 +49260,5 @@
 -                    prop_val = json_parse_value(s, pr1);
 +                    if (JS_GetOwnProperty(ctx, NULL, val, prop_name) != 0) {
 +                        js_parse_error(s, "duplicate JSON key");
 +                        goto fail1;
 +                    }
 +                    prop_val = json_parse_value(s, pr1, depth + 1);
-@@ -49359 +49298 @@
+@@ -49359 +49316 @@
 -                    el = json_parse_value(s, pr1);
 +                    el = json_parse_value(s, pr1, depth + 1);
-@@ -49453 +49392 @@
+@@ -49453 +49410 @@
 -    val = json_parse_value(s, pr);
 +    val = json_parse_value(s, pr, 0);
-@@ -53108,0 +53048 @@
+@@ -52572 +52529,2 @@
+-                JS_IteratorClose(ctx, iter, FALSE);
++                if (JS_IteratorClose(ctx, iter, FALSE) < 0)
++                    goto exception;
+@@ -52670 +52628,2 @@
+-            JS_IteratorClose(ctx, iter, FALSE);
++            if (JS_IteratorClose(ctx, iter, FALSE) < 0)
++                goto exception;
+@@ -53108,0 +53068 @@
 +    Location rejection;
-@@ -53128,0 +53069 @@
+@@ -53128,0 +53089 @@
 +    Location site;
-@@ -53158,0 +53100,3 @@
+@@ -53158,0 +53120,3 @@
 +static JSCFunctionData js_promise_then_finally_func;
 +static JSCFunctionData js_async_from_sync_iterator_close_wrap;
 +
-@@ -53180,0 +53125,9 @@
+@@ -53180,0 +53145,9 @@
 +        /* Only internal continuations can forward the original rejection.
 +           User handlers start with a fresh position. */
 +        JSClassID id = JS_GetClassID(handler);
@@ -286,50 +720,56 @@
 +                       data->func == js_async_generator_resolve_function ||
 +                       data->func == js_async_from_sync_iterator_close_wrap)))
 +            location = (Location){0};
-@@ -53220,0 +53174,4 @@
+@@ -53220,0 +53194,4 @@
 +    if (is_reject) {
 +        s->rejection = location.line ? location : caller(ctx);
 +        location = (Location){0};
 +    }
-@@ -53239 +53196,2 @@
+@@ -53239 +53216,2 @@
 -        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
 +        Location site = rd->site.line ? rd->site : caller(ctx);
 +        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
-@@ -53243,0 +53202,4 @@
+@@ -53243,0 +53222,4 @@
 +    /* A settled promise may also be awaited later by the program. */
 +    if (in_prelude)
 +        s->rejection = (Location){0};
 +
-@@ -53365 +53327,3 @@
+@@ -53365 +53347,3 @@
 -    if (!s || s->presolved->already_resolved)
 +    if (!s || s->presolved->already_resolved) {
 +        /* The executor may have thrown after settling its promise. */
 +        location = (Location){0};
-@@ -53366,0 +53331 @@
+@@ -53366,0 +53351 @@
 +    }
-@@ -53988,0 +53954,3 @@
+@@ -53988,0 +53974,3 @@
 +        /* A pending handler registered at load time belongs to the
 +           program call that eventually settles the promise. */
 +        rd->site = in_prelude ? (Location){0} : caller(ctx);
-@@ -54011 +53979,2 @@
+@@ -54011 +53999,2 @@
 -        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
 +        Location site = rd->site.line ? rd->site : caller(ctx);
 +        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
-@@ -54067,0 +54037 @@
+@@ -54067,0 +54057 @@
 +    restore_site(ctx, func_data + 1);
-@@ -54078,0 +54049,3 @@
+@@ -54078,0 +54069,3 @@
 +    JSValue data[1 + SAVED_SITE];
 +
 +    save_site(ctx, data + 1);
-@@ -54089,0 +54063 @@
+@@ -54089,0 +54083 @@
 +        data[0] = argv[0];
-@@ -54091 +54065 @@
+@@ -54091 +54085 @@
 -                                        0, 1, argv);
 +                                        0, 1 + SAVED_SITE, data);
-@@ -56445 +56419 @@
+@@ -54289 +54283 @@
+-                if (JS_IteratorClose(ctx, s->sync_iter, FALSE))
++                if (JS_IteratorClose(ctx, s->sync_iter, FALSE) < 0)
+@@ -54303 +54297 @@
+-        value = JS_IteratorGetCompleteValue(ctx, obj, &done);
++        value = JS_IteratorGetCompleteValue(ctx, obj, &done, FALSE);
+@@ -56445 +56439 @@
 -    js_random_init(ctx);
 +    /* No clock or randomness in a replay. */
-@@ -61050 +61024 @@
+@@ -61050 +61044 @@
 -            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE);
 +            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE, (Location){0}, (Location){0});
 --- quickjs-opcode.h
@@ -337,6 +777,8 @@
 @@ -183 +183 @@
 -DEF(            ret, 1, 1, 0, none) /* used to return from the finally block */
 +DEF(            ret, 1, 1 + SAVED_SITE, 0, none) /* used to return from the finally block */
+@@ -258,0 +259 @@
++DEF(iterator_from_finally, 1, 5 + SAVED_SITE, 6 + SAVED_SITE, none)
 --- dtoa.c
 +++ dtoa.c
 @@ -33 +32,0 @@

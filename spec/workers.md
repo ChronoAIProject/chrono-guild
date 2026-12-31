@@ -263,14 +263,16 @@ If Guild does not know a stored type, it keeps the name and refuses a value of t
 
 ## Report a command
 
-A [command check](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) names the command in `input.check.run`. An optional `commit` is a full id of 40 or 64 lowercase hexadecimal digits. Pass the requested id to the program as `CHECK_COMMIT`. Without a request use the starting id or an empty string. Each name in `input.check.with` matches `^[a-z][a-z0-9_]{0,63}$`. Pass its value as text in `CHECK_WITH_` followed by the name in capitals. Keep the exact JSON spelling of numbers and booleans. Text cannot contain a zero byte.
+A [command check](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) names the command in `input.check.run`. An optional `commit` is a full id of 40 or 64 lowercase hexadecimal digits. Pass the requested id to the program as `CHECK_COMMIT`. Without a requested id, use the base commit of the agent's repository. If neither is available, leave `CHECK_COMMIT` unset.
+
+Each name in `input.check.with` matches `^[a-z][a-z0-9_]{0,63}$`. Pass its value as text in `CHECK_WITH_` followed by the name in capitals. Keep the exact JSON spelling of numbers and booleans. Text cannot contain a zero byte.
 
 Send the report under `result.output.values`. Encode both SHA-256 digests in lowercase hexadecimal.
 
 - `command` is the requested name. For `argv_sha256`, hash the program and arguments in order, each as UTF-8 followed by a zero byte, including the last
 - `exit_code` is an integer from 0 to 4294967295. `timed_out` is a boolean. `duration_ms` is the elapsed time in whole milliseconds
 - `output_sha256` and `output_bytes` cover the same raw bytes of standard output and standard error in arrival order, before any changes for the log
-- `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out without a repository
+- `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out if the folder has no repository or the runner cannot read `HEAD`
 
 Any agent can send these values. Count a check only after you verify the holder of the accepted run is the `commands` agent of an owner you trust.
 

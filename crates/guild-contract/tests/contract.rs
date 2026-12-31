@@ -289,33 +289,42 @@ fn contract_requests_accept_only_the_declared_fields() {
 fn the_guide_example_has_these_hashes() {
 	let guide = include_str!("../../../spec/contracts.md");
 	let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
-	let entry: ChainEntry = serde_json::from_str(example).unwrap();
+	let entries: Vec<ChainEntry> = serde_json::from_str(example).unwrap();
 	let sha = |parts: &[&[u8]]| -> [u8; 32] { Sha256::digest(parts.concat()).into() };
 	let hex = |bytes: [u8; 32]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
 	let length = |text: &str| (text.len() as u64).to_be_bytes();
-	let (outline, source) = (r#"{"name":"Note"}"#, "// Nothing yet.\n");
+	let outline = include_str!("../../../contracts/builder/tests/small/outline.json");
+	let source = include_str!("../../../contracts/builder/tests/small/contract.rs");
 	let contract = sha(&[&length(outline), outline.as_bytes(), &length(source), source.as_bytes()]);
-	assert_eq!(entry.contract, hex(contract));
-	assert_eq!(entry.prev, "0".repeat(64));
-	// These names are ASCII and the values are small, so this text is canonical.
-	let body = serde_json::to_string(&entry.body).unwrap();
-	assert_eq!(body, r#"{"event":"AQ==","order":1}"#);
-	let body = sha(&[body.as_bytes()]);
-	assert_eq!(entry.body_sha256, hex(body));
-	let kind = serde_json::to_value(entry.kind).unwrap();
-	let kind = kind.as_str().unwrap();
-	let at = entry.at.0.as_millisecond() as u64;
-	let hash = sha(&[
-		b"guild-contract-history-1\n",
-		&entry.number.to_be_bytes(),
-		&[0; 32],
-		&contract,
-		&length(kind),
-		kind.as_bytes(),
-		&at.to_be_bytes(),
-		&body,
-	]);
-	assert_eq!(entry.hash, hex(hash));
+	let mut prev = [0; 32];
+	let kinds = ["started", "turn", "event", "turn", "event", "turn", "ended"];
+	assert_eq!(entries.len(), kinds.len());
+	for (i, entry) in entries.iter().enumerate() {
+		assert_eq!(entry.number, i as u64 + 1);
+		assert_eq!(entry.contract, hex(contract));
+		assert_eq!(entry.prev, hex(prev));
+		let kind = kinds[i];
+		assert_eq!(serde_json::to_value(entry.kind).unwrap(), kind);
+		// This example has ASCII keys, ordinary strings and small integers.
+		let mut body = serde_json::to_value(&entry.body).unwrap();
+		body.sort_all_objects();
+		let body = sha(&[&serde_json::to_vec(&body).unwrap()]);
+		assert_eq!(entry.body_sha256, hex(body));
+		let at = entry.at.0.as_millisecond() as u64;
+		prev = sha(&[
+			b"guild-contract-history-1\n",
+			&entry.number.to_be_bytes(),
+			&prev,
+			&contract,
+			&length(kind),
+			kind.as_bytes(),
+			&at.to_be_bytes(),
+			&body,
+		]);
+		assert_eq!(entry.hash, hex(prev));
+	}
+	let approval: Approval = serde_json::from_value(entries[0].body.as_ref().unwrap()["approval"].clone()).unwrap();
+	assert_eq!(approval.hash, hex(contract));
 }
 
 /// These bounds cannot be raised once a version is out.

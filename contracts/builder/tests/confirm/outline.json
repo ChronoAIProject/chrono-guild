@@ -1,0 +1,40 @@
+{
+  "name":"Confirm a merge",
+  "needs":[{"name":"ask_before_merge","type":"yes_no","required":true}],
+  "roles":[
+    {"name":"planner","about":"Plan"},
+    {"name":"builder","about":"Make and repair"},
+    {"name":"reviewer","about":"Review","never":["builder"]},
+    {"name":"approver","about":"Decide","person":true},
+    {"name":"merger","about":"Merge"},
+    {"name":"tester","about":"Try the result","never":["builder","merger"]}
+  ],
+  "limits":{"steps":39,"at_once":3,"days":1},
+  "commands":["test","safe","deployed"],
+  "steps":[
+    {"number":1,"name":"Plan","kind":"work","role":"planner"},
+    {"number":2,"name":"Build","kind":"work","role":"builder"},
+    {"number":3,"name":"Test","kind":"check","run":"test"},
+    {"number":4,"name":"Safe to merge alone?","kind":"check","run":"safe"},
+    {"number":5,"name":"Review","kind":"review","role":"reviewer"},
+    {"number":6,"name":"Repair","kind":"work","role":"builder"},
+    {"number":7,"name":"Merge?","kind":"decide","role":"approver","options":["No","Yes"],"release":"Yes"},
+    {"number":8,"name":"Merge","kind":"work","role":"merger"},
+    {"number":9,"name":"Check where it runs","kind":"check","run":"deployed"},
+    {"number":10,"name":"Try it","kind":"review","role":"tester"},
+    {"number":11,"name":"Ask what to do","kind":"decide","role":"approver","options":["Stop","Replan"]}
+  ],
+  "states":[
+    {"number":1,"name":"Planning","steps":[1],"next":[{"to":2},{"to":9}]},
+    {"number":2,"name":"Building","steps":[2],"next":[{"to":3},{"to":9}]},
+    {"number":3,"name":"Checking","steps":[3,5],"next":[{"to":4},{"to":5},{"to":6},{"to":9}]},
+    {"number":4,"name":"Weighing","steps":[4],"next":[{"to":6},{"to":7}]},
+    {"number":5,"name":"Repairing","steps":[6],"next":[{"to":3},{"to":9}]},
+    {"number":6,"name":"Deciding","steps":[7],"next":[{"to":7},{"to":11}]},
+    {"number":7,"name":"Merging","steps":[8],"next":[{"to":8},{"to":9}]},
+    {"number":8,"name":"Confirming","steps":[9,10],"next":[{"to":5},{"to":9},{"to":10}]},
+    {"number":9,"name":"Asking","steps":[11],"next":[{"to":11}]},
+    {"number":10,"name":"Done","steps":[],"next":[]},
+    {"number":11,"name":"Stopped","steps":[],"next":[]}
+  ]
+}

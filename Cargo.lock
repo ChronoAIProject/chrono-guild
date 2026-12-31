@@ -549,6 +549,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "contract-builder"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "guild-contract",
+ "guild-contract-kit",
+ "hex",
+ "jiff 1.1.1",
+ "proc-macro2",
+ "program-engine",
+ "quote",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "verus_syn",
+ "wasmparser 0.228.0",
+ "wat",
+]
+
+[[package]]
 name = "core-foundation"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1143,6 +1165,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guild-contract-kit"
+version = "0.1.0"
+
+[[package]]
 name = "guild-examples"
 version = "0.1.0"
 dependencies = [
@@ -1197,6 +1223,7 @@ dependencies = [
  "google-cloud-auth",
  "guild-client",
  "guild-contract",
+ "guild-contract-kit",
  "guild-rules",
  "guild-valkey",
  "hmac",
@@ -3536,6 +3563,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
+name = "tempfile"
+version = "3.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+dependencies = [
+ "fastrand",
+ "getrandom 0.4.4",
+ "once_cell",
+ "rustix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4000,6 +4040,17 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "verus_syn"
+version = "0.0.0-2026-12-06-0432"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46a4d2e73c507144124d1976f2371c49d5945c7a3172e7ce7c993a05c26d888e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
 
 [[package]]
 name = "vsimd"

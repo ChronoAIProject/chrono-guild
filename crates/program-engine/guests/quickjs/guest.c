@@ -449,11 +449,19 @@ void answer(uint32_t number, int reject, uint32_t len) {
 // A nonzero name length denotes a request. -1 means idle and -2 means
 // the body finished while requests were still outstanding.
 int poll(void) {
-    if (unhandled) {
+    int state = JS_PromiseState(context, main_result);
+    // A synchronous iterator can leave a rejected promise behind when
+    // closing. The body's own failure takes precedence over detached jobs.
+    if (state == JS_PROMISE_REJECTED) {
+        JSPromiseData *body = JS_GetOpaque(main_result, JS_CLASS_PROMISE);
+        location = body->rejection;
+        exception(body->promise_result, UNCAUGHT);
+    }
+    // An outstanding answer can still resume the body or its cleanup.
+    if (unhandled && (state != JS_PROMISE_PENDING || answered == frame.issued)) {
         location = unhandled->origin;
         exception(JS_PromiseResult(context, unhandled->promise), UNCAUGHT);
     }
-    int state = JS_PromiseState(context, main_result);
     if (state == JS_PROMISE_PENDING) {
         if (emitted == frame.issued) return -1;
         unsigned i = emitted++;
@@ -465,8 +473,6 @@ int poll(void) {
         return frame.name_len + pending[i].len;
     }
     JSValue result = state < 0 ? main_result : JS_PromiseResult(context, main_result);
-    if (state == JS_PROMISE_REJECTED)
-        exception(result, UNCAUGHT);
     if (answered != frame.issued) return -2;
     begin(RESULT, output_limit);
     if (!encode(JS_IsUndefined(result) ? JS_NULL : result, 0)) fail(INVALID_JSON);
