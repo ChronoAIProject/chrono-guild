@@ -4260,8 +4260,7 @@ exit 0"#,
 async fn startup_retries_registration_without_checking_the_program_again() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
-	let direct = setup.line.port.to_string();
-	setup.again(|settings| settings.replace(&direct, &port)).await?;
+	setup.again_at(&port).await?;
 	before_program(
 		&setup,
 		r#"if [ ! -f "$here/failed" ]; then
