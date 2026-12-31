@@ -11,6 +11,7 @@ pub enum StepRule {
 	Check,
 	Review(Role),
 	Decide(Role),
+	Escalate(Role),
 }
 
 #[cfg_attr(verus_only, verus_verify)]
@@ -36,6 +37,7 @@ pub enum AnswerFacts {
 	Check { command: u32, ran: u32, bound: u64, runner: u64, exit: i32, same_result: bool },
 	Review { identity: Identity, same_result: bool, excluded: Vec<Who> },
 	Decide { identity: Identity, same_result: bool, options: u32 },
+	Escalate { identity: Identity, same_result: bool, options: u32 },
 }
 
 #[cfg(verus_only)]
@@ -72,7 +74,9 @@ pub open spec fn projects(m: Model, h: Facts, o: Order, e: Event, f: AnswerFacts
 				#[trigger] h.filled.contains((p, r)) && (m.excludes)(role, r)
 				&& who(m, h, role, p) == who(m, h, role, a)
 		},
-		(Order::Decide { step, role, of }, AnswerFacts::Decide { identity, same_result, options }) => {
+		(Order::Decide { step, role, of }, AnswerFacts::Decide { identity, same_result, options }
+			| AnswerFacts::Escalate { identity, same_result, options }) => {
+			&&& (f is Escalate) == ((m.release_choice)(step) == 0)
 			&&& projects_identity(m, h, role, a, identity)
 			&&& same_result == ((h.target)(q) == (h.result)(of))
 			&&& forall|c: u32| #[trigger] (m.choice)(step, c) == (1 <= c <= options)
@@ -82,23 +86,35 @@ pub open spec fn projects(m: Model, h: Facts, o: Order, e: Event, f: AnswerFacts
 }
 
 pub open spec fn latest_work(p: Seq<Event>, of: OrderNo) -> bool {
-	exists|j: int| 0 <= j < p.len() && (#[trigger] p[j]).order == of && p[j].what is Worked
+	recent(p, of, false)
+}
+
+// Only a stop-only question can cite a failed order. A later successful
+// work answer invalidates that reference too.
+pub open spec fn recent(p: Seq<Event>, of: OrderNo, failure: bool) -> bool {
+	exists|j: int| 0 <= j < p.len() && (#[trigger] p[j]).order == of && (p[j].what is Worked || (failure && p[j].what is Failed))
 		&& forall|k: int| j < k < p.len() ==> !((#[trigger] p[k]).what is Worked)
 }
 }
 
 #[cfg_attr(verus_only, verus_spec(ok =>
-	ensures ok == latest_work(events@, of)
+	ensures ok == recent(events@, of, failure)
 ))]
-fn is_latest(events: &[Event], of: OrderNo) -> bool {
+fn is_latest(events: &[Event], of: OrderNo, failure: bool) -> bool {
 	let mut i = events.len();
 	#[cfg_attr(verus_only, verus_spec(
 		invariant i <= events.len(),
-			forall|j: int| i <= j < events.len() ==> !((#[trigger] events@[j]).what is Worked),
+			forall|j: int| i <= j < events.len() ==> !((#[trigger] events@[j]).what is Worked)
+				&& !(failure && events@[j].order == of && events@[j].what is Failed),
 		decreases i,
 	))]
 	while i > 0 {
 		i -= 1;
+		if failure && events[i].order.0 == of.0 && matches!(events[i].what, What::Failed) {
+			#[cfg(verus_only)]
+			proof! { assert(recent(events@, of, failure)); }
+			return true;
+		}
 		if matches!(events[i].what, What::Worked { .. }) {
 			#[cfg(verus_only)]
 			proof! {
@@ -153,9 +169,14 @@ pub fn check_answer(orders: &[Order], events: &[Event], event: &Event, facts: &A
 	}
 	let order = &orders[event.order.0 as usize - 1];
 	match (order, facts, &event.what) {
-		(Order::Decide { of, .. }, AnswerFacts::Decide { identity, same_result, options }, what) => {
+		(
+			Order::Decide { of, .. },
+			AnswerFacts::Decide { identity, same_result, options }
+			| AnswerFacts::Escalate { identity, same_result, options },
+			what,
+		) => {
 			*same_result
-				&& is_latest(events, *of)
+				&& is_latest(events, *of, matches!(facts, AnswerFacts::Escalate { .. }))
 				&& match what {
 					What::Failed => true,
 					What::Decided { by, choice } => identifies(identity, *by) && *choice > 0 && *choice <= *options,
@@ -203,7 +224,9 @@ pub open spec fn permitted(allow: spec_fn(Step, StepRule) -> bool, events: Seq<E
 			&& forall|i: int| 0 <= i < after.len() ==> answered(events, #[trigger] after@[i], false),
 		Order::Check { step, of } => allow(step, StepRule::Check) && answered(events, of, true),
 		Order::Review { step, role, of } => role.0 != 0 && allow(step, StepRule::Review(role)) && answered(events, of, true),
-		Order::Decide { step, role, of } => role.0 != 0 && allow(step, StepRule::Decide(role)) && latest_work(events, of),
+		Order::Decide { step, role, of } => role.0 != 0 && (
+			(allow(step, StepRule::Decide(role)) && latest_work(events, of))
+			|| (allow(step, StepRule::Escalate(role)) && recent(events, of, true))),
 		Order::End { outcome: Outcome::Done, of: Some(q) } => latest_work(events, q),
 		Order::End { outcome: Outcome::Stopped, of: None } => true,
 		_ => false,
@@ -215,25 +238,34 @@ pub open spec fn valid_order(steps: Seq<StepRule>, here: Seq<u32>, events: Seq<E
 }
 
 pub open spec fn frozen(o: Seq<Order>, p: Seq<Event>) -> bool {
-	&&& (forall|j: int| #[trigger] pending(o, p, j) ==> !(o[j - 1] is Work))
-		|| (forall|j: int| #[trigger] pending(o, p, j) ==> !(o[j - 1] is Decide))
-	&&& forall|j: int| #[trigger] pending(o, p, j) ==> (o[j - 1] matches Order::Decide { of, .. } ==> latest_work(p, of))
+	forall|j: int| #[trigger] pending(o, p, j) ==> (o[j - 1] matches Order::Decide { of, .. } ==> {
+		&&& recent(p, of, true)
+		&&& forall|k: int| #[trigger] pending(o, p, k) ==> k == j
+	})
 }
 
-// A decision that stays pending across an answer keeps its subject. A new
-// decision gets the same guarantee from permitted at the point of issue.
-pub proof fn still_fresh(m: Model, h: Facts, o: Seq<Order>, p: Seq<Event>, e: Event, j: int, of: OrderNo)
-	requires frozen(o, p), answers(m, h, o, p, e), pending(o, p.push(e), j),
-		o[j - 1] matches Order::Decide { of: q, .. } && q == of,
-	ensures latest_work(p.push(e), of),
+// A person can refuse immediately. There is no other answer to wait for
+// and no other delivery that could change the subject.
+pub proof fn only_decision(m: Model, h: Facts, o: Seq<Order>, p: Seq<Event>, e: Event, j: int)
+	requires frozen(o, p), pending(o, p, j), o[j - 1] is Decide, answers(m, h, o, p, e),
+	ensures e.order.0 == j, forall|k: int| !#[trigger] pending(o, p.push(e), k),
 {
-	assert forall|k: int| 0 <= k < p.len() implies (#[trigger] p[k]).order.0 != j by {
-		assert(p.push(e)[k] == p[k]);
+	assert forall|k: int| !#[trigger] pending(o, p.push(e), k) by {
+		if pending(o, p.push(e), k) {
+			assert forall|a: int| 0 <= a < p.len() implies (#[trigger] p[a]).order.0 != k by {
+				assert(p.push(e)[a] == p[a]);
+			}
+			assert(pending(o, p, k));
+			assert(p.push(e)[p.len() as int].order.0 != k);
+		}
 	}
-	assert(pending(o, p, j));
-	assert(!(o[e.order.0 - 1] is Work));
-	assert(!(e.what is Worked));
-	let a = choose|a: int| 0 <= a < p.len() && (#[trigger] p[a]).order == of && p[a].what is Worked
+}
+
+pub proof fn keep_subject(p: Seq<Event>, e: Event, of: OrderNo, failure: bool)
+	requires recent(p, of, failure), !(e.what is Worked),
+	ensures recent(p.push(e), of, failure),
+{
+	let a = choose|a: int| 0 <= a < p.len() && (#[trigger] p[a]).order == of && (p[a].what is Worked || (failure && p[a].what is Failed))
 		&& forall|k: int| a < k < p.len() ==> !((#[trigger] p[k]).what is Worked);
 	assert(p.push(e)[a] == p[a]);
 	assert forall|k: int| a < k < p.push(e).len() implies !((#[trigger] p.push(e)[k]).what is Worked) by {
@@ -342,12 +374,17 @@ fn check_order(steps: &[StepRule], here: &[u32], events: &[Event], o: &Order) ->
 			(*step, StepRule::Review(*role))
 		}
 		Order::Decide { step, role, of } => {
-			if !is_latest(events, *of) {
+			let n = step.0 as usize;
+			if n == 0 || n > steps.len() {
 				return false;
 			}
-			(*step, StepRule::Decide(*role))
+			let escalation = matches!(steps[n - 1], StepRule::Escalate(_));
+			if !is_latest(events, *of, escalation) {
+				return false;
+			}
+			(*step, if escalation { StepRule::Escalate(*role) } else { StepRule::Decide(*role) })
 		}
-		Order::End { outcome: Outcome::Done, of: Some(q) } => return is_latest(events, *q),
+		Order::End { outcome: Outcome::Done, of: Some(q) } => return is_latest(events, *q, false),
 		Order::End { outcome: Outcome::Stopped, of: None } => return true,
 		_ => return false,
 	};
@@ -358,6 +395,7 @@ fn check_order(steps: &[StepRule], here: &[u32], events: &[Event], o: &Order) ->
 	match (steps[n - 1], rule) {
 		(StepRule::Work(x), StepRule::Work(y))
 		| (StepRule::Review(x), StepRule::Review(y))
+		| (StepRule::Escalate(x), StepRule::Escalate(y))
 		| (StepRule::Decide(x), StepRule::Decide(y)) => x.0 == y.0 && x.0 != 0,
 		(StepRule::Check, StepRule::Check) => true,
 		_ => false,
@@ -369,7 +407,7 @@ fn check_order(steps: &[StepRule], here: &[u32], events: &[Event], o: &Order) ->
 	ensures ok == frozen(orders@ + new@, events@)
 ))]
 fn freeze(orders: &[Order], events: &[Event], new: &[Order]) -> bool {
-	let mut work = false;
+	let mut any = false;
 	let mut decision = false;
 	let mut i = 0;
 	#[cfg_attr(verus_only, verus_spec(
@@ -377,10 +415,11 @@ fn freeze(orders: &[Order], events: &[Event], new: &[Order]) -> bool {
 			i <= orders.len() + new.len(),
 			orders.len() + new.len() <= u32::MAX,
 			({ let o = orders@ + new@;
-				&&& !work <==> forall|q: int| q <= i && #[trigger] pending(o, events@, q) ==> !(o[q-1] is Work)
+				&&& !any <==> forall|q: int| q <= i ==> !#[trigger] pending(o, events@, q)
 				&&& !decision <==> forall|q: int| q <= i && #[trigger] pending(o, events@, q) ==> !(o[q-1] is Decide)
 				&&& forall|q: int| q <= i && #[trigger] pending(o, events@, q)
-					==> (o[q-1] matches Order::Decide { of, .. } ==> latest_work(events@, of))
+					==> (o[q-1] matches Order::Decide { of, .. } ==> recent(events@, of, true)
+						&& forall|k: int| k <= i && #[trigger] pending(o, events@, k) ==> k == q)
 			}),
 		decreases orders.len() + new.len() - i,
 	))]
@@ -394,19 +433,21 @@ fn freeze(orders: &[Order], events: &[Event], new: &[Order]) -> bool {
 			assert(all[i - 1] == *o);
 			assert(pending(all, events@, i as int) == (!answered_already && !(*o is End)));
 		}
-		if !matches!(o, Order::Work { .. } | Order::Decide { .. }) || answered_already {
+		if matches!(o, Order::End { .. }) || answered_already {
 			continue;
 		}
+		if decision {
+			return false;
+		}
 		if let Order::Decide { of, .. } = o {
-			if !is_latest(events, *of) {
+			if any || !is_latest(events, *of, true) {
 				return false;
 			}
 			decision = true;
-		} else {
-			work = true;
 		}
+		any = true;
 	}
-	!work || !decision
+	true
 }
 
 /// Validate a new batch against the pinned outline and the already accepted

@@ -23,10 +23,20 @@ pub mod outline {
 		Checking(Gate),
 		Repairing,
 		Deciding(OrderNo),
+		Weighing(OrderNo),
 		Merging(OrderNo),
+		Confirming(Gate),
 		Asking,
 		Done,
 		Stopped,
+	}
+
+	pub open spec fn weighing_phase(p: Phase) -> Option<OrderNo> {
+		match p { Phase::Weighing(q) => Some(q), _ => None }
+	}
+
+	pub open spec fn confirming_phase(p: Phase) -> Option<Gate> {
+		match p { Phase::Confirming(g) => Some(g), _ => None }
 	}
 
 	pub struct State {

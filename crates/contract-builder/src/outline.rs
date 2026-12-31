@@ -252,7 +252,11 @@ const PHASES: &[&str] =
 	&["Planning", "Building", "Checking", "Repairing", "Deciding", "Merging", "Asking", "Done", "Stopped"];
 
 pub fn phase(s: &StateOutline) -> String {
-	if PHASES.contains(&s.name.as_str()) { s.name.clone() } else { format!("State{}", s.number) }
+	if PHASES.contains(&s.name.as_str()) || matches!(s.name.as_str(), "Weighing" | "Confirming") {
+		s.name.clone()
+	} else {
+		format!("State{}", s.number)
+	}
 }
 
 // The history model names steps by their purpose. Bind them by phase and
@@ -264,6 +268,44 @@ pub fn release(step: &StepOutline) -> u32 {
 pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	let state = |name: &str| o.states.iter().find(|s| s.name == name);
 	let code = state("Planning").is_some() || state("Merging").is_some();
+	let confirm = state("Confirming").is_some();
+	let conditional = promises.iter().any(|p| p.id == "person_where_needed");
+	let always = promises.iter().any(|p| p.id == "person_said_yes");
+	let invalid = |msg: &str| problem(OUTLINE, 1, 1, msg);
+	if !confirm && (conditional || promises.iter().any(|p| p.id == "confirmed")) {
+		return Err(invalid("confirmed and person_where_needed require a Confirming phase"));
+	}
+	if confirm && (!code || always == conditional) {
+		return Err(invalid("Confirming needs a merge and exactly one of person_said_yes and person_where_needed"));
+	}
+	let mut ask_before_merge = 0;
+	if conditional {
+		let n = o.needs.iter().position(|n| n.name == "ask_before_merge" && n.kind == NeedType::YesNo && n.required);
+		ask_before_merge =
+			n.ok_or_else(|| invalid("person_where_needed needs a required yes_no input ask_before_merge"))? + 1;
+	}
+	let repairs = if confirm {
+		if o.limits.steps < 12 || o.limits.at_once < 3 {
+			return Err(invalid("Confirming needs at least 12 steps and 3 orders at once"));
+		}
+		(o.limits.steps - 12) / 9
+	} else if code {
+		3
+	} else {
+		2
+	};
+	if confirm {
+		for (id, description) in
+			crate::TRACE.lines().filter_map(|line| line.strip_prefix("// confirming ")?.split_once(' '))
+		{
+			if let Some(p) = promises.iter_mut().find(|p| p.id == id) {
+				p.text = description
+					.replace("{repairs}", &repairs.to_string())
+					.replace("{answers}", &(11 + 9 * repairs).to_string())
+					.replace("{orders}", &(12 + 9 * repairs).to_string());
+			}
+		}
+	}
 	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
 		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
 	}
@@ -273,7 +315,9 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	});
 	let start = promises.iter().any(|p| p.id == "start_order");
 	let mut used = BTreeSet::new();
-	let mut fields = String::new();
+	let mut fields = format!(
+		"confirm: {confirm}, conditional: {conditional}, repairs: {repairs}, ask_before_merge: {ask_before_merge},\n"
+	);
 	for (field, name, kind, code_only) in [
 		("plan", "Planning", StepKind::Work, true),
 		("make", "Building", StepKind::Work, false),
@@ -283,8 +327,16 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 		("vote", "Deciding", StepKind::Decide, false),
 		("merge", "Merging", StepKind::Work, true),
 		("ask", "Asking", StepKind::Decide, false),
+		("safe", "Weighing", StepKind::Check, true),
+		("deployed", "Confirming", StepKind::Check, true),
+		("tester", "Confirming", StepKind::Review, true),
 	] {
-		let (step, role) = if !code && code_only {
+		let unused = match field {
+			"safe" => !confirm || (!conditional && state(name).is_none()),
+			"deployed" | "tester" => !confirm,
+			_ => !code && code_only,
+		};
+		let (step, role) = if unused {
 			(0, 0)
 		} else {
 			let mut candidates = state(name)
@@ -301,19 +353,37 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 					format!("library promises need one distinct {kind:?} step in {name}"),
 				));
 			}
+			if confirm && let Some(s) = candidate {
+				if kind == StepKind::Check && s.run.as_deref() != Some(field) {
+					return Err(invalid(&format!("the check in {name} must run the {field} command")));
+				}
+				if matches!(field, "vote" | "ask")
+					&& !o.roles.iter().any(|r| r.person && Some(&r.name) == s.role.as_ref())
+				{
+					return Err(invalid(&format!("the decision in {name} needs a person")));
+				}
+				if field == "ask" && s.release.is_some() {
+					return Err(invalid("Asking must have no release option"));
+				}
+				if field == "tester" && state(name).unwrap().steps.len() != 2 {
+					return Err(invalid("Confirming issues exactly one deployed check and one tester review"));
+				}
+			}
 			if field == "vote" {
 				fields.push_str(&format!("yes: {},\n", candidate.map_or(0, release)));
-				if let Some(p) = promises.iter_mut().find(|p| p.id == "person_said_yes") {
-					let label = candidate.and_then(|s| s.release.as_deref()).ok_or_else(|| {
-						problem(OUTLINE, 1, 1, "person_said_yes needs a Deciding step with a release option")
-					})?;
+				if let Some(p) =
+					promises.iter_mut().find(|p| matches!(p.id.as_str(), "person_said_yes" | "person_where_needed"))
+				{
+					let label = candidate
+						.and_then(|s| s.release.as_deref())
+						.ok_or_else(|| invalid(&format!("{} needs a Deciding step with a release option", p.id)))?;
 					p.text = p.text.replace("{release}", label);
 				}
 			}
 			candidate.map_or((0, 0), |s| (s.number, s.role.as_ref().map_or(0, |r| role(o, r))))
 		};
 		if kind == StepKind::Check {
-			fields.push_str(&format!("test: Step({step}),\n"));
+			fields.push_str(&format!("{field}: Step({step}),\n"));
 		} else {
 			fields.push_str(&format!("{field}: (Step({step}), Role({role})),\n"));
 		}
@@ -353,8 +423,8 @@ pub fn generate(o: &Outline) -> (String, String) {
 		let name = phase(s);
 		let id = s.number;
 		let (ty, pattern, payload) = match name.as_str() {
-			"Checking" => ("(Gate)", "(g)", "Checking(g)"),
-			"Deciding" | "Merging" => ("(OrderNo)", "(q)", "Subject(q)"),
+			"Checking" | "Confirming" => ("(Gate)", "(g)", "Checking(g)"),
+			"Deciding" | "Merging" | "Weighing" => ("(OrderNo)", "(q)", "Subject(q)"),
 			_ => ("", "", "Plain"),
 		};
 		for step in &s.steps {
@@ -453,8 +523,21 @@ pub fn generate(o: &Outline) -> (String, String) {
 			StepKind::Unknown => unreachable!(),
 		}
 	}
+	// Old outlines keep their original enum, including exhaustive matches.
+	let gate = if o.states.iter().any(|s| s.name == "Confirming") {
+		"match p { Phase::Confirming(g) => Some(g), _ => None }"
+	} else {
+		"None"
+	};
+	let subject = if o.states.iter().any(|s| s.name == "Weighing") {
+		"match p { Phase::Weighing(q) => Some(q), _ => None }"
+	} else {
+		"None"
+	};
 	let tables = format!(
 		"
+pub open spec fn confirming_phase(p: Phase) -> Option<Gate> {{ {gate} }}
+pub open spec fn weighing_phase(p: Phase) -> Option<OrderNo> {{ {subject} }}
 pub open spec fn phase_number(p: Phase) -> u32 {{ match p {{ {numbers} }} }}
 pub open spec fn in_state(p: u32, s: Step) -> bool {{ {} }}
 pub open spec fn follows(p: u32, q: u32) -> bool {{ {} }}

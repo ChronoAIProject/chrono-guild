@@ -73,6 +73,18 @@ const CALLS: &[&str] = &[
 	"spent",
 	"tally",
 	"phase_number",
+	"weighing_phase",
+	"confirming_phase",
+	"vote_required",
+	"passed_on",
+	"merge_permission",
+	"deployment",
+	"trial",
+	"independent_tester",
+	"confirmation",
+	"confirmation_repair",
+	"confirm_rank",
+	"gate_response",
 	"in_state",
 	"follows",
 	"declared",
@@ -107,6 +119,8 @@ const CALLS: &[&str] = &[
 	"sent",
 	"answers",
 	"decision_target",
+	"latest_result",
+	"retain_result",
 	"is_pending",
 	"pending",
 	"fits",
@@ -197,9 +211,11 @@ fn author_name(id: &syn::Ident) -> Result<()> {
 				| "projects"
 				| "projects_identity"
 				| "latest_work"
+				| "recent"
+				| "keep_subject"
 				| "permitted"
 				| "frozen"
-				| "still_fresh"
+				| "only_decision"
 				| "received"
 				| "valid_batch"
 				| "encode_state_frame"

@@ -24,22 +24,32 @@ the conditions on histories that no order is answered twice. Adding turns preser
 prefix of orders, so an order number keeps its meaning.
 
 The [builder](../contract-builder.md) generates the phases and binds each step and role to
-the outline. The shared model can name all nine phases. An absent phase has no wire number.
+the outline. Weighing and Confirming are optional. An absent phase has no wire number.
 The proof tests include the seven-phase outline for text. Each contract must establish its
-advertised claims for its own start and transition rules. The library provides eleven
+advertised claims for its own start and transition rules. The library provides thirteen
 predicates and their sentences. A text contract omits the check before merge.
 
 The builder always proves the outline first. Its claim uses the same batch rule as the
 host, with permissions from the current state and the declared kind and role of each step.
-For a prefix of model answers, Verus checks both directions of this rule.
+For a prefix of model answers, Verus checks both directions of this batch rule.
+Only the outline proof guarantees that a refusal, a failed vote or any answer to a
+decision without a release option is followed by just `End(Stopped, None)`.
+`validate::check_turn` does not enforce that response. It checks that a decision stands alone,
+so an immediate end is possible. The escalation role must be a person.
 
 No reviewer whose approval counts made or repaired an earlier version.
-The review role excludes both roles. A decision names the subject order and its target must
-equal the latest successful work result. The vote's `release` option supplies the choice number
-and its label appears in the promise. A decision without a release option always stops.
-The escalation role must be a person. The gate claim checks its marks against the answers
-in the history. Refusal and escalation require a sole Stopped end without a result. The result claim
-identifies an order and what it referred to. The contents of a merge require separate evidence.
+The review role excludes both roles. The gate claim reconstructs each batch from
+issued orders and folds the actual answers, even when the state stayed in Building.
+A partial batch waits. A negative answer makes the completed gate red.
+
+A vote names the latest successful work result. Its `release` option supplies the
+choice number and its label appears in the promise. With conditional voting, an
+explicit false input and a passing safety check on that same result can replace the
+vote. A failed safety check requires a person. After a successful merge, the
+confirmation promise requires a deployment check followed by an independent tester's
+approval on that exact result before Done. Both gates spend the same repair budget.
+The result claim identifies an order and what it referred to. The contents of a
+merge and where it runs require separate evidence.
 The rank bounds answers and orders. It puts no limit on waiting time.
 
 ## Format 1
@@ -92,8 +102,8 @@ A flag is 0 or 1. Numbers are whole numbers from −9,007,199,254,740,991 to
 the module as `Hidden`. A missing optional value occupies its slot as `Absent`.
 
 Pass the state words back unchanged. The [state codec](../../crates/guild-contract-kit/src/state.rs)
-stores rounds used, round limit and phase number. Deciding and Merging append a subject.
-Checking appends the subject, check or zero, first review, second review or zero and
+stores rounds used, round limit and phase number. Weighing, Deciding and Merging append a subject.
+Checking and Confirming append the subject, check or zero, first review, second review or zero and
 three marks in that order. A mark is 0 pending, 1 no, 2 pass or 3 plus the approving
 principal number. Other phases append nothing. The generated outline maps phase numbers
 to these payloads.
@@ -118,17 +128,21 @@ test acceptance and pin the tag values.
 - **Turn.** Before acting, call [`validate::check_turn`](../../crates/guild-contract-kit/src/validate.rs)
   with step rules in outline order, the new state's steps, limits, prior orders,
   accepted answers and new orders. It checks step, kind, role, answered dependencies,
-  successful subjects, total and concurrent counts and a nonempty frontier. A decision
-  and work cannot be pending together. Checks and reviews can stay open. Decisions and
-  Done name the latest successful work in answer order. Stopped has no result. An end
-  stands alone, with nothing pending and no later turns.
+  subjects, total and concurrent counts and a nonempty frontier. Issue a decision
+  only when nothing else is open. Issue nothing else with it or while it is open.
+  Votes and Done name the latest successful work in answer order. For a decision
+  without a release use `StepRule::Escalate`. It can also name a failed order if no
+  successful work followed the failure. Stopped has no result. An end stands alone,
+  with nothing pending and no later turns.
 - **Delivery.** Before every `next`, call `validate::check_answer` on prior orders and
   events, the candidate event and `validate::AnswerFacts`. It checks the issued count,
   a pending order, answer kind and subject, output validity and membership for work,
   command, runner, exit and target for a pass, identity for reviews and decisions,
   exclusions and target for approval, and the choice and target for a vote.
-  Even a failed decision needs the latest subject. Verus proves equivalence to the
-  model's answer rule for the same host facts.
+  Use `AnswerFacts::Escalate` for a decision without a release. For a failed
+  subject, compare the target with the immutable record of the failure.
+  Even a failed decision must refer to an eligible subject. Verus proves equivalence
+  to the model's answer rule for the same host facts.
 - **Evidence.** Authenticate answers. Project facts from the pinned order and outline,
   including output validation, option count and whether the role requires a person.
   Supply actual membership, person status, the bound and actual runner and command,

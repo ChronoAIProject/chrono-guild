@@ -62,7 +62,7 @@ and a distinct step for each purpose. The builder binds `ids()` by phase and ste
 | Asking | Decide, `ask`, without a release option |
 | Done, Stopped | No steps |
 
-Code uses all nine phases, issues the review step twice per gate and needs room for 20 orders,
+Code without confirmation uses these nine phases, issues the review step twice per gate and needs room for 20 orders,
 three at once. Text omits Planning and Merging, with eight orders and one at a time.
 Only declared phases have a number. Use a wildcard for the remaining cases in a match.
 Other state names give variants such as `State3`. Mark the people who answer decisions
@@ -73,11 +73,12 @@ and `ids().yes` in the vote proof. Zero means the decision has no release option
 Only a vote with a release option can support `// promise person_said_yes`.
 No reviewer whose approval counts made or repaired an earlier version.
 The gate in `// promise on_red` must agree with the answers recorded for its batch.
+A negative check or review still counts if the phase stayed in Building.
 Refusal and escalation lead to Stopped with just
 `Order::End { outcome: Outcome::Stopped, of: None }`.
 
 An outline can include other work steps. If it does, only the library promises
-`outline`, `// promise start_order`, `frontier` and `progress` remain available. The other seven
+`outline`, `// promise start_order`, `frontier` and `progress` remain available. The other promises
 depend on identifying every work step as planning, making, repairing or merging.
 
 Follow the imports and attributes in [contract.rs](../contracts/builder/tests/small/contract.rs).
@@ -105,14 +106,41 @@ The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before
   triggers, assertions, `reveal` and `hide`. Use ordinary proof blocks without selecting a prover.
   The parser checks proof bodies and attributes too. Verus and Rust must still accept the file.
 
+## Confirm a merge
+
+The [confirmation example](../contracts/builder/tests/confirm/contract.rs) adds two phases.
+Its [outline](../contracts/builder/tests/confirm/outline.json) allows three orders at once.
+Always send `test` and both reviews together on the same version. Wait for all three
+answers, including failures, before repairing with all the findings.
+
+Choose one vote promise. With `// promise person_said_yes`, send a green gate to Deciding.
+With `// promise person_where_needed`, declare a required `yes_no` input named
+**ask_before_merge**. A true value also goes straight to Deciding. A false value
+goes to `Weighing(OrderNo)` for the `safe` command on that version. A pass allows
+the merge. Any other answer, including failure to run, goes to Deciding.
+
+Add `// promise confirmed`. After a successful merge, `Confirming(Gate)` orders
+the `deployed` check, then a tester review only on a pass. Exclude makers and repairers
+in the tester role's `never`. Both answers must be green on the merged result for
+Done to name it. A negative answer sends the merge and its findings to Repairing.
+The next version starts with a fresh parallel gate. Ask for help when a work step,
+deployment check or tester cannot finish, or no repair remains.
+
+Set `limits.steps` to `12 + 9 * repairs`. For three repairs use 39 and `rounds(3)`.
+The builder derives `ids().repairs` by subtracting 12 and dividing by 9, rounding down.
+Both gates draw from this count. One plan, four attempts of up to nine orders,
+an escalation and an end can use all 39.
+
 ## Make a promise
 
 The builder always checks `claim_outline(model(), ids(), r, i)` first, even without
 `// promise outline`. Supply a public proof named `outline` as in the
 [small example](../contracts/builder/tests/small/contract.rs) if the generated check
 needs help. Prove the actual state, orders, roles, references and limits for every turn.
-A pending decision can share a turn with checks or reviews, never with work.
-Both a decision and Done name the latest successful work in answer order.
+Wait for every open order before issuing a decision. Send it alone and wait for its answer.
+A vote and Done name the latest successful work in answer order. A decision without
+a release may also name a failed order if no successful work followed it.
+List every state change, including a move to Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 
@@ -134,7 +162,7 @@ pub proof fn start_order(r: Trace, i: int)
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
 sentence and a predicate. The builder takes the sentence from there, inserting the exact
-release label for `// promise person_said_yes`. It generates a separate proof that calls the matching
+release label for either vote promise. It generates a separate proof that calls the matching
 public lemma and must establish the library predicate for every valid history and turn.
 A narrower precondition or weaker conclusion can fail that check. A missing lemma or
 one without a postcondition leaves the promise unproven. Only code can promise `// promise test_before_merge`.

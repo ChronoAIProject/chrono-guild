@@ -4,7 +4,7 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 verus! {
-use crate::outline::{Phase, State};
+use crate::outline::{Phase, State, confirming_phase, weighing_phase};
 use crate::validate::{StepRule, valid_batch};
 
 pub enum Principal { Actor(int), Owner(int) }
@@ -112,6 +112,17 @@ pub open spec fn fits(m: Model, h: Facts, o: Order, e: Event) -> bool {
 	}
 }
 
+pub open spec fn latest_result(p: Seq<Event>, q: OrderNo) -> bool {
+	crate::validate::latest_work(p, q)
+}
+
+pub proof fn retain_result(p: Seq<Event>, e: Event, q: OrderNo)
+	requires latest_result(p, q), !(e.what is Worked),
+	ensures latest_result(p.push(e), q),
+{
+	crate::validate::keep_subject(p, e, q, false);
+}
+
 pub open spec fn decision_target(h: Facts, p: Seq<Event>, of: OrderNo, q: OrderNo) -> bool {
 	&&& (h.target)(q) == (h.result)(of)
 	&&& crate::validate::latest_work(p, of)
@@ -122,7 +133,10 @@ pub open spec fn answers(m: Model, h: Facts, o: Seq<Order>, p: Seq<Event>, e: Ev
 	&&& e.issued == o.len()
 	&&& pending(o, p, q)
 	&&& fits(m, h, o[q - 1], e)
-	&&& o[q - 1] matches Order::Decide { of, .. } ==> decision_target(h, p, of, e.order)
+	&&& o[q - 1] matches Order::Decide { step, of, .. } ==> {
+		&&& (h.target)(e.order) == (h.result)(of)
+		&&& crate::validate::recent(p, of, (m.release_choice)(step) == 0)
+	}
 }
 
 pub open spec fn edge(m: Model, r: Trace, i: int) -> bool {
@@ -194,6 +208,13 @@ pub proof fn received_prefix(m: Model, r: Trace, i: int)
 
 pub struct Ids {
 	pub code: bool,
+	pub confirm: bool,
+	pub conditional: bool,
+	pub repairs: u32,
+	pub ask_before_merge: u32,
+	pub safe: Step,
+	pub deployed: Step,
+	pub tester: (Step, Role),
 	pub plan: (Step, Role),
 	pub make: (Step, Role),
 	pub fix: (Step, Role),
@@ -362,8 +383,134 @@ pub open spec fn checked(m: Model, d: Ids, r: Trace, i: int, b: Batch) -> bool {
 	&&& (h.exit)(q) == 0 && (h.target)(q) == (h.result)(b.of)
 }
 
+// The safety check is a separate decision about one already reviewed
+// subject. Only an explicit false input can take the automatic branch.
+pub open spec fn vote_required(d: Ids, n: Needs) -> bool {
+	!d.conditional || !(1 <= d.ask_before_merge <= n.values.len()
+		&& n.values@[d.ask_before_merge - 1] == Val::Flag(false))
+}
+
+pub open spec fn passed_on(m: Model, h: Facts, step: Step, of: OrderNo, e: Event) -> bool {
+	let c = (m.command)(step);
+	let q = e.order;
+	&&& e.what == What::Checked { of, passed: true }
+	&&& (h.ran)(q) == c && (h.actor)(q) == (h.bound)(c)
+	&&& (h.exit)(q) == 0 && (h.target)(q) == (h.result)(of)
+}
+
+pub open spec fn merge_permission(m: Model, d: Ids, r: Trace, i: int, q: OrderNo) -> bool {
+	let e = r.e[i - 1];
+	let t = r.t[i - 1];
+	let o = sent(r.t, i);
+	&&& i > 0 && 1 <= q.0 <= o.len()
+	&&& (job(o[q.0 - 1], d.make) || job(o[q.0 - 1], d.fix))
+	&&& crate::validate::latest_work(r.e.take(i), q)
+	&&& e.order.0 == o.len()
+	&&& if t.state.phase == Phase::Deciding(q) {
+		&&& t.orders@ == seq![question(d.vote, q)]
+		&&& e.what matches What::Decided { choice, .. } && choice == d.yes
+		&&& (r.h.target)(e.order) == (r.h.result)(q)
+		&&& r.h.people.contains((r.h.actor)(e.order))
+	} else {
+		&&& !vote_required(d, r.n)
+		&&& weighing_phase(t.state.phase) == Some(q)
+		&&& t.orders@ == seq![Order::Check { step: d.safe, of: q }]
+		&&& passed_on(m, r.h, d.safe, q, e)
+	}
+}
+
+// promise person_where_needed Before each merge a person chose “{release}” for the latest change, or the safe check passed on that change and the run did not require a vote.
+pub open spec fn claim_person_where_needed(m: Model, d: Ids, r: Trace, i: int) -> bool {
+	let a = r.t[i].orders@;
+	&&& d.code && d.confirm && d.conditional
+	&&& d.yes != 0 && d.yes == (m.release_choice)(d.vote.0) && (m.choice)(d.vote.0, d.yes)
+	&&& forall|j: int| 0 <= j < a.len() && job(#[trigger] a[j], d.merge) ==>
+		exists|q: OrderNo| #[trigger] uses(d, a[j], q) && merge_permission(m, d, r, i, q)
+}
+
+// The deployment check and trial are sequential. Their order numbers and
+// subjects come from the actual turns immediately after the merge.
+pub open spec fn deployment(d: Ids, r: Trace, u: int, b: Batch) -> bool {
+	let e = r.e[u - 1];
+	let t = r.t[u];
+	&&& 0 < u && e.what is Worked && e.order == b.of
+	&&& job(sent(r.t, u)[e.order.0 - 1], d.merge)
+	&&& e.order.0 == sent(r.t, u).len()
+	&&& b.test is Some && (b.test->0).0 == e.order.0 + 1
+	&&& b.first.0 == e.order.0 + 2 && b.second is None
+	&&& confirming_phase(t.state.phase) == Some(blank(b))
+	&&& t.orders@ == seq![Order::Check { step: d.deployed, of: b.of }]
+}
+
+pub open spec fn trial(m: Model, d: Ids, r: Trace, u: int, b: Batch) -> bool {
+	let e = r.e[u - 1];
+	let t = r.t[u];
+	&&& u >= 2 && deployment(d, r, u - 1, b)
+	&&& Some(e.order) == b.test && passed_on(m, r.h, d.deployed, b.of, e)
+	&&& confirming_phase(t.state.phase) == Some(put(blank(b), e))
+	&&& t.orders@ == seq![Order::Review { step: d.tester.0, role: d.tester.1, of: b.of }]
+}
+
+pub open spec fn independent_tester(m: Model, d: Ids, r: Trace, i: int, q: OrderNo) -> bool {
+	let v = d.tester.1;
+	let a = (r.h.actor)(q);
+	&&& (m.excludes)(v, d.make.1) && (m.excludes)(v, d.fix.1)
+	&&& forall|j: int| 0 <= j < i && #[trigger] made(d, r, j) ==>
+		who(m, r.h, v, (r.h.actor)(r.e[j].order)) != who(m, r.h, v, a)
+}
+
+pub open spec fn confirmation(m: Model, d: Ids, r: Trace, i: int, q: OrderNo) -> bool {
+	let e = r.e[i - 1];
+	&&& i >= 3 && crate::validate::latest_work(r.e.take(i), q)
+	&&& exists|b: Batch| #[trigger] trial(m, d, r, i - 1, b) && b.of == q && b.first == e.order
+	&&& e.what matches What::Reviewed { of, approved, by } && of == q && approved
+		&& valid_by(m, r.h, d.tester.1, (r.h.actor)(e.order), by)
+	&&& (r.h.target)(e.order) == (r.h.result)(q)
+	&&& independent_tester(m, d, r, i, e.order)
+}
+
+// promise confirmed Done names the latest successful merge. The deployment check passed and an independent tester approved that exact result.
+pub open spec fn claim_confirmed(m: Model, d: Ids, r: Trace, i: int) -> bool {
+	let t = r.t[i];
+	let a = t.orders@;
+	&&& d.code && d.confirm
+	&&& (t.state.phase is Done || exists|j: int| 0 <= j < a.len()
+		&& (#[trigger] a[j] matches Order::End { outcome: Outcome::Done, .. })) ==> {
+		&&& t.state.phase is Done && a.len() == 1
+		&&& a[0] matches Order::End { outcome: Outcome::Done, of: Some(q) } && confirmation(m, d, r, i, q)
+	}
+}
+
+pub open spec fn confirmation_repair(m: Model, d: Ids, r: Trace, i: int, after: Seq<OrderNo>) -> bool {
+	let e = r.e[i - 1];
+	i >= 2 && exists|b: Batch| #![trigger deployment(d, r, i - 1, b)] #![trigger trial(m, d, r, i - 1, b)] {
+		&&& crate::validate::latest_work(r.e.take(i), b.of)
+		&&& (deployment(d, r, i - 1, b) && b.test == Some(e.order)
+			&& e.what == What::Checked { of: b.of, passed: false }
+			&& after == seq![b.of, e.order])
+			|| (trial(m, d, r, i - 1, b) && b.first == e.order
+				&& (e.what matches What::Reviewed { of, approved, .. } && of == b.of && !approved)
+				&& after == seq![b.of, b.test->0, b.first])
+	}
+}
+
+pub open spec fn confirm_rank(d: Ids, s: State) -> int {
+	let n = 9 * (d.repairs - s.rounds.used);
+	match s.phase {
+		Phase::Planning => n + 11,
+		Phase::Building | Phase::Repairing => n + 10,
+		Phase::Checking(g) => n + 6 + left(g.t) + left(g.a) + left(g.z),
+		Phase::Deciding(_) => n + 5,
+		Phase::Merging(_) => n + 4,
+		Phase::Asking => 1,
+		_ => if weighing_phase(s.phase) is Some { n + 6 }
+			else if let Some(g) = confirming_phase(s.phase) { n + 2 + left(g.t) }
+			else { 0 },
+	}
+}
+
 pub open spec fn rank(d: Ids, s: State) -> int {
-	if d.code { code_rank(s) } else { text_rank(s) }
+	if d.confirm { confirm_rank(d, s) } else if d.code { code_rank(s) } else { text_rank(s) }
 }
 
 pub open spec fn stopped_turn(t: Turn<State>) -> bool {
@@ -388,7 +535,8 @@ pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
 			StepRule::Work(role) => (m.declared)(step, 1, role),
 			StepRule::Check => (m.declared)(step, 2, Role(0)),
 			StepRule::Review(role) => (m.declared)(step, 3, role),
-			StepRule::Decide(role) => (m.declared)(step, 4, role),
+			StepRule::Decide(role) => (m.declared)(step, 4, role) && (m.release_choice)(step) != 0,
+			StepRule::Escalate(role) => (m.declared)(step, 4, role) && (m.release_choice)(step) == 0,
 		}
 	};
 	&&& phase > 0
@@ -424,48 +572,86 @@ pub open spec fn claim_fresh_gate(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	&&& i > 0 && made(d, r, i - 1) ==>
 		exists|b: Batch| #[trigger] batch(d, r, i, b)
 			&& s.phase == Phase::Checking(blank(b))
+	&&& d.confirm && i > 0 && p.last().what is Worked
+		&& job(sent(r.t, i)[p.last().order.0 - 1], d.merge) ==>
+		exists|b: Batch| #[trigger] deployment(d, r, i, b)
+	&&& d.confirm ==> (confirming_phase(s.phase) matches Some(g) ==> {
+		&&& crate::validate::latest_work(p, g.b.of)
+		&&& deployment(d, r, i, g.b) || trial(m, d, r, i, g.b)
+	})
 	&&& s.phase matches Phase::Checking(g) ==> {
 		&&& exists|u: int| 0 < u <= i && #[trigger] batch(d, r, u, g.b)
 		&&& latest(d, r, i, g.b.of)
+		&&& d.confirm ==> crate::validate::latest_work(p, g.b.of)
 		&&& g == fold_gate(g.b, p) && !complete(g)
 	}
 }
 
+// confirming repairs Each repair uses all findings from its failed gate. Both gates share a limit of {repairs} repairs.
 // promise repairs Each repair uses the subject and all findings from a failed gate. Code has at most three repairs and text at most two.
 pub open spec fn claim_repairs(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	let s = r.t[i].state;
 	let z = s.rounds;
 	let o = sent(r.t, i + 1);
-	let cap = if d.code { 3int } else { 2int };
+	let cap = if d.confirm { d.repairs as int } else if d.code { 3int } else { 2int };
 	&&& z.limit == cap && z.used == count(o, d.fix) && z.used <= cap
 	&&& forall|j: int| 0 <= j < a.len() && job(#[trigger] a[j], d.fix) ==>
-		a.len() == 1 && exists|b: Batch| #[trigger] red(d, r, i, b)
-		&& (a[j] matches Order::Work { after, .. } && after@ == findings(d, b))
+		a.len() == 1 && (a[j] matches Order::Work { after, .. } && (
+			(exists|b: Batch| #[trigger] red(d, r, i, b) && after@ == findings(d, b)
+				&& (!d.confirm || crate::validate::latest_work(r.e.take(i), b.of)))
+			|| (d.confirm && confirmation_repair(m, d, r, i, after@))))
 }
 
+// Recover the gate from the issued batch and the delivered answers. A
+// phase can report those marks, but cannot decide which answers count.
+pub open spec fn gate_response(d: Ids, r: Trace, i: int, b: Batch) -> bool {
+	let old = r.t[i - 1].state;
+	let a = r.t[i].orders@;
+	let s = r.t[i].state;
+	let p = r.e.take(i);
+	let q = p.last().order;
+	let x = fold_gate(b, p);
+	let cap = if d.confirm { d.repairs as int } else if d.code { 3int } else { 2int };
+	&&& b.test == Some(q) || b.first == q || b.second == Some(q)
+	&&& old.phase matches Phase::Checking(g) ==> g == fold_gate(b, p.drop_last())
+	&&& live(d, r, i, b)
+	&&& !complete(fold_gate(b, p.drop_last()))
+	&&& !complete(x) ==> a.len() == 0 && s.phase == Phase::Checking(x)
+	&&& ready(x) ==> if d.confirm && !vote_required(d, r.n) {
+		a == seq![Order::Check { step: d.safe, of: b.of }] && weighing_phase(s.phase) == Some(b.of)
+	} else { a == seq![question(d.vote, b.of)] && s.phase == Phase::Deciding(b.of) }
+	&&& complete(x) && !ready(x) ==> if old.rounds.used < cap {
+		a.len() == 1 && job(a[0], d.fix) && s.phase is Repairing
+	} else { a == seq![question(d.ask, b.of)] && s.phase is Asking }
+}
+
+// confirming on_red The gate waits for all answers. A red gate repairs or asks for help. A green gate follows the vote policy. Refusal or escalation stops the run.
 // promise on_red A partial gate waits, a failed gate repairs or asks a person, and a passing gate asks for a vote. Refusal or escalation stops the run.
 pub open spec fn claim_on_red(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	let s = r.t[i].state;
 	let p = r.e.take(i);
-	let cap = if d.code { 3int } else { 2int };
+	let cap = if d.confirm { d.repairs as int } else if d.code { 3int } else { 2int };
 	let done = s.phase is Done;
 	let stop = stopped_turn(r.t[i]);
 	&&& (m.human)(d.ask.1)
 	&&& decision_refused(m, r, i) ==> stop
 	&&& i > 0 ==> {
 		let old = r.t[i - 1].state;
-		&&& old.phase matches Phase::Checking(g) ==> {
-			let x = fold_gate(g.b, p);
-			&&& live(d, r, i, g.b)
-			&&& g == fold_gate(g.b, p.drop_last()) && !complete(g)
-			&&& !complete(x) ==> a.len() == 0 && s.phase == Phase::Checking(x)
-			&&& ready(x) ==> a == seq![question(d.vote, x.b.of)]
-				&& s.phase == Phase::Deciding(x.b.of)
-			&&& complete(x) && !ready(x) ==> if old.rounds.used < cap {
-				a.len() == 1 && job(a[0], d.fix) && s.phase is Repairing
-			} else { a == seq![question(d.ask, x.b.of)] && s.phase is Asking }
+		let answered_order = sent(r.t, i)[p.last().order.0 - 1];
+		&&& match answered_order {
+			Order::Check { step, of } if d.confirm && step == d.safe =>
+				weighing_phase(old.phase) == Some(of),
+			Order::Check { step, .. } if d.confirm && step == d.deployed =>
+				confirming_phase(old.phase) is Some,
+			Order::Review { step, .. } if d.confirm && step == d.tester.0 =>
+				confirming_phase(old.phase) is Some,
+			Order::Check { .. } | Order::Review { .. } => match old.phase {
+				Phase::Checking(g) => gate_response(d, r, i, g.b),
+				_ => exists|b: Batch| #[trigger] gate_response(d, r, i, b),
+			},
+			_ => !(old.phase is Checking),
 		}
 		&&& old.phase is Asking ==> stop
 		&&& (sent(r.t, i)[p.last().order.0 - 1] matches Order::Decide { step, role, .. }
@@ -478,8 +664,39 @@ pub open spec fn claim_on_red(m: Model, d: Ids, r: Trace, i: int) -> bool {
 				&& if d.code { s.phase == Phase::Merging(q) } else { done }
 			} else { stop }
 		}
-		&&& old.phase is Merging && p.last().what is Worked ==> done
-		&&& !(old.phase is Checking) && p.last().what is Failed ==> stop
+		&&& if d.confirm {
+			let e = p.last();
+			let prev = r.t[i - 1];
+			let old_order = sent(r.t, i)[e.order.0 - 1];
+			&&& old_order is Work && e.what is Failed ==> a == seq![question(d.ask, e.order)] && s.phase is Asking
+			&&& weighing_phase(old.phase) matches Some(q) ==> {
+				&&& !vote_required(d, r.n)
+				&&& prev.orders@ == seq![Order::Check { step: d.safe, of: q }]
+				&&& e.order.0 == sent(r.t, i).len()
+				&&& if passed_on(m, r.h, d.safe, q, e) {
+					s.phase == Phase::Merging(q) && a.len() == 1 && uses(d, a[0], q)
+				} else { s.phase == Phase::Deciding(q) && a == seq![question(d.vote, q)] }
+			}
+			&&& old.phase is Merging && e.what is Worked ==>
+				exists|b: Batch| #[trigger] deployment(d, r, i, b)
+			&&& confirming_phase(old.phase) matches Some(g) ==> {
+				let b = g.b;
+				&&& deployment(d, r, i - 1, b) || trial(m, d, r, i - 1, b)
+				&&& e.order.0 == sent(r.t, i).len()
+				&&& if e.what is Failed {
+					s.phase is Asking && a == seq![question(d.ask, b.of)]
+				} else if e.what is Checked && passed_on(m, r.h, d.deployed, b.of, e) {
+					trial(m, d, r, i, b)
+				} else if e.what matches What::Reviewed { approved, .. } && approved {
+					trial(m, d, r, i - 1, b) && done && a == seq![Order::End { outcome: Outcome::Done, of: Some(b.of) }]
+				} else if old.rounds.used < cap {
+					s.phase is Repairing && a.len() == 1 && job(a[0], d.fix)
+				} else { s.phase is Asking && a == seq![question(d.ask, b.of)] }
+			}
+		} else {
+			&&& old.phase is Merging && p.last().what is Worked ==> done
+			&&& !(answered_order is Check || answered_order is Review) && p.last().what is Failed ==> stop
+		}
 	}
 }
 
@@ -489,8 +706,10 @@ pub open spec fn claim_test_before_merge(m: Model, d: Ids, r: Trace, i: int) -> 
 	&&& forall|j: int| 0 <= j < a.len() && d.code && job(#[trigger] a[j], d.merge)
 		==> exists|b: Batch| #[trigger] live(d, r, i, b)
 			&& uses(d, a[j], b.of) && checked(m, d, r, i, b)
+			&& (!d.confirm || crate::validate::latest_work(r.e.take(i), b.of))
 }
 
+// confirming independent_reviews Each merge needs two distinct eligible reviewers. Done needs an independent tester. No reviewer whose approval counts made or repaired an earlier version.
 // promise independent_reviews Release needs two distinct eligible reviewers for code or one for text. No reviewer whose approval counts made or repaired an earlier version.
 pub open spec fn claim_independent_reviews(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
@@ -498,8 +717,10 @@ pub open spec fn claim_independent_reviews(m: Model, d: Ids, r: Trace, i: int) -
 	let h = r.h;
 	let v = d.review.1;
 	&&& (m.excludes)(v, d.make.1) && (m.excludes)(v, d.fix.1)
+	&&& d.confirm ==> claim_confirmed(m, d, r, i)
 	&&& forall|j: int| 0 <= j < a.len() && release(d, #[trigger] a[j]) ==>
 		exists|b: Batch| #[trigger] live(d, r, i, b) && uses(d, a[j], b.of)
+		&& (!d.confirm || crate::validate::latest_work(p, b.of))
 		&& certified(b, p) && approved(m, d, r, i, b.of, b.first)
 		&& (!d.code || (b.second is Some
 			&& approved(m, d, r, i, b.of, b.second->0)
@@ -526,7 +747,8 @@ pub open spec fn claim_right_result(m: Model, d: Ids, r: Trace, i: int) -> bool 
 			let q = of->0;
 			&&& of is Some && done
 			&&& if d.code {
-				&&& i > 0 && p.last().order == q && p.last().what is Worked
+				&&& if d.confirm { crate::validate::latest_work(p, q) }
+					else { i > 0 && p.last().order == q && p.last().what is Worked }
 				&&& exists|x: OrderNo| #[trigger] latest(d, r, i, x)
 					&& uses(d, o[q.0 - 1], x)
 			} else { latest(d, r, i, q) }
@@ -548,11 +770,12 @@ pub open spec fn claim_frontier(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	&&& !end <==> exists|q: int| #[trigger] pending(o, p, q)
 }
 
+// confirming progress Each answer lowers a nonnegative rank. The run takes at most {answers} answers and {orders} orders.
 // promise progress Each answer lowers a nonnegative rank. Code takes at most 19 answers and 20 orders, text at most 7 answers and 8 orders.
 pub open spec fn claim_progress(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let s = r.t[i].state;
 	let o = sent(r.t, i + 1);
-	let lim = if d.code { 19int } else { 7int };
+	let lim = if d.confirm { 11 + 9 * d.repairs } else if d.code { 19int } else { 7int };
 	let done = s.phase is Done;
 	let stop = s.phase is Stopped;
 	let end = done || stop;
@@ -570,7 +793,8 @@ pub open spec fn goals(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	&&& claim_on_red(m, d, r, i)
 	&&& claim_test_before_merge(m, d, r, i)
 	&&& claim_independent_reviews(m, d, r, i)
-	&&& claim_person_said_yes(m, d, r, i)
+	&&& if d.conditional { claim_person_where_needed(m, d, r, i) } else { claim_person_said_yes(m, d, r, i) }
+	&&& d.confirm ==> claim_confirmed(m, d, r, i)
 	&&& claim_right_result(m, d, r, i)
 	&&& claim_frontier(m, d, r, i)
 	&&& claim_progress(m, d, r, i)

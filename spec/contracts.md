@@ -35,7 +35,7 @@ The subject of `contract.changed` is the contract id. Its data gives the revisio
 
 `startContract` creates a work item for a run of an approved version. Supply the inputs in `needs`. Contract numbers must be whole numbers from −9,007,199,254,740,991 to 9,007,199,254,740,991. An error in one input points to `/needs/<name>`. The caller needs permission to create work. The run is a root of its own: `originator_subject`, `creator_ref` and `follows_id` have the same rules as in `createWorkItem`, and `Acting-Run` is refused.
 
-A decision names the latest successful work result. While it is open, checks and reviews can continue but work cannot. Only the `release` choice lets work continue. Any other answer stops the run. A successful end adopts the latest successful work in answer order. The evidence of a check gives the full id of the commit that the command ended on. A check that was ordered for a commit passes only if both are the same.
+A decision stands alone. Finish all open orders before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. Only the `release` choice lets work continue. Any other answer stops the run. A successful end adopts the latest successful work in answer order. The evidence of a check gives the full id of the commit that the command ended on. A check that was ordered for a commit passes only if both are the same.
 
 The run item carries `contract`. Each step is a child work item with `step` pointing back to the run item. When a question has `closed` set to true, the answer must equal one of its choices. A question without that field still accepts free text.
 
@@ -70,7 +70,7 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
   {
     "number": 1,
     "prev": "0000000000000000000000000000000000000000000000000000000000000000",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "started",
     "at": "2026-12-31T12:00:00.123Z",
     "body": {
@@ -78,7 +78,7 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
         "approved_at": "2026-12-31T11:59:00Z",
         "approved_by": "mem_01kd2yq6v8w3x5z7a9b1c2d3e4",
         "checks": {},
-        "hash": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+        "hash": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
         "revision": 1,
         "roles": {
           "reader": {
@@ -112,13 +112,13 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "needs": "AQAAAAAAAAABAAAAAAAAAAMAAAAAAAAA",
       "version": 1
     },
-    "body_sha256": "7b7ee520fad5347bf8433f220cac7fcfbf6cd0ac2965acbadcdbf6967096189c",
-    "hash": "49e029c8378f1a140b46d784b8abc2cbde72057863d6d639c5252b41995680e8"
+    "body_sha256": "2ca39dd67f360fc61672c7863516ca23e7725d397a5906240dd931b122059af4",
+    "hash": "f450e2885319c43fc55ab4905837d5cc15cea38c08566347c9dbd660f3f2f4b0"
   },
   {
     "number": 2,
-    "prev": "49e029c8378f1a140b46d784b8abc2cbde72057863d6d639c5252b41995680e8",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "f450e2885319c43fc55ab4905837d5cc15cea38c08566347c9dbd660f3f2f4b0",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:01.123Z",
     "body": {
@@ -127,12 +127,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA=="
     },
     "body_sha256": "c3f648468d053361635ba79acd894b1365d8795b6ea9c98f6ba95b7b7762abd8",
-    "hash": "af2b9ab81fdc7715dd18b93e24b6b3dfced041841d381ad50fab5ad6c51a805f"
+    "hash": "ca79246e39036bbbb239e14f67bb79d2e09d5998fe942e45966e8f899dc06d08"
   },
   {
     "number": 3,
-    "prev": "af2b9ab81fdc7715dd18b93e24b6b3dfced041841d381ad50fab5ad6c51a805f",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "ca79246e39036bbbb239e14f67bb79d2e09d5998fe942e45966e8f899dc06d08",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:02.123Z",
     "body": {
@@ -140,12 +140,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "order": 1
     },
     "body_sha256": "c726d1cf6e913c18387875ebcc0682f73a70d3e59e6d1146b1f698c3b805b2d8",
-    "hash": "0cf34e65f78043d4476b3b89912ef713c2b1d0d02c8c2aa33f905cf30f7342f1"
+    "hash": "2636d215258f40a041a3f032be51d245f9662029415e34d45ebc29f11ad963b2"
   },
   {
     "number": 4,
-    "prev": "0cf34e65f78043d4476b3b89912ef713c2b1d0d02c8c2aa33f905cf30f7342f1",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "2636d215258f40a041a3f032be51d245f9662029415e34d45ebc29f11ad963b2",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:03.123Z",
     "body": {
@@ -154,12 +154,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
     "body_sha256": "3eda38dde02c4eac766248716d08e54be7c04b07d1e49b0f5128891dd3bd14ef",
-    "hash": "0847b7a8144e2ad3db87246548e3d0d9fb7056c252966727040033e9b038749d"
+    "hash": "72d00c12e0f0c9617821ef0bda23d917a3fc53df82068c3cad948ce958839650"
   },
   {
     "number": 5,
-    "prev": "0847b7a8144e2ad3db87246548e3d0d9fb7056c252966727040033e9b038749d",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "72d00c12e0f0c9617821ef0bda23d917a3fc53df82068c3cad948ce958839650",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:04.123Z",
     "body": {
@@ -167,12 +167,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "order": 2
     },
     "body_sha256": "2271f2cc0cd407e4ec88d3a6afd97d75347546a649664dc889f6f115f5806011",
-    "hash": "acb311adfe27aeaa89fb006a93a3abbedcd2a6216ddd388be30dd3fc12f5ba6b"
+    "hash": "fb3378405bc8f40cf7fe09227e2377d476e217264de00cce32e8101eeb691038"
   },
   {
     "number": 6,
-    "prev": "acb311adfe27aeaa89fb006a93a3abbedcd2a6216ddd388be30dd3fc12f5ba6b",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "fb3378405bc8f40cf7fe09227e2377d476e217264de00cce32e8101eeb691038",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:05.123Z",
     "body": {
@@ -181,12 +181,12 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAA=="
     },
     "body_sha256": "1e30478edd185b0b4d5d1c1d16c2dd275f42b8e6311295cc32b58a7423b14614",
-    "hash": "be19be3b720993700fb83bd23fd0b25edf70876ab7ea65581940f8ba473712df"
+    "hash": "fb3ee4b8a1800b81f4a1d8bbe39c1b34248fc78645f43d61f5e2791ef34cb861"
   },
   {
     "number": 7,
-    "prev": "be19be3b720993700fb83bd23fd0b25edf70876ab7ea65581940f8ba473712df",
-    "contract": "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb",
+    "prev": "fb3ee4b8a1800b81f4a1d8bbe39c1b34248fc78645f43d61f5e2791ef34cb861",
+    "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "ended",
     "at": "2026-12-31T12:00:06.123Z",
     "body": {
@@ -194,7 +194,7 @@ Reviewer 2 approves that result and the last turn adopts it. The bytes and fuel 
       "result_of": 1
     },
     "body_sha256": "affc60ae1a2feec901f2544c4512e2915e0db031c83a49b5a6693c82db459a3d",
-    "hash": "872a80f78415d1d1a8a33e959b33de7a34e1bae62a0244fad0859d4e7b350729"
+    "hash": "9dca82b57699775ace7f9c04f808652493579eec455e8e1efa58b64990e7a7aa"
   }
 ]
 ```

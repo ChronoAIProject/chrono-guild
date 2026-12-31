@@ -37,7 +37,7 @@ fn inputs(o: &Outline, flag: bool) -> (BTreeMap<String, Value>, Needs) {
 	(values, Needs { values: encoded })
 }
 
-fn rules(o: &Outline) -> Vec<StepRule> {
+pub(super) fn rules(o: &Outline) -> Vec<StepRule> {
 	o.steps
 		.iter()
 		.map(|s| {
@@ -46,6 +46,7 @@ fn rules(o: &Outline) -> Vec<StepRule> {
 				StepKind::Work => StepRule::Work(role()),
 				StepKind::Check => StepRule::Check,
 				StepKind::Review => StepRule::Review(role()),
+				StepKind::Decide if s.release.is_none() => StepRule::Escalate(role()),
 				StepKind::Decide => StepRule::Decide(role()),
 				StepKind::Unknown => unreachable!(),
 			}
@@ -109,7 +110,7 @@ fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bo
 
 // Give each order a distinct actor and owner. One runner per command and
 // the order number as the immutable result suffice for both example runs.
-fn evidence(outline: &Outline, orders: &[Order], event: &Event) -> AnswerFacts {
+pub(super) fn evidence(outline: &Outline, orders: &[Order], event: &Event) -> AnswerFacts {
 	let number = event.order.0;
 	let step = |id: Step| &outline.steps[id.0 as usize - 1];
 	let role = |id: Role| &outline.roles[id.0 as usize - 1];
@@ -147,7 +148,12 @@ fn evidence(outline: &Outline, orders: &[Order], event: &Event) -> AnswerFacts {
 			AnswerFacts::Review { identity: identity(r), same_result: true, excluded }
 		}
 		Order::Decide { role: r, step: id, .. } => {
-			AnswerFacts::Decide { identity: identity(r), same_result: true, options: step(id).options.len() as u32 }
+			let options = step(id).options.len() as u32;
+			if step(id).release.is_none() {
+				AnswerFacts::Escalate { identity: identity(r), same_result: true, options }
+			} else {
+				AnswerFacts::Decide { identity: identity(r), same_result: true, options }
+			}
 		}
 		Order::End { .. } => unreachable!(),
 	}
@@ -235,6 +241,7 @@ impl Script<'_> {
 				return Err(problem(PROGRAM, 1, 1, "example exceeds the step limit"));
 			}
 			let limits = TurnLimits { steps: self.outline.limits.steps, at_once: self.outline.limits.at_once };
+			// This also keeps a decision alone until it is answered.
 			if !check_turn(&steps, &phase.steps, limits, &issued, &answers, &orders) {
 				return Err(bad());
 			}

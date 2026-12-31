@@ -405,11 +405,16 @@ fn decisions_freeze_work_in_both_issue_orders() {
 	assert!(!check(&[work()], &[result(1)], &[work(), vote()]));
 	let review = || Order::Review { step: Step(4), role: Role(3), of: OrderNo(1) };
 	let test = || Order::Check { step: Step(3), of: OrderNo(1) };
-	assert!(check(&[work()], &[result(1)], &[vote(), review(), test()]));
+	assert!(!check(&[work()], &[result(1)], &[vote(), review(), test()]));
+	assert!(!check(&[work()], &[result(1)], &[review(), vote()]));
+	assert!(!check(&[work()], &[result(1)], &[vote(), vote()]));
+	assert!(!check(&[work(), test()], &[result(2)], &[vote()]));
+	assert!(!check(&[work(), vote()], &[result(2)], &[test()]));
+	assert!(check(&[work()], &[result(1)], &[test(), review()]));
 	let past = [work(), vote(), review(), test()];
 	let events = [result(1), Event { order: OrderNo(3), issued: 4, what: What::Failed }];
 	assert!(!check(&past, &events, &[work()]));
-	assert!(check(&past, &events, &[review()]));
+	assert!(!check(&past, &events, &[review()]));
 }
 
 #[test]
@@ -534,4 +539,40 @@ fn delivery_checks_the_evidence_before_next() {
 	];
 	assert!(!check_answer(&past, &stale, &vote(2), &decision()));
 	assert!(!check_answer(&past, &stale, &Event { what: What::Failed, ..vote(2) }, &decision()));
+}
+
+#[test]
+fn only_a_stop_only_question_can_cite_a_failure() {
+	use guild_contract_kit::validate::*;
+	let of = OrderNo(1);
+	let work = || Order::Work { step: Step(1), role: Role(1), after: vec![] };
+	let ask = || Order::Decide { step: Step(2), role: Role(2), of };
+	let failed = || Event { order: of, issued: 1, what: What::Failed };
+	let valid = |rule| {
+		check_turn(
+			&[StepRule::Work(Role(1)), rule],
+			&[2],
+			Limits { steps: 3, at_once: 1 },
+			&[work()],
+			&[failed()],
+			&[ask()],
+		)
+	};
+	assert!(valid(StepRule::Escalate(Role(2))));
+	assert!(!valid(StepRule::Decide(Role(2))));
+	let identity = || Identity { by: Who(2), member: true, human: true, person: true };
+	let event = Event { order: OrderNo(2), issued: 2, what: What::Decided { by: Who(2), choice: 1 } };
+	let accepts = |facts| check_answer(&[work(), ask()], &[failed()], &event, &facts);
+	assert!(accepts(AnswerFacts::Escalate { identity: identity(), same_result: true, options: 2 }));
+	assert!(!accepts(AnswerFacts::Decide { identity: identity(), same_result: true, options: 2 }));
+	assert!(!accepts(AnswerFacts::Escalate { identity: identity(), same_result: false, options: 2 }));
+	let worked = Event { order: OrderNo(2), issued: 2, what: What::Worked { values: vec![] } };
+	assert!(!check_turn(
+		&[StepRule::Work(Role(1)), StepRule::Escalate(Role(2))],
+		&[2],
+		Limits { steps: 3, at_once: 1 },
+		&[work(), work()],
+		&[failed(), worked],
+		&[ask()]
+	));
 }

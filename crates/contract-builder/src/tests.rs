@@ -1,3 +1,4 @@
+mod confirm;
 mod inputs;
 
 use std::fs;
@@ -170,7 +171,7 @@ fn built(artifact: Artifact) -> (ContractVersion, Vec<u8>) {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
-	assert_eq!(v.hash, "63d69bf8f85a421ff0a9421e059ae2d5a8284d1144ac5b28fe4e5fdb0f2b2fbb");
+	assert_eq!(v.hash, "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb");
 	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
 	inspect(&wasm);
 	let (again, bytes) = built(example().unwrap());
@@ -181,6 +182,7 @@ fn same_source_same_module_and_two_real_runs() {
 
 	assert_eq!(v.examples, again.examples);
 	replay_guide(&v, &wasm);
+	replay_failed_draft(&v, &wasm);
 	// Even an outline supplied directly, bypassing the source checks, must
 	// not let the example host deliver an impossible approval.
 	let mut invalid = v.outline.clone();
@@ -270,6 +272,8 @@ fn full_outline_and_many_arms() {
 			state.number = n;
 			state.name = format!("State {n}");
 			state.steps = vec![n];
+			// Only the original Building state needs the failed-draft transition.
+			state.next.truncate(1);
 			outline.states.push(state);
 		}
 	}
@@ -761,7 +765,8 @@ fn replay_guide(version: &ContractVersion, wasm: &[u8]) {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
-	let json = JSON.replace(r#""type":"text""#, r#""type":"yes_no""#);
+	let permitted = JSON.replace(r#""type":"text""#, r#""type":"yes_no""#);
+	let json = permitted.replace(r#""next":[{"to":2},{"to":4}]"#, r#""next":[{"to":2}]"#);
 	let rust = RUST.replace("&& response(s, e, t)", "&& (stopped_turn(t) || response(s, e, t))").replace(
 		"    let phase = match",
 		r#"    if n.values.len() > 0 {
@@ -779,7 +784,6 @@ fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
 		"{:?}",
 		v.problems
 	);
-	let permitted = json.replace(r#""next":[{"to":2}]"#, r#""next":[{"to":2},{"to":4}]"#);
 	let (v, _) = built(build(source_dir(&permitted, &rust).path()).unwrap());
 	assert_eq!(v.examples.len(), 2);
 	assert!(v.examples.iter().all(|e| e.needs["draft"] == true));
@@ -854,4 +858,22 @@ pub proof fn start_order"#,
 		"{:?}",
 		v.problems
 	);
+}
+
+fn replay_failed_draft(v: &ContractVersion, wasm: &[u8]) {
+	use guild_contract_kit::{kit::*, state::decode_state, wire::*};
+	use program_engine::{Export, Limits};
+	let engine = Engine::new().unwrap();
+	let module = engine.load(wasm).unwrap();
+	let needs = Needs { values: vec![Val::Hidden] };
+	let call = |export, bytes: Vec<u8>| {
+		decode_turn(&engine.call(&module, export, &bytes, Limits::CONTRACT).unwrap().value).unwrap()
+	};
+	let start = call(Export::Start, encode_start(&needs).unwrap());
+	let e = Event { order: OrderNo(1), issued: 1, what: What::Failed };
+	let end = call(Export::Next, encode_next(&needs, &start.state, &e).unwrap());
+	let from = decode_state(&start.state).unwrap().0;
+	let to = decode_state(&end.state).unwrap().0;
+	assert_eq!(end.orders, [Order::End { outcome: Outcome::Stopped, of: None }]);
+	assert!(v.outline.states[from as usize - 1].next.iter().any(|edge| edge.to == to));
 }

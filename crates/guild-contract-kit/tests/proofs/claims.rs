@@ -11,6 +11,8 @@ use crate::outline::{Phase, State};
 
 spec fn ids(code: bool) -> Ids {
 	Ids {
+		confirm: false, conditional: false, repairs: if code { 3u32 } else { 2u32 },
+		ask_before_merge: 0, safe: Step(0), deployed: Step(0), tester: (Step(0), Role(0)),
 		code, plan: (Step(1), Role(1)), make: (Step(2), Role(1)), fix: (Step(3), Role(1)),
 		merge: (Step(4), Role(1)), test: Step(5), review: (Step(6), Role(2)),
 		vote: (Step(7), Role(3)), ask: (Step(8), Role(3)), yes: 2,
@@ -270,6 +272,100 @@ proof fn repaired_subject(x: Sample, fix: Vec<Order>, reviews: Vec<Order>, vote:
 	assert(!approved(without_exclusions(), d, own, 5, r2.order, pass.order));
 }
 
+proof fn merge_and_trial(x: Sample, flags: Vec<Val>, required: Vec<Val>, safe: Vec<Order>, deployed: Vec<Order>, tester: Vec<Order>)
+	requires
+		shape(true, x), flags@ == seq![Val::Flag(false)], required@ == seq![Val::Flag(true)],
+		safe@ == seq![Order::Check { step: Step(9), of: subject() }],
+		deployed@ == seq![Order::Check { step: Step(10), of: OrderNo(6) }],
+		tester@ == seq![Order::Review { step: Step(11), role: Role(2), of: OrderNo(6) }],
+{
+	let d = Ids {
+		confirm: true, conditional: true, ask_before_merge: 1, safe: Step(9),
+		deployed: Step(10), tester: (Step(11), Role(2)), ..ids(true)
+	};
+	let m = Model {
+		valid: |n: Needs| n.values@ == flags@ || n.values@ == required@,
+		command: |s: Step| s.0,
+		..model()
+	};
+	let vote = Trace { n: Needs { values: required }, ..run(true, x, 2, false, 1) };
+	let h = Facts {
+		filled: vote.h.filled.insert((8int,Role(2))),
+		ran: |q: OrderNo| if q.0 == 2 { 5u32 } else if q.0 == 5 { 9u32 } else { 10u32 },
+		bound: |c: u32| if c == 5 { 2int } else if c == 9 { 5int } else { 7int },
+		target: |q: OrderNo| if q.0 >= 7 { 6int } else { 1int },
+		..vote.h
+	};
+	let q = subject();
+	let merged = OrderNo(6);
+	let b = Batch { of: merged, test: Some(OrderNo(7)), first: OrderNo(8), second: None };
+	let pass = Event { order: OrderNo(5), issued: 5, what: What::Checked { of: q, passed: true } };
+	let merge = Event { order: merged, issued: 6, what: What::Worked { values: x.values } };
+	let live = Event { order: OrderNo(7), issued: 7, what: What::Checked { of: merged, passed: true } };
+	let yes = Event { order: OrderNo(8), issued: 8, what: What::Reviewed { of: merged, approved: true, by: Who(8) } };
+	let r = Trace {
+		n: Needs { values: flags }, h,
+		t: vote.t.update(4, turn(Phase::Weighing(q), 3, safe))
+			.push(turn(Phase::Confirming(blank(b)), 3, deployed))
+			.push(turn(Phase::Confirming(put(blank(b), live)), 3, tester))
+			.push(turn(Phase::Done, 3, x.finish)),
+		e: vote.e.update(4, pass).push(merge).push(live).push(yes),
+	};
+	reveal_with_fuel(sent, 10);
+	assert forall|i: int| 0 <= i < r.e.len() implies #[trigger] edge(m, r, i) by {
+		assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4 || i == 5 || i == 6 || i == 7);
+	}
+	assert(history(m,r));
+	assert(uses(d,x.out@[0],q));
+	assert(r.e.take(5)[0].order == q);
+	assert(latest_result(r.e.take(5),q));
+	assert(merge_permission(m,d,r,5,q));
+	assert(claim_person_where_needed(m,d,r,5));
+	assert(vote.e.take(5)[0].order == q);
+	assert(latest_result(vote.e.take(5),q));
+	assert(merge_permission(m,d,vote,5,q));
+	assert(claim_person_where_needed(m,d,vote,5));
+	let forced = Trace { n: vote.n, ..r };
+	assert(vote_required(d,forced.n));
+	assert(job(forced.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,forced,5,q));
+	assert(!claim_person_where_needed(m,d,forced,5));
+	let failed = Trace { e: r.e.update(4, Event { what: What::Failed, ..pass }), ..r };
+	assert(job(failed.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,failed,5,q));
+	assert(!claim_person_where_needed(m,d,failed,5));
+	assert(!claim_on_red(m,d,failed,5));
+	let wrong = Trace { h: Facts { target: |s: OrderNo| 0int, ..h }, ..r };
+	assert(job(wrong.t[5].orders@[0],d.merge));
+	assert(!merge_permission(m,d,wrong,5,q));
+	assert(!claim_person_where_needed(m,d,wrong,5));
+	assert(!claim_confirmed(m,d,wrong,8));
+	assert(deployment(d,r,6,b));
+	assert(trial(m,d,r,7,b));
+	assert forall|j: int| 0 <= j < 8 && #[trigger] made(d,r,j) implies j == 0 by {}
+	assert(r.e.take(8)[5].order == merged);
+	assert(latest_result(r.e.take(8),merged));
+	assert(independent_tester(m,d,r,8,yes.order));
+	assert(confirmation(m,d,r,8,merged));
+	assert(claim_confirmed(m,d,r,8));
+	let missing = Trace { t: r.t.update(6, r.t[8]), ..r };
+	assert(!claim_confirmed(m,d,missing,6));
+	let failure = Event { what: What::Failed, ..live };
+	let broken = Trace {
+		e: r.e.update(6, failure),
+		t: r.t.update(7, turn(Phase::Confirming(put(blank(b), failure)), 3, tester)), ..r
+	};
+	assert(!claim_confirmed(m,d,broken,8));
+	let denied = Trace { e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: false, by: Who(8) }, ..yes }), ..r };
+	assert(!claim_confirmed(m,d,denied,8));
+	let own = Trace {
+		h: Facts { actor: |a: OrderNo| if a.0 == 8 { 1int } else { a.0 as int }, ..h },
+		e: r.e.update(7, Event { what: What::Reviewed { of: merged, approved: true, by: Who(1) }, ..yes }), ..r
+	};
+	assert(made(d,own,0));
+	assert(!claim_confirmed(m,d,own,8));
+}
+
 proof fn invalid_turns(x: Sample, flags: Vec<Val>, fix: Vec<Order>, stop: Vec<Order>, ask: Vec<Order>)
 	requires shape(false, x), flags@ == seq![Val::Flag(false)], fix@.len() == 1,
 		fix@[0] matches Order::Work { step, role, after } && step == Step(3) && role == Role(1) && after@.len() == 0,
@@ -301,6 +397,28 @@ proof fn invalid_turns(x: Sample, flags: Vec<Val>, fix: Vec<Order>, stop: Vec<Or
 	let no = run(false, x, 1, false, 1);
 	assert(claim_on_red(m, d, Trace { t: no.t.update(3, halt), ..no }, 3));
 	assert(!claim_on_red(m, d, Trace { t: no.t.update(3, turn(Phase::Stopped, 2, x.empty)), ..no }, 3));
+
+	// A review can be permitted in Building. Its answer still counts.
+	let denied = Event { what: What::Reviewed { of: subject(), approved: false, by: Who(2) }, ..yes_vote.e[1] };
+	let ignored = Trace {
+		t: seq![yes_vote.t[0], turn(Phase::Building, 2, x.gate), halt],
+		e: seq![yes_vote.e[0], denied], ..yes_vote
+	};
+	assert(edge(m, ignored, 0));
+	assert(edge(m, ignored, 1));
+	assert forall|j: int| 0 <= j < 2 implies #[trigger] edge(m, ignored, j) by { assert(j == 0 || j == 1); }
+	assert(history(m, ignored));
+	assert(made(d, ignored, 0));
+	assert(batch(d, ignored, 1, slots(false)));
+	reveal_with_fuel(fold_gate, 3);
+	assert(red(d, ignored, 2, slots(false)));
+	assert(!claim_on_red(m, d, ignored, 2));
+	let repaired = Trace { t: ignored.t.update(2, turn(Phase::Repairing, 2, fix)), ..ignored };
+	assert(batch(d, repaired, 1, slots(false)));
+	assert(latest(d, repaired, 2, subject()));
+	assert(red(d, repaired, 2, slots(false)));
+	assert(gate_response(d, repaired, 2, slots(false)));
+	assert(claim_on_red(m, d, repaired, 2));
 
 	// The mark says Yes before the reviewer has answered.
 	let forged = Gate { a: Mark::Yes(Who(2)), ..blank(slots(false)) };
@@ -335,6 +453,10 @@ proof fn overlapping_orders(x: Sample)
 	let r = run(false, x, 2, false, 1);
 	let p = r.e.take(2);
 	let both = x.draft@ + x.gate@ + seq![vote, work];
+	let h = Facts { filled: facts().filled.insert((4int, Role(1))), ..facts() };
+	assert(answers(m, h, x.draft@, seq![], p[0]));
+	assert(answers(m, h, x.draft@ + x.gate@, p.take(1), p[1]));
+	assert(answers(m, h, both, p, worked(4, 4)));
 	assert(pending(both, p, 3));
 	assert(pending(both, p, 4));
 	assert(!crate::validate::frozen(both, p));
@@ -497,6 +619,14 @@ pub fn examples() -> usize {
 	stop.push(Order::End { outcome: Outcome::Stopped, of: None });
 	let mut ask = Vec::new();
 	ask.push(Order::Decide { step: Step(8), role: Role(3), of: OrderNo(1) });
+	let mut required = Vec::new();
+	required.push(Val::Flag(true));
+	let mut safe = Vec::new();
+	safe.push(Order::Check { step: Step(9), of: OrderNo(1) });
+	let mut deployed = Vec::new();
+	deployed.push(Order::Check { step: Step(10), of: OrderNo(6) });
+	let mut tester = Vec::new();
+	tester.push(Order::Review { step: Step(11), role: Role(2), of: OrderNo(6) });
 	let mut finish = Vec::new();
 	finish.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(6)) });
 	#[cfg(verus_only)]
@@ -517,6 +647,11 @@ pub fn examples() -> usize {
 		assert(flags@ =~= seq![Val::Flag(false)]);
 		assert(stop@ =~= seq![stop@[0]]);
 		assert(ask@ =~= seq![ask@[0]]);
+		assert(safe@ =~= seq![safe@[0]]);
+		assert(deployed@ =~= seq![deployed@[0]]);
+		assert(tester@ =~= seq![tester@[0]]);
+		assert(required@ =~= seq![Val::Flag(true)]);
+		merge_and_trial(code, flags, required, safe, deployed, tester);
 		invalid_turns(text, flags, repair, stop, ask);
 		overlapping_orders(text);
 		repaired_subject(text, fix, reviews, final_vote, final_done);
