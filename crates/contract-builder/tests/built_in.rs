@@ -80,7 +80,8 @@ fn build_script_treats_all_as_an_option_only() {
 			fs::copy(Path::new(BUILT_IN).join("write-a-text").join(name), root.join(key).join(name)).unwrap();
 		}
 	}
-	let run = |arg: &str| Command::new(scripts.join("build-builtin.sh")).arg(arg).output().unwrap();
+	// Linux can still count the fresh copy as open for writing, so the shell reads it instead of starting it.
+	let run = |arg: &str| Command::new("sh").arg(scripts.join("build-builtin.sh")).arg(arg).output().unwrap();
 	let outputs = ["contract.wasm", "version.json"];
 	for arg in ["--all", "one"] {
 		let result = run(arg);
