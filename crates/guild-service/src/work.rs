@@ -544,6 +544,13 @@ impl Cx<'_> {
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
 		}
+		if must_keep_holder(&doc.item) && doc.paused_run.is_some() {
+			let holder = doc.item.assignee.as_ref().map(assignee_id);
+			if holder.and_then(|id| doc.continuations.get(id)).is_none_or(String::is_empty) {
+				let why = "The holder did not save a continuation.";
+				return boxed(|| self.go(doc, Cause::PermanentFailure, Some(why.into()))).await;
+			}
+		}
 		let mut holds = Vec::new();
 		for id in &doc.item.blocked_by {
 			let blocker = self.item(id).await?;
@@ -552,7 +559,7 @@ impl Cx<'_> {
 				None | Some(Status::Completed) => {}
 				Some(_) if doc.item.blocker_failed == BlockerFailed::Cancel => {
 					let why = format!("Blocker {} closed without completing.", blocker.item.key);
-					return self.go(doc, Cause::Cancel, Some(why)).await;
+					return boxed(|| self.go(doc, Cause::Cancel, Some(why))).await;
 				}
 				Some(_) => return self.stop(doc, Cause::BlockerFailed, StopReason::BlockerFailed, None).await,
 			}
@@ -640,6 +647,13 @@ impl Cx<'_> {
 			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
+				if must_keep_holder(&doc.item)
+					&& (agent.state == AgentState::Archived
+						|| !self.has_runtime(&agent).await?
+						|| !self.may_do(&agent, doc).await?)
+				{
+					return boxed(|| self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None)).await;
+				}
 				switched_off = !self.is_on(&agent).await?;
 				if !full && (switched_off || agent.active_runs >= agent.max_concurrent_runs) {
 					holds.push(Hold::Capacity);
@@ -752,14 +766,17 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
-		if doc.item.on_failure == OnFailure::End
-			&& let Some(id) = &doc.item.run_id
-			&& matches!(self.run(id).await?.run.state, RunState::Revoked | RunState::Released)
+		if must_keep_holder(&doc.item)
+			&& !matches!(&doc.item.run_id, Some(id) if self.run(id).await?.run.state == RunState::Submitted)
 		{
 			if reason == StopReason::SpendPerRoot {
 				self.hold_tree(doc).await?;
 			}
-			return self.go(doc, Cause::PermanentFailure, detail).await;
+			let note = match cause {
+				Cause::LimitReached => limit_note(reason, detail),
+				_ => detail.unwrap_or_else(|| word(reason)),
+			};
+			return self.go(doc, Cause::PermanentFailure, Some(note)).await;
 		}
 		let person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
 		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
@@ -1418,9 +1435,16 @@ pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 	}
 }
 
+pub fn must_keep_holder(item: &WorkItem) -> bool {
+	item.on_failure == OnFailure::End
+		&& item.fence.is_some()
+		&& item.status != Status::InReview
+		&& open_decision(item).is_none()
+}
+
 pub fn may_replace_run(item: &WorkItem) -> Result<(), Fault> {
-	if item.on_failure == OnFailure::End && item.run_id.is_some() {
-		let why = "An active run cannot be replaced when `on_failure` is `end`.";
+	if must_keep_holder(item) {
+		let why = "After the first claim the holder cannot be replaced when `on_failure` is `end`.";
 		return Err(refuse(ErrorCode::InvalidState, why).is(item.status));
 	}
 	Ok(())
@@ -1651,6 +1675,14 @@ pub async fn create_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 fn nobody(field: &str) -> Fault {
 	Fault::field(field, "is not an active agent or member of this workspace")
+}
+
+fn limit_note(reason: StopReason, detail: Option<String>) -> String {
+	let limit = format!("Reached the `{}` limit.", word(reason));
+	match detail {
+		Some(note) => format!("{limit} {note}"),
+		None => limit,
+	}
 }
 
 pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
@@ -2139,6 +2171,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Party::Agent(id) = &party {
 		own = Some(cx.count_run(id, |active| active + 1).await?);
 	}
+	doc.paused_run = None;
 	doc.item.run_id = Some(run.id.clone());
 	doc.involved.insert(party_id(&party).to_owned());
 	cx.take_step(&mut doc, Cause::Claim, next_work, None).await?;
@@ -2408,7 +2441,8 @@ pub async fn fail_run(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if over == Some(StopReason::SpendPerRoot) {
 			cx.hold_tree(&mut doc).await?;
 		}
-		cx.go(&mut doc, Cause::PermanentFailure, None).await?;
+		let note = over.filter(|_| doc.item.on_failure == OnFailure::End).map(|reason| limit_note(reason, None));
+		cx.go(&mut doc, Cause::PermanentFailure, note).await?;
 	} else if let Some(reason) = over {
 		cx.stop(&mut doc, Cause::LimitReached, reason, None).await?;
 	} else {

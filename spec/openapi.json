@@ -5818,7 +5818,7 @@
           "Work items"
         ],
         "summary": "Assign or reassign a work item",
-        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace an active run. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
+        "description": "The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace the holder of a run or a pause, even after the wait ends. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open. The work item's originator, its department leader, or an admin. A person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -5957,7 +5957,7 @@
           "Work items"
         ],
         "summary": "Refuse an offered work item",
-        "description": "Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. Workspace members and above for themselves, and connected runtimes for an agent.",
+        "description": "Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. After the first claim, declining work with `on_failure` set to `end` fails it permanently. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -7537,7 +7537,7 @@
           "Runs"
         ],
         "summary": "Stop until something happens",
-        "description": "If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds. The run's holder, with the run's fence.",
+        "description": "With `on_failure` set to `end`, only the holder who paused can claim the work again. Without a nonempty `continuation` saved here or in a heartbeat, the item fails when the wait ends. If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds. The run's holder, with the run's fence.",
         "parameters": [
           {
             "name": "workspace_id",

@@ -941,7 +941,7 @@ pub const OPERATIONS: &[Operation] = &[
 	)
 	.may_match()
 	.acting_run()
-	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace an active run. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
+	.notes("The holder of the parent may also call this. While a decision is open it needs a signed-in person, and answers the decision with `reassign`. With `on_failure` set to `end`, the assignment cannot replace the holder of a run or a pause, even after the wait ends. Send the work item's `revision` in `If-Match` to assign only what you saw. If it changed, the decision stays open.")
 	.body(of::<Assign>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState, E::NotIndependent, E::PersonRequired]),
@@ -955,7 +955,7 @@ pub const OPERATIONS: &[Operation] = &[
 		"Refuse an offered work item",
 	)
 	.may_match()
-	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`.")
+	.notes("Only the assignee may decline. That is a person, or an agent that its runtime names in `Acting-As`. After the first claim, declining work with `on_failure` set to `end` fails it permanently.")
 	.body(of::<Decline>)
 	.ok(of::<WorkItem>)
 	.errors(&[E::InvalidState]),
@@ -1098,7 +1098,7 @@ pub const OPERATIONS: &[Operation] = &[
 		.ok(of::<WorkItem>)
 		.errors(&[E::LimitReached, E::OpenChildren]),
 	op("pauseRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/pause", RUNS, A::Holder, R::Key, "Stop until something happens")
-		.notes("If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
+		.notes("With `on_failure` set to `end`, only the holder who paused can claim the work again. Without a nonempty `continuation` saved here or in a heartbeat, the item fails when the wait ends. If the wait is already over, the work item returns to the queue at once. Only from the third short pause in a row does it wait there for 10 seconds.")
 		.body(of::<Pause>)
 		.ok(of::<WorkItem>),
 	op("handOffRun", Post, "/v1/workspaces/{workspace_id}/runs/{run_id}/hand-off", RUNS, A::Holder, R::Key, "Give the work to someone else")

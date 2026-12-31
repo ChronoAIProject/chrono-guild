@@ -34,7 +34,7 @@ const LONGEST_TURN: Duration = Duration::from_secs(2);
 /// How far those that wait for a closed work item have heard of it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Telling {
-	/// The key of the last one that has.
+	/// The key of the last one that has, or empty if none has heard yet.
 	pub after: String,
 	/// Whoever closed it.
 	pub by: Actor,
@@ -64,11 +64,19 @@ impl Cx<'_> {
 		if closed.telling.take().is_some() {
 			self.tx.put(closed).await?;
 		}
-		// Another one that closes in the same transaction may have used up the room. One more does no harm.
-		let room = AT_ONCE.saturating_sub(self.told_waiting).max(1);
-		let waiting = Query::default().is("blocker", closed.item.id.as_str()).after(after).limit(room);
-		let Part { docs, next, .. } = self.tx.find_part::<ItemDoc>(waiting, ENOUGH_BYTES).await?;
-		self.told_waiting += if next.is_some() { AT_ONCE } else { docs.len() };
+		let room = AT_ONCE.saturating_sub(self.told_waiting);
+		let left = ENOUGH_BYTES.saturating_sub(self.waiting_bytes);
+		let waiting = Query::default().is("blocker", closed.item.id.as_str()).after(after.clone());
+		let Part { docs, bytes, next } = if room == 0 || left == 0 {
+			if self.tx.keys_of::<ItemDoc>(waiting.limit(1)).await?.is_empty() {
+				return Ok(());
+			}
+			Part { docs: vec![], bytes: 0, next: Some(after.unwrap_or_default()) }
+		} else {
+			self.tx.find_part::<ItemDoc>(waiting.limit(room), left).await?
+		};
+		self.told_waiting += if next.is_some() { room } else { docs.len() };
+		self.waiting_bytes += bytes;
 		for doc in &docs {
 			self.recheck.insert(crate::store::Doc::key(doc));
 			if closed.item.status == Status::Completed && !doc.item.status.is_terminal() {

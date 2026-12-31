@@ -131,11 +131,13 @@ const GUILD: &str = "Guild";
 const PLANNER: &str = "The originator, the department leader, an admin or the agent that holds the parent";
 const DECIDER: &str = "The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open";
 const REVIEWER: &str = "The reviewer, by answering the review ask";
+const LOST_HOLDER: &str = "Guild when the holder can no longer continue after a pause with `on_failure` set to `end`";
 
 /// Who may take each step, in the order of the published table. `Cancel` and `Reject` are absent. They apply
 /// to every status that is not terminal, so [`transitions`] adds them.
 const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Backlog, Cause::Start, PLANNER),
+	(Status::Backlog, Cause::PermanentFailure, LOST_HOLDER),
 	(
 		Status::Failed,
 		Cause::Start,
@@ -155,7 +157,11 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Queued, Cause::LimitReached, GUILD),
 	(Status::Queued, Cause::Submit, LAST_HOLDER),
 	(Status::Queued, Cause::SubmitForReview, LAST_HOLDER),
-	(Status::Queued, Cause::PermanentFailure, LAST_HOLDER),
+	(
+		Status::Queued,
+		Cause::PermanentFailure,
+		"The latest holder during a workspace stop, or Guild when started work with `on_failure` set to `end` cannot continue",
+	),
 	(Status::Working, Cause::Submit, HOLDER),
 	(Status::Working, Cause::SubmitForReview, HOLDER),
 	(Status::Working, Cause::Pause, HOLDER),
@@ -173,6 +179,7 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Working, Cause::LimitReached, GUILD),
 	(Status::Waiting, Cause::Resume, "Guild when the wait ends, the runtime that paused, or a signed-in person"),
 	(Status::Waiting, Cause::Reassign, DECIDER),
+	(Status::Waiting, Cause::PermanentFailure, LOST_HOLDER),
 	(Status::Waiting, Cause::Approve, "The person who accepts the last result when Guild stopped"),
 	(Status::InReview, Cause::Approve, REVIEWER),
 	(Status::InReview, Cause::RequestChanges, REVIEWER),

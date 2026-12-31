@@ -9,7 +9,7 @@ use crate::{
 	fault::{Fault, refuse},
 	store::Query,
 	teams::Takers,
-	work::passes,
+	work::{must_keep_holder, passes},
 };
 
 /// Who chooses again when nobody does the work.
@@ -201,7 +201,7 @@ impl Cx<'_> {
 			Some(_) => (Cause::Declined, StopReason::Declined),
 			None => (Cause::Unclaimed, StopReason::Unclaimed),
 		};
-		let Some(router) = self.router_for(&doc.item).await? else {
+		let Some(router) = self.router_for(&doc.item).await?.filter(|_| !must_keep_holder(&doc.item)) else {
 			return self.stop(doc, cause, reason, back.declined_reason).await;
 		};
 		doc.item.returns += 1;

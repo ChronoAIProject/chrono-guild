@@ -7,6 +7,7 @@ stateDiagram-v2
 	[*] --> backlog: created with start false
 	[*] --> queued: created
 	backlog --> queued: start
+	backlog --> failed: permanent_failure
 	failed --> queued: start
 	queued --> backlog: shelve
 	queued --> working: claim
@@ -32,6 +33,7 @@ stateDiagram-v2
 	working --> waiting: limit_reached
 	waiting --> queued: resume
 	waiting --> queued: reassign
+	waiting --> failed: permanent_failure
 	waiting --> completed: approve
 	in_review --> completed: approve
 	in_review --> queued: request_changes
@@ -58,6 +60,7 @@ A move that is not in this table answers `invalid_state`.
 | From | Cause | To | Who |
 | --- | --- | --- | --- |
 | `backlog` | `start` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
+| `backlog` | `permanent_failure` | `failed` | Guild when the holder can no longer continue after a pause with `on_failure` set to `end` |
 | `failed` | `start` | `queued` | The originator, the department leader or an admin, as a signed-in person, unless `on_failure` is `end` |
 | `queued` | `shelve` | `backlog` | The originator, the department leader or an admin |
 | `queued` | `claim` | `working` | The assignee, or a member of the assigned `open` department |
@@ -69,7 +72,7 @@ A move that is not in this table answers `invalid_state`.
 | `queued` | `limit_reached` | `waiting` | Guild |
 | `queued` | `submit` | `completed` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
 | `queued` | `submit_for_review` | `in_review` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
-| `queued` | `permanent_failure` | `failed` | The holder of the latest run, if a stop of the workspace ended that run and the stop still lasts |
+| `queued` | `permanent_failure` | `failed` | The latest holder during a workspace stop, or Guild when started work with `on_failure` set to `end` cannot continue |
 | `working` | `submit` | `completed` | The holder, with the current fence |
 | `working` | `submit_for_review` | `in_review` | The holder, with the current fence |
 | `working` | `pause` | `waiting` | The holder, with the current fence |
@@ -83,6 +86,7 @@ A move that is not in this table answers `invalid_state`.
 | `working` | `limit_reached` | `waiting` | Guild |
 | `waiting` | `resume` | `queued` | Guild when the wait ends, the runtime that paused, or a signed-in person |
 | `waiting` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
+| `waiting` | `permanent_failure` | `failed` | Guild when the holder can no longer continue after a pause with `on_failure` set to `end` |
 | `waiting` | `approve` | `completed` | The person who accepts the last result when Guild stopped |
 | `in_review` | `approve` | `completed` | The reviewer, by answering the review ask |
 | `in_review` | `request_changes` | `queued` | The reviewer, by answering the review ask |

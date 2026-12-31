@@ -384,7 +384,7 @@ impl Cx<'_> {
 		if item.item.status.is_terminal() {
 			return Ok(());
 		}
-		if item.item.run_id.is_some() && item.item.on_failure == OnFailure::End {
+		if crate::work::must_keep_holder(&item.item) {
 			return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
 		}
 		let router = self.router_for(&item.item).await?;

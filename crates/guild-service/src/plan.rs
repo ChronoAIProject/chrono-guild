@@ -71,7 +71,18 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let old = doc.item.limits.clone();
 	let item = &mut doc.item;
-	let fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
+	let mut fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
+	if fields.contains(&"on_failure")
+		&& crate::work::must_keep_holder(item)
+		&& let Some(id) = &doc.paused_run
+	{
+		let paused = cx.run(id).await?.run;
+		let holder = Some(assignee_of(&paused.holder));
+		if item.fence == Some(paused.fence) && item.assignee != holder {
+			item.assignee = holder;
+			fields.push("assignee");
+		}
+	}
 	fits(&item.extensions)?;
 	if raises(&old, &item.limits) {
 		cx.need_member(&who)?;

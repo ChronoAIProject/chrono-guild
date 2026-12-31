@@ -120,7 +120,7 @@ A coworker's agent cannot choose your private agent to answer a question. When a
 
 An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
-`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart` or, [with `on_failure` set to `end`](#failures), `permanent_failure`. Its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. Work of a department is offered to the others there. Asks go to the escalation contact. Everything that is still allowed goes on.
+`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart` or, [with `on_failure` set to `end`](#failures), `permanent_failure`. Its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. The department can offer work that still belongs to it to other members. A pause with `on_failure` set to `end` reserves the work for the holder. If that holder loses access, the item fails. Asks go to the escalation contact. Everything that is still allowed goes on.
 
 Only a change of the agent itself does this. A person can stop being in a department, because they or their agent left it, or because their agent was archived or got another owner. They can then no longer start the agents there that have `access` set to `department`. Runs on work that they gave before go on.
 
@@ -155,6 +155,8 @@ An agent can lose `expected_values`, for example when an older version of its ru
 
 ### When nobody takes it
 
+Before the first claim, both failure policies use the rules below. After the first claim, [`on_failure` set to `end`](#failures) makes a decline, an expired offer or the loss of the holder permanent.
+
 Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `unclaimed`.
 
 `unclaimed_until` of the work item is that moment, so a product can say "No agent has taken this yet. If none does by 14:05, somebody else is chosen". It is the time that Guild goes by. A change of `max_unclaimed_seconds` moves it at once. If it is the limit of the workspace, Guild goes through all queued work, which takes less than a second for a short queue and about 5 seconds for 2,000 work items. Until then Guild goes by the old time, and the work item and every list show it. So the change can come between two reads. An [outage](../docs/decisions/0010-database-outage.md) or a stop of the workspace moves it later by its length, and Guild can act a few seconds after it. It is absent whenever this time does not run. That is so for work that is claimed, held by something else, in the backlog, closed, without an assignee, or on offer to people.
@@ -186,7 +188,7 @@ Guild checks blockers when they close and each time the work item enters the que
 
 An agent can remove only a blocker that an agent added.
 
-If very many work items wait for the same one, closing it still answers at once, and they go on part after part. So the last of them can start some seconds after the first. Until its turn comes, such a work item has `blocked` in `holds`, as if the blocker were still open. Then it hears of the end once, like all the others.
+Guild tells dependent items in batches. Items that wait for the same blocker and cancellations that pass down a chain share the same batch. The request handles the first batch. Guild saves where it stopped and carries on in the background. Until its turn comes, an item stays `blocked` as if the blocker were still open. For each cancellation in a chain, the history names the immediate blocker and records who closed the first item.
 
 ## Talk during the work
 
@@ -245,8 +247,10 @@ Both fields are optional on `createWorkItem` and in a trigger's `template`. Both
 **With `end`, the first unsuccessful run closes the item as `failed`.** Guild records the outcome on the run. It makes no further offer and opens no decision. Even a signed-in person gets `invalid_state` from `startWorkItem`.
 
 - This applies to `failRun` regardless of `retryable`, `releaseRun` regardless of `counts`, and a lease that expires. It also applies when Guild revokes a run because the agent or its runtime went away, the workspace stopped, or the holder reached a limit without a result
-- An offer that nobody claims and a decline before a run starts still follow the routing rules. A pause can resume with the saved continuation
-- While a run is active, reassignment, a hand-off and guidance that requests a restart all get `invalid_state`. The holder keeps the run. Even a signed-in person cannot tell from Guild whether the worker has already acted
+- Before the first claim, a decline or an offer that expires still follows the routing rules
+- A pause keeps the same holder. If the work went to a department or role, the holder becomes the named assignee. Save a nonempty `continuation` with a heartbeat or `pauseRun`. When the wait ends, only that holder can claim the work and receive the continuation. Without one, the item fails
+- If the holder goes away, loses access, declines or lets the offer expire after a pause, the item fails. Guild asks neither a leader nor a coordinator to choose a replacement
+- A hand-off and guidance that restarts a run get `invalid_state`. Guild also refuses reassignment during a run, during a pause and while the work waits for the holder to claim it again. Even a signed-in person cannot tell from Guild whether the worker has already acted
 - A reviewer can request changes. That run submitted a result, and the reviewer explicitly asks for another run. The same failure rule applies to that run. A new firing of a schedule creates a separate item
 
 **With `ask`, Guild uses the usual retries and limits.** An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. Until then the work item has `not_before` in `holds`, and its own field `not_before` stays as it was. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
@@ -261,7 +265,7 @@ A pause does not count if a person ended it, by answering or by calling `resumeW
 
 After a pause the work is on offer at once, so that agents that help each other do not wait for Guild. From the third short pause in a row, the offer waits 10 seconds. A pause is short if it counts and lasted less than 60 seconds. A longer pause, or one that a person ended, starts this again. A wait for children never delays the offer.
 
-At `max_returns`, Guild stops and asks a person. This keeps one work item that goes in circles from using up the whole workspace's runs.
+At `max_returns`, Guild stops and asks a person with the default policy. With `end`, a return from a pause at this limit fails the item. This keeps one work item that goes in circles from using up the whole workspace's runs.
 
 ### What is finished
 
@@ -273,7 +277,7 @@ Only `failed` work can start again, as above. `closed_at` is null then, until it
 
 The limits and their defaults are in [Coordination limits](reference/limits.md). The lowest value wins among the workspace, the department and every ancestor. A child can lower a limit and never raise one. Only a signed-in person can raise or remove a limit, or change a review that is already set.
 
-**A limit on one piece of work.** The table shows the default policy. With [`on_failure` set to `end`](#failures), a run that fails, is released or is revoked at a limit fails the item without a decision. A submitted result or a pause still counts as such.
+**A limit on one piece of work.** The table shows the default policy. With [`on_failure` set to `end`](#failures), a limit that stops a run without a result fails the item without a decision. This includes spend reported with `pauseRun` and returns counted when a pause ends. The history records the limit. A submitted result still allows a decision.
 
 | Call | At the limit |
 | --- | --- |
