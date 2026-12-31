@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
@@ -159,6 +159,7 @@ pub struct Need {
 	pub about: Option<String>,
 	/// Only for `choice`.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	#[schemars(length(max = 50), inner(length(min = 1, max = 200)))]
 	pub choices: Vec<String>,
 }
 
@@ -207,7 +208,7 @@ pub struct StepOutline {
 	#[schemars(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
 	pub run: Option<String>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	#[schemars(length(max = 10), inner(length(max = 200)))]
+	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
 	pub options: Vec<String>,
 	/// Only for `decide`: the option that lets the work go on, word for word one of `options`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,7 +282,7 @@ impl JsonSchema for CreateContract {
 			"description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
 			"additionalProperties": false,
 			"properties": {
-				"built_in": { "type": "string", "maxLength": 1_048_576 },
+				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" },
 				"outline": { "type": "string", "maxLength": 32_768 },
 				"source": { "type": "string", "maxLength": 98_304 }
 			}
@@ -295,6 +296,7 @@ pub type PublishContractVersion = CreateContract;
 #[serde(deny_unknown_fields)]
 pub struct StartContract {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
 	pub version: Option<u32>,
 	pub needs: BTreeMap<String, Value>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,6 +311,17 @@ pub struct StartContract {
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 20), inner(length(min = 1, max = 50)))]
 	pub labels: Vec<String>,
+	/// The same rule as in `createWorkItem` for a root.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 128))]
+	pub originator_subject: Option<String>,
+	/// The same rule as in `createWorkItem`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub creator_ref: Option<String>,
+	/// The same rule as in `createWorkItem` for a root.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub follows_id: Option<WorkItemId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -386,6 +399,7 @@ pub struct WorkItemStep {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MoveContractRun {
+	#[schemars(range(min = 1))]
 	pub to_version: u32,
 }
 
@@ -444,7 +458,7 @@ pub struct GraphNode {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ask_id: Option<AskId>,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	#[schemars(length(max = 10), inner(length(max = 200)))]
+	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
 	pub options: Vec<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub subject: Option<NodeSubject>,
@@ -470,7 +484,7 @@ growing_enum!(WaitReason { Blocked, Capacity, Limit, Unrouted, NotBefore, Stoppe
 pub struct NodeSubject {
 	pub of: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
-	#[schemars(regex(pattern = "^[0-9a-f]+$"))]
+	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub digest: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub commit: Option<String>,
@@ -490,9 +504,12 @@ pub enum Evidence {
 		command: String,
 		exit_code: u32,
 		duration_ms: u64,
+		/// Over the raw bytes of standard output and standard error in the order they arrived.
 		#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 		output_sha256: String,
+		/// The full id of the commit that the command ended on. Absent if it ran outside a repository.
 		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
 		commit: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,13 +560,11 @@ pub struct ChainEntry {
 	pub body_sha256: String,
 	#[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
 	pub hash: String,
-	/// Absent after erasure. A JSON null is still a body.
-	#[serde(default, deserialize_with = "present_body", skip_serializing_if = "Option::is_none")]
-	pub body: Option<Value>,
-}
-
-fn present_body<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
-	Value::deserialize(from).map(Some)
+	/// Always an object. Absent only after erasure.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub body: Option<BTreeMap<String, Value>>,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub erased: bool,
 }
 
 growing_enum!(ChainKind { Started, Event, Turn, Moved, Stopped, Continued, Ended });

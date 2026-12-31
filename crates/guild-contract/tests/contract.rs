@@ -26,6 +26,7 @@ use guild_contract::{
 use schemars::{JsonSchema, schema_for};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// Builds a value that a schema allows. `full` includes the optional fields.
 fn sample(schema: &Value, root: &Value, full: bool) -> Value {
@@ -210,8 +211,9 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 			{"name":"writer","about":"Write the result"}],
 		"limits":{"steps":200,"at_once":20,"days":30},
 		"steps":[{"number":1,"kind":"check","name":"Test","role":"writer","run":"test",
-			"gives":[{"name":"count","type":"number","required":true}],"options":["all","some"]}],
-		"states":[{"number":1,"name":"Start","steps":[1],"next":[{"to":1,"when":"again"}]}],
+				"gives":[{"name":"count","type":"number","required":true}]},
+			{"number":2,"kind":"decide","name":"Decide","role":"reader","options":["all","some"],"release":"all"}],
+		"states":[{"number":1,"name":"Start","steps":[1,2],"next":[{"to":1,"when":"again"}]}],
 		"commands":["test"]
 	});
 	let roles = json!({"reader":by});
@@ -256,7 +258,8 @@ fn contract_requests_accept_only_the_declared_fields() {
 	wire::<StartContract>(json!({"needs":{}}));
 	wire::<StartContract>(json!({
 		"version":1,"needs":{"level":"all"},"title":"Test","department_id":"dep_01kd2yq6v8w3x5z7a9b1c2d3e4",
-		"project_id":"prj_01kd2yq6v8w3x5z7a9b1c2d3e4","priority":"high","labels":["test"]
+		"project_id":"prj_01kd2yq6v8w3x5z7a9b1c2d3e4","priority":"high","labels":["test"],
+		"originator_subject":"person","creator_ref":"chat","follows_id":ITEM
 	}));
 	wire::<MoveContractRun>(json!({"to_version":2}));
 	assert!(serde_json::from_value::<ContractQuery>(json!({"extra":1})).is_err());
@@ -266,6 +269,68 @@ fn contract_requests_accept_only_the_declared_fields() {
 		serde_json::from_value::<ApproveContract>(json!({"hash":"ab".repeat(32),"roles":{},"checks":{},"extra":1}))
 			.is_err()
 	);
+}
+
+/// The example in `spec/contracts.md`, computed from its rules alone.
+#[test]
+fn the_guide_example_has_these_hashes() {
+	let guide = include_str!("../../../spec/contracts.md");
+	let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+	let entry: ChainEntry = serde_json::from_str(example).unwrap();
+	let sha = |parts: &[&[u8]]| -> [u8; 32] { Sha256::digest(parts.concat()).into() };
+	let hex = |bytes: [u8; 32]| bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+	let length = |text: &str| (text.len() as u64).to_be_bytes();
+	let (outline, source) = (r#"{"name":"Note"}"#, "// Nothing yet.\n");
+	let contract = sha(&[&length(outline), outline.as_bytes(), &length(source), source.as_bytes()]);
+	assert_eq!(entry.contract, hex(contract));
+	assert_eq!(entry.prev, "0".repeat(64));
+	// These names are ASCII and the values are small, so this text is canonical.
+	let body = serde_json::to_string(&entry.body).unwrap();
+	assert_eq!(body, r#"{"event":"AQ==","order":1}"#);
+	let body = sha(&[body.as_bytes()]);
+	assert_eq!(entry.body_sha256, hex(body));
+	let kind = serde_json::to_value(entry.kind).unwrap();
+	let kind = kind.as_str().unwrap();
+	let at = entry.at.0.as_millisecond() as u64;
+	let hash = sha(&[
+		b"guild-contract-history-1\n",
+		&entry.number.to_be_bytes(),
+		&[0; 32],
+		&contract,
+		&length(kind),
+		kind.as_bytes(),
+		&at.to_be_bytes(),
+		&body,
+	]);
+	assert_eq!(entry.hash, hex(hash));
+}
+
+/// These bounds cannot be raised once a version is out.
+#[test]
+fn contract_requests_have_their_lower_bounds() {
+	let spec = openapi::document();
+	let schema = |name: &str| &spec["components"]["schemas"][name]["properties"];
+	assert_eq!(schema("StartContract")["version"]["minimum"], 1);
+	assert_eq!(schema("MoveContractRun")["to_version"]["minimum"], 1);
+	assert_eq!(schema("CreateContract")["built_in"]["pattern"], "^[a-z0-9_-]+$");
+	assert_eq!(schema("CreateContract")["built_in"]["maxLength"], 64);
+	for (name, field) in [("StepOutline", "options"), ("GraphNode", "options"), ("Need", "choices")] {
+		assert_eq!(schema(name)[field]["items"]["minLength"], 1, "{name}.{field}");
+	}
+	assert_eq!(schema("NodeSubject")["digest"]["pattern"], "^[0-9a-f]{64}$");
+	let mut paths = 0;
+	for (path, calls) in spec["paths"].as_object().unwrap() {
+		if !path.contains("{number}") {
+			continue;
+		}
+		let shared = calls["parameters"].as_array().into_iter().flatten();
+		let own = calls.as_object().unwrap().values().filter_map(|call| call["parameters"].as_array()).flatten();
+		for parameter in shared.chain(own).filter(|parameter| parameter["name"] == "number") {
+			paths += 1;
+			assert_eq!((&parameter["schema"]["type"], &parameter["schema"]["minimum"]), (&json!("integer"), &json!(1)));
+		}
+	}
+	assert!(paths >= 2);
 }
 
 #[test]
@@ -296,10 +361,15 @@ fn a_run_links_its_steps_evidence_and_history() {
 	let mut entry =
 		json!({"number":3,"prev":hash,"contract":hash,"kind":"turn","at":AT,"body_sha256":hash,"hash":hash});
 	wire::<ChainEntry>(entry.clone());
-	entry["body"] = Value::Null;
+	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
+	entry.as_object_mut().unwrap().remove("erased");
 	entry["body"] = json!({"action":"again"});
-	wire::<ChainEntry>(entry);
+	wire::<ChainEntry>(entry.clone());
+	for body in [json!([1]), json!("text"), json!(1)] {
+		entry["body"] = body;
+		assert!(serde_json::from_value::<ChainEntry>(entry.clone()).is_err());
+	}
 	wire::<Verification>(json!({"ok":false,"head":head,"entries":[{"number":1,"result":"follows"},
 		{"number":2,"result":"erased"},{"number":3,"result":"differs","problem":"Hash differs"}]}));
 }
@@ -341,7 +411,7 @@ fn contracts_have_one_event_and_three_person_only_changes() {
 		let admin = matches!(op.id, "approveContract" | "revokeContractApproval" | "moveContractRun");
 		assert_eq!(op.person, admin, "{}", op.id);
 		assert_eq!(op.access == Access::Admin, admin, "{}", op.id);
-		assert_eq!(op.acting_run, op.id == "startContract");
+		assert!(!op.acting_run, "{}", op.id);
 		assert!(!op.summary.contains("Guild") && !op.notes.contains("Guild"));
 	}
 }
