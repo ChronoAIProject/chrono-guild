@@ -45,7 +45,12 @@ fn read(dir: &Path, file: &str, limit: usize) -> BuildResult<String> {
 		)
 		.into());
 	}
-	Ok(std::str::from_utf8(&bytes).map_err(|e| at(e.valid_up_to(), "expected UTF-8"))?.to_owned())
+	let text = std::str::from_utf8(&bytes).map_err(|e| at(e.valid_up_to(), "expected UTF-8"))?;
+	// Python's proof inventory and Rust disagree about where a line comment ends at a bare CR.
+	if let Some((offset, _)) = text.match_indices('\r').find(|(i, _)| bytes.get(i + 1) != Some(&b'\n')) {
+		return Err(at(offset, "use LF or CRLF instead of a lone carriage return").into());
+	}
+	Ok(text.to_owned())
 }
 
 pub fn pair(dir: &Path) -> BuildResult<Source> {

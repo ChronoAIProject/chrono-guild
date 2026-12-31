@@ -20,6 +20,8 @@ fn decision_labels_stay_in_the_sentence() {
 		"❝",
 		"❠",
 		"⹂",
+		"״",
+		"˝",
 		"ˮ",
 		"‶",
 		"yes\nnow",
@@ -86,6 +88,10 @@ fn chains_are_bounded_before_parsing() {
 		format!("{}0", "1 + ".repeat(180)),
 		format!("x{}", ".view()".repeat(180)),
 		format!("{}{{ 0 }}", "if true { 1 } else ".repeat(180)),
+		format!("{}{{ 0 }}", "if by { 1 } else ".repeat(180)),
+		format!("{}true", "&&& ".repeat(180)),
+		format!("{}true", "|x, y| ".repeat(180)),
+		format!("Vec::<{}u32{}>::new()", "Vec<u32, ".repeat(180), ">".repeat(180)),
 		format!("{}true", "return ".repeat(180)),
 	] {
 		let p = syntax::parse(&with_statement(&format!("let x = {expr};"))).err().expect("accepted chain");
@@ -186,7 +192,7 @@ fn block_limit_fits_a_normal_test_thread() {
 	std::thread::Builder::new()
 		.stack_size(2 * 1024 * 1024)
 		.spawn(|| {
-			for (braces, returns) in [(63, 0), (63, 79), (27, 0), (15, 60), (0, 139)] {
+			for (braces, returns) in [(63, 0), (63, 79), (27, 0), (15, 60), (0, 139), (30, 3), (0, 153)] {
 				let body =
 					format!("let v = {}{}true{};", "{".repeat(braces), "return ".repeat(returns), "}".repeat(braces));
 				let result = syntax::parse(&with_statement(&body));
@@ -200,4 +206,89 @@ fn block_limit_fits_a_normal_test_thread() {
 		.unwrap()
 		.join()
 		.unwrap();
+}
+
+#[test]
+fn long_proof_block_leaves_room_for_more_nesting() {
+	let mut text = format!("{RUST}\n#[cfg(verus_only)]\nverus! {{\n");
+	for i in 0..41 {
+		text.push_str(&format!(
+			"proof fn prefix_{i}(r: Trace, i: int)
+    requires history(model(), r), 0 < i < r.t.len(),
+    ensures
+        r.e.take(i).drop_last() == r.e.take(i - 1),
+        r.e.take(i).last() == r.e[i - 1],
+        reacts(r.n, r.t[i - 1].state, r.e[i - 1], r.t[i]),
+        r.e[i - 1].issued == sent(r.t, i).len(),
+        pending(sent(r.t, i), r.e.take(i - 1), r.e[i - 1].order.0 as int),
+        fits(model(), r.h, sent(r.t, i)[r.e[i - 1].order.0 - 1], r.e[i - 1]),
+{{
+    every_edge(model(), r, i - 1);
+    assert(r.e.take(i).drop_last() =~= r.e.take(i - 1));
+    if i > 1 {{
+        sent_prefix(r.t, i - 1, i);
+        assert forall|k: int| 0 <= k < i implies r.e.take(i)[k] == r.e[k] by {{}}
+    }}
+}}
+\n"
+		));
+	}
+	text.push_str("}\n");
+	assert!(text.lines().count() >= 838);
+	let peak = limits::rust(text.parse().unwrap(), 0).unwrap();
+	assert!(peak * 2 < limits::CHAIN, "peak {peak}");
+	syntax::parse(&text).unwrap();
+}
+
+#[test]
+fn separated_clauses_and_items_have_independent_limits() {
+	let measure = |s: &str| limits::rust(s.parse().unwrap(), 0).unwrap();
+	let clause = "0 < i < r.t.len(),";
+	let lemma = format!("proof fn f() requires {} {{}}", clause.repeat(30));
+	assert_eq!(measure(&lemma), measure(&lemma.replace(&clause.repeat(30), clause)));
+	let block = format!("#[cfg(verus_only)] verus! {{ {lemma} }}");
+	for earlier in ["fn f() { true }", "fn f() requires 0 < i < n, {}", "fn f() requires x | y, {}"] {
+		assert_eq!(measure(&format!("{earlier}\n{block}")), measure(&block));
+		assert_eq!(measure(&format!("{earlier}\n{lemma}")), measure(&lemma));
+	}
+	let earlier = "fn first() { !!!!!!!!!true }";
+	assert_eq!(measure(&format!("{earlier}\n{block}")), measure(earlier).max(measure(&block)));
+	for clause in ["x | y,", "x || y,", "x < y,", "Phase::Done < y,", "forall|i: int| i < n,", "field: i < n,"] {
+		assert_eq!(measure(&clause.repeat(200)), measure(clause));
+	}
+	for clause in ["&&& 0 < i < n ", "||| i < n "] {
+		assert_eq!(measure(&clause.repeat(200)), measure(clause));
+	}
+	for body in ["if i < n { f(); } ", "0 => { f(); } "] {
+		assert_eq!(measure(&format!("{{ {} }}", body.repeat(200))), measure(&format!("{{ {body} }}")));
+	}
+}
+
+#[test]
+fn work_step_diagnostics_escape_log_commands() {
+	let (text, _) = phases(true);
+	let mut o = outline::parse(&text).unwrap();
+	let mut extra = o.steps[0].clone();
+	extra.number = 9;
+	extra.name = format!("Merge\n##[warning]{}", "x".repeat(90));
+	o.steps.push(extra);
+	let p = outline::ids(&o, &mut promises("// promise on_red").unwrap()).unwrap_err();
+	assert!(p.text.contains(r"step 9 (Merge\n\u{23}#[warning]"), "{p:?}");
+	assert!(!p.text.contains(&"x".repeat(80)));
+}
+
+#[test]
+fn lone_carriage_returns_point_at_the_original_character() {
+	for tail in [" /*", " end", "\r\n", ""] {
+		let rust = format!("// header\r\n// café\r{tail}");
+		let dir = source_dir(JSON, &rust);
+		let Err(BuildError::Refused(p)) = source::pair(dir.path()) else { panic!("accepted a lone carriage return") };
+		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 8));
+		assert!(p.text.contains("carriage return"), "{p:?}");
+	}
+	rejected(&source_dir("{\r\n  \r}", RUST), (source::OUTLINE, 2, 3));
+	let dir = source_dir(&JSON.replace('\n', "\r\n"), &RUST.replace('\n', "\r\n"));
+	let pair = source::pair(dir.path()).unwrap();
+	syntax::parse(&pair.rust).unwrap();
+	outline::parse(&pair.outline).unwrap();
 }

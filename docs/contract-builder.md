@@ -180,11 +180,16 @@ that satisfy and violate it. Check the binding to a real outline and run the pro
 
 ## Clear problems for the author
 
-Use at most 64 KiB for the Rust file. Keep both files at most 64 levels deep in parentheses,
-brackets and braces. Delimiters in a string or comment do not count. The builder allows 160 tokens
-along a path through a Rust expression, counting the enclosing syntax. Each surrounding
-brace group counts as five tokens because blocks also invoke the statement parser. Split long operator
-chains and method calls into local bindings. Use `match` for many alternatives to a chain of `else if`.
+Use LF or CRLF line endings in both files. A lone carriage return can make the proof checker
+and Rust disagree about where a comment ends. Use at most 64 KiB for the Rust file.
+Keep both files at most 64 levels deep in parentheses, brackets and braces. Delimiters in a
+string or comment do not count.
+
+The builder limits each Rust expression to a nesting score of 160. It counts punctuation,
+operators written as words and groups along a path. A brace group counts as five because
+blocks also invoke the statement parser. Names and literals add nothing. Functions and
+comma-separated proof clauses have independent limits. Split long operator chains and
+method calls into local bindings. Use `match` for many alternatives to a chain of `else if`.
 Each generated table takes at most 256 rows. Count all state-step pairs together, all transitions
 together and all role exclusions together.
 

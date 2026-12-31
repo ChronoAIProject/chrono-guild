@@ -396,7 +396,7 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 			format!(
 				"work step {} ({}) must be bound to planning, making, repairing or merging for these promises",
 				s.number,
-				s.name.escape_debug().take(80).collect::<String>()
+				excerpt(&s.name)
 			),
 		));
 	}

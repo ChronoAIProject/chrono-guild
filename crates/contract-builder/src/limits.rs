@@ -2,20 +2,20 @@
 use std::sync::LazyLock;
 
 use guild_contract::contracts::{Outline, Problem};
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use regex::Regex;
 
 use crate::{Result, problem, source::OUTLINE, syntax::at};
 
 const DEPTH: usize = 64;
-const CHAIN: usize = 160;
+pub(super) const CHAIN: usize = 160;
 
 // Only the decision options are substituted into a library sentence.
 pub fn label(text: &str) -> bool {
 	static SPECIAL: LazyLock<Regex> = LazyLock::new(|| {
 		Regex::new(concat!(
 			r"[\p{Quotation_Mark}\p{Pi}\p{Pf}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}",
-			r"\x60ʹʺʼˮ՚ߴߵ′-‷⁗❛-❠❮❯⹂\u{2800}\u{1f676}-\u{1f678}]",
+			r"\x60ʹʺʼ˝ˮ՚״ߴߵ′-‷⁗❛-❠❮❯⹂\u{2800}\u{1f676}-\u{1f678}]",
 		))
 		.unwrap()
 	});
@@ -73,51 +73,162 @@ pub fn json(text: &str) -> Result<()> {
 	Ok(())
 }
 
+#[derive(Default)]
+struct Chain {
+	width: usize,
+	child: usize,
+	angles: usize,
+	in_type: bool,
+	bars: bool,
+	after_operand: bool,
+}
+
+impl Chain {
+	// Protect commas inside type arguments and closure parameters.
+	// Return the number of extra punctuation tokens in this operator.
+	fn punctuation(&mut self, c: char, rest: &[TokenTree], after_operand: bool, declaration: bool) -> usize {
+		let next = |c: char| matches!(rest.first(), Some(TokenTree::Punct(q)) if q.as_char() == c);
+		self.width += 1;
+		match c {
+			':' if next(':') => {
+				self.in_type = matches!(rest.get(1), Some(TokenTree::Punct(q)) if q.as_char() == '<');
+				return 1;
+			}
+			':' => self.in_type = declaration || self.bars,
+			'-' if declaration && next('>') => {
+				self.in_type = true;
+				return 1;
+			}
+			'<' if self.in_type || self.angles > 0 => self.angles += 1,
+			'>' => {
+				self.angles = self.angles.saturating_sub(1);
+				self.in_type = false;
+			}
+			'|' => {
+				self.in_type = false;
+				if after_operand && !self.bars && next('|') {
+					return 1;
+				}
+				self.bars = !self.bars && !after_operand;
+			}
+			'=' | '.' => self.in_type = false,
+			_ => (),
+		}
+		0
+	}
+}
+
+// Only a list introduced by &&& or ||| has sibling clauses. Repeated
+// references or empty closure arguments must still count towards the limit.
+fn clause(tokens: &[TokenTree]) -> Option<char> {
+	let [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Punct(c), ..] = tokens else { return None };
+	let op = a.as_char();
+	(matches!(op, '&' | '|')
+		&& op == b.as_char()
+		&& op == c.as_char()
+		&& a.spacing() == Spacing::Joint
+		&& b.spacing() == Spacing::Joint
+		&& c.spacing() == Spacing::Alone)
+		.then_some(op)
+}
+
 // proc_macro2 groups delimiters iteratively and handles comments and literals.
-// Count tokens along a path through each expression, including both sides of
-// nested groups. A wide list of match arms need not be a deep expression.
+// Charge operators, calls and blocks along a path. Names and literal operands
+// add no recursion. Sibling expressions share only their enclosing path.
 pub fn rust(tokens: TokenStream, depth: usize) -> Result<usize> {
+	measure(tokens, depth, false)
+}
+
+fn measure(tokens: TokenStream, depth: usize, parameters: bool) -> Result<usize> {
 	let mut longest = 0;
-	let mut width = 0;
-	let mut child = 0;
-	let mut angles = 0usize;
-	let mut bars = false;
-	let mut tokens = tokens.into_iter().peekable();
-	while let Some(token) = tokens.next() {
-		match &token {
+	let mut chain = Chain::default();
+	let tokens: Vec<_> = tokens.into_iter().collect();
+	let mut start = 0;
+	let mut i = 0;
+	while let Some(token) = tokens.get(i) {
+		let next = tokens.get(i + 1);
+		let first = &tokens[start];
+		let signature = matches!(first, TokenTree::Ident(id) if id == "fn");
+		let after_operand = std::mem::take(&mut chain.after_operand);
+		match token {
 			TokenTree::Group(group) => {
 				if depth == DEPTH {
 					return Err(at(group.span_open(), "use at most 64 levels of brackets"));
 				}
+				let block = group.delimiter() == Delimiter::Brace;
 				// Parsing a block also descends through the statement parser.
-				// Charge the extra frames only along the path inside that block.
-				let extra = if group.delimiter() == Delimiter::Brace { 4 } else { 0 };
-				child = child.max(extra + rust(group.stream(), depth + 1)?);
-			}
-			TokenTree::Punct(p) => match p.as_char() {
-				'<' => angles += 1,
-				'>' => angles = angles.saturating_sub(1),
-				'|' => bars = !bars,
-				';' | ',' if p.as_char() == ';' || (angles == 0 && !bars) => {
-					width = 0;
-					child = 0;
-					angles = 0;
-					bars = false;
-					continue;
+				let extra = if block { 4 } else { 0 };
+				let params = signature && i == start + 2 && group.delimiter() == Delimiter::Parenthesis;
+				let child = extra + measure(group.stream(), depth + 1, params)?;
+				if block && depth == 0 {
+					// A function signature and its body are separate paths.
+					chain = Chain::default();
 				}
-				_ => (),
-			},
-			TokenTree::Ident(id) if id == "fn" && matches!(tokens.peek(), Some(TokenTree::Ident(_))) => {
-				width = 0;
-				child = 0;
+				chain.child = chain.child.max(child);
+				chain.after_operand = true;
+				chain.width += 1;
+
+				// A block can end an item, statement or match arm without
+				// a separator. An else branch still belongs to the same if.
+				let arm = matches!(&tokens[..i], [.., TokenTree::Punct(a), TokenTree::Punct(b)]
+					if a.as_char() == '=' && b.as_char() == '>' && a.spacing() == Spacing::Joint)
+					&& !matches!(&tokens[..i], [.., TokenTree::Punct(p), _, _] if p.as_char() == '=');
+				let statement = matches!(next, Some(TokenTree::Ident(id))
+					if id == "if" || id == "let" || id == "match" || id == "assert");
+				if block && (depth == 0 || arm || statement) {
+					longest = longest.max(chain.width + chain.child);
+					chain = Chain::default();
+					start = i + 1;
+				}
 			}
-			_ => (),
+			TokenTree::Punct(p) => {
+				let c = p.as_char();
+				if c == ';' || (c == ',' && chain.angles == 0 && !chain.bars) {
+					chain = Chain::default();
+					start = i + 1;
+				} else if (i == start || after_operand)
+					&& clause(&tokens[i..]) == Some(c)
+					&& clause(&tokens[start..]) == Some(c)
+				{
+					chain = Chain { width: 1, ..Chain::default() };
+					i += 2;
+				} else {
+					let declaration = parameters || signature || matches!(first, TokenTree::Ident(id) if id == "let");
+					i += chain.punctuation(c, &tokens[i + 1..], after_operand, declaration);
+				}
+			}
+			TokenTree::Ident(id) if id == "fn" && matches!(next, Some(TokenTree::Ident(_))) => {
+				chain = Chain::default();
+				start = i;
+			}
+			TokenTree::Ident(id)
+				if id == "by"
+					&& matches!(first, TokenTree::Ident(name) if name == "assert")
+					&& matches!(next, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace) =>
+			{
+				// The proof of an assertion is a sibling of its proposition.
+				chain = Chain::default();
+			}
+			TokenTree::Ident(id) => match id.to_string().as_str() {
+				"requires" | "ensures" | "decreases" | "recommends" if signature => {
+					chain = Chain::default();
+					start = i;
+				}
+				"as" => {
+					chain.in_type = true;
+					chain.width += 1;
+				}
+				"if" | "else" | "match" | "let" | "return" | "break" | "yield" | "is" | "matches" | "implies"
+				| "assert" | "while" | "for" | "forall" | "exists" | "choose" | "move" => chain.width += 1,
+				_ => chain.after_operand = true,
+			},
+			TokenTree::Literal(_) => chain.after_operand = true,
 		}
-		width += 1;
-		longest = longest.max(width + child);
+		longest = longest.max(chain.width + chain.child);
 		if longest > CHAIN {
 			return Err(at(token.span(), "split this expression into shorter statements or match arms"));
 		}
+		i += 1;
 	}
 	Ok(longest)
 }
