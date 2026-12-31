@@ -16,6 +16,7 @@ use wasmparser::{ElementItems, Parser, Payload};
 use crate::{ContractId, EngineId, Error, Export, Limits, Run, limits};
 
 const CACHE_SIZE: usize = 8;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 /// A bounded cache scoped to one engine identity.
 pub struct Engine {
@@ -88,8 +89,9 @@ impl Engine {
 		if let Some(m) = cache.iter().find(matches) {
 			return Ok(m.clone());
 		}
-		if cache.len() == CACHE_SIZE {
-			cache.pop_front();
+		let mut bytes = wasm.len() + cache.iter().map(|m| m.bytes.len()).sum::<usize>();
+		while cache.len() == CACHE_SIZE || bytes > CACHE_BYTES {
+			bytes -= cache.pop_front().unwrap().bytes.len();
 		}
 		cache.push_back(module.clone());
 		Ok(module)
@@ -250,12 +252,17 @@ fn check_exports(module: &wasmi::Module) -> Result<(), Error> {
 
 fn translation_error(error: wasmi::Error) -> Error {
 	// Wasmi 2.0.6 exposes the Translation variant but keeps its inner enum private.
-	if let ErrorKind::Translation(reason) = error.kind()
-		&& reason.to_string() == "ran out of system memory during translation"
-	{
-		return Error::HostMemory;
+	match error.kind() {
+		ErrorKind::Translation(reason) => translation_reason(&reason.to_string()),
+		_ => Error::InvalidModule,
 	}
-	Error::InvalidModule
+}
+
+fn translation_reason(reason: &str) -> Error {
+	match reason {
+		"ran out of system memory during translation" => Error::HostMemory,
+		_ => Error::InvalidModule,
+	}
 }
 
 fn store_error(store: &Store<limits::Budget>, error: wasmi::Error) -> Error {
@@ -307,6 +314,47 @@ mod tests {
 		engine.call(&first, Export::Start, &60u64.to_le_bytes(), Limits::CONTRACT).unwrap();
 		drop(first);
 		assert!(owner.upgrade().is_none());
+	}
+
+	// Pad the fixture with a custom section whose length takes three LEB128 bytes.
+	fn padded_module(size: usize, tag: u8) -> Vec<u8> {
+		let mut wasm = include_bytes!("../tests/fixtures/fold.wasm").to_vec();
+		let len = size - wasm.len() - 4;
+		wasm.extend_from_slice(&[0, len as u8 | 128, (len >> 7) as u8 | 128, (len >> 14) as u8, 0]);
+		wasm.resize(size, tag);
+		wasm
+	}
+
+	#[test]
+	fn a_contract_can_fill_exactly_one_mebibyte() {
+		let engine = Engine::new().unwrap();
+		engine.load(&padded_module(1 << 20, 0)).unwrap();
+		assert_eq!(engine.load(&padded_module((1 << 20) + 1, 0)).unwrap_err(), Error::ProgramSize);
+	}
+
+	#[test]
+	fn the_cache_evicts_enough_modules_to_stay_within_four_mebibytes() {
+		let engine = Engine::new().unwrap();
+		for n in 0..4 {
+			engine.load(&padded_module(256 << 10, n)).unwrap();
+		}
+		for n in 0..3 {
+			engine.load(&padded_module(1 << 20, n)).unwrap();
+		}
+		assert_eq!(engine.cache.lock().unwrap().len(), 7);
+		engine.load(&padded_module(1 << 20, 3)).unwrap();
+		let cache = engine.cache.lock().unwrap();
+		assert_eq!(cache.len(), 4);
+		assert!(cache.iter().all(|module| module.bytes.len() == 1 << 20));
+	}
+
+	#[test]
+	fn translation_memory_failure_is_a_host_error() {
+		let message = "ran out of system memory during translation";
+		assert_eq!(translation_reason(message), Error::HostMemory);
+		assert_eq!(translation_reason("too many function results"), Error::InvalidModule);
+		// Only a translation error can supply this diagnostic.
+		assert_eq!(translation_error(wasmi::Error::new(message)), Error::InvalidModule);
 	}
 
 	#[test]

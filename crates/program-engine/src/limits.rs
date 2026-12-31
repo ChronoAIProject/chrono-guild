@@ -26,7 +26,7 @@ impl Limits {
 	pub const CONTRACT: Self = Self {
 		fuel: 250_000_000,
 		memory: 16 * MIB,
-		program: 2 * MIB,
+		program: MIB,
 		input: 64 * KIB,
 		answer: 64 * KIB,
 		output: 64 * KIB,
@@ -122,7 +122,7 @@ pub(crate) fn config(depth: u32) -> Config {
 		.wasm_mutable_global(true)
 		.wasm_sign_extension(true)
 		.wasm_saturating_float_to_int(true)
-		.wasm_multi_value(true)
+		.wasm_multi_value(false)
 		.wasm_multi_memory(false)
 		.wasm_bulk_memory(true)
 		.wasm_reference_types(true)
