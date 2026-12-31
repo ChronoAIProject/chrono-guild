@@ -34,13 +34,17 @@ const POSITION: [&str; 20] = [
 
 const BREAKS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
-pub(super) fn multiline(text: &str) -> bool {
+fn multiline(text: &str) -> bool {
 	text.contains(BREAKS)
+}
+
+pub(super) fn branch_label(branch: &str) -> (&'static str, String) {
+	if multiline(branch) { (":", quote(branch)) } else { (" ", serde_json::json!(branch).to_string()) }
 }
 
 /// Text that somebody wrote, to go after a colon. With more than one line it
 /// becomes a quotation, so that no line of it reads like one from Guild.
-pub(super) fn quote(text: &str) -> String {
+pub(in crate::contracts) fn quote(text: &str) -> String {
 	if !multiline(text) {
 		return format!(" {text}");
 	}
@@ -70,14 +74,9 @@ pub(super) fn compose(
 
 	let mut values = vec![];
 	for need in &outline.needs {
-		let value = match &needs[&need.name] {
-			Value::Null => continue,
-			Value::Bool(true) => " yes".to_owned(),
-			Value::Bool(false) => " no".to_owned(),
-			Value::String(text) => quote(text),
-			v => format!(" {v}"),
-		};
-		values.push((&need.name, value));
+		if !needs[&need.name].is_null() {
+			values.push((&need.name, value(&needs[&need.name])));
+		}
 	}
 	if !values.is_empty() {
 		goal.push_str("\n\nWhat this run is for:");
@@ -118,4 +117,153 @@ pub(super) fn compose(
 		goal.push_str(more);
 	}
 	goal
+}
+
+pub(super) fn shorten(text: &str, limit: usize, key: &str) -> String {
+	if text.chars().nth(limit).is_none() {
+		return text.to_owned();
+	}
+	let more = format!("… (see {key})");
+	let mut result: String = text.chars().take(limit.saturating_sub(more.chars().count())).collect();
+	result.push_str(&more);
+	result
+}
+
+fn value(v: &Value) -> String {
+	match v {
+		Value::Bool(true) => " yes".to_owned(),
+		Value::Bool(false) => " no".to_owned(),
+		Value::String(s) => quote(s),
+		_ => quote(&v.to_string()),
+	}
+}
+
+// Keep the label and the beginning of each field, even if it is the
+// longest one. The key always points to the item holding the full text.
+struct Field {
+	label: String,
+	text: String,
+	source: String,
+}
+
+impl Field {
+	fn new(label: String, text: String, source: impl Into<String>) -> Self {
+		Self { label, text, source: source.into() }
+	}
+
+	fn size(&self) -> usize {
+		self.label.chars().count() + self.text.chars().count()
+	}
+}
+
+fn trim(fields: &mut [Field], excess: &mut usize, longest: bool) {
+	let mut sizes: Vec<_> = fields.iter_mut().map(|f| (f.text.chars().count(), f)).collect();
+	if longest {
+		sizes.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+	}
+	for (size, field) in sizes {
+		if *excess == 0 {
+			break;
+		}
+		let limit = size.saturating_sub(*excess).max(64).max(field.source.chars().count() + 32);
+		if size > limit {
+			field.text = shorten(&field.text, limit, &field.source);
+			*excess -= size - limit;
+		}
+	}
+}
+
+pub(super) fn question(
+	outline: &Outline,
+	step: &StepOutline,
+	item: &crate::docs::StoredItem,
+	details: &str,
+	notes: super::evidence::Notes,
+	rounds: guild_contract_kit::kit::Rounds,
+	(root, needs): (&str, &Value),
+) -> Result<String, super::Fault> {
+	let mut text = super::super::runs::instructions(&step.name, step.role.as_deref(), outline);
+	let key = &item.key;
+	let link = item.step.as_ref().ok_or_else(super::invalid)?;
+	let by = notes.author.as_ref().map_or_else(String::new, |by| format!(", by {by}"));
+	text.push_str(&format!("\n\nWhat it is about:\nOrder {}, {} ({key}){by}.", link.number, link.name));
+	let mut result = vec![];
+	if let Some(failure) = &item.failure {
+		result.push(Field::new(format!("\n{} failed:", link.name), quote(&failure.message), key));
+	} else if let Some(answer) = &item.result {
+		result.push(Field::new("\nSummary:".into(), quote(&answer.summary), key));
+		if let Some(values) = answer.output.as_ref().and_then(|o| o["values"].as_object()) {
+			let (commit, _) = super::revision(answer, &item.expected_values);
+			let mut branch = None;
+			for (name, v) in values {
+				if commit.is_some()
+					&& name == "branch"
+					&& let Some(value) = v.as_str()
+				{
+					let (separator, label) = branch_label(value);
+					branch = Some(Field::new(format!("\n\nBranch{separator}"), label, key));
+					continue;
+				}
+				if commit.is_some() && name == "commit" && v.as_str() == commit {
+					continue;
+				}
+				let label = if name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+					format!("\n{name}:")
+				} else {
+					format!("\nValue {name:?}:")
+				};
+				result.push(Field::new(label, value(v), key));
+			}
+			result.extend(branch);
+		}
+	} else {
+		text.push_str(&format!("\n{} was {}.", link.name, crate::docs::word(item.status)));
+	}
+	let mut found = String::from("\n\nWhat was found about it:");
+	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
+		found.push_str(&format!("\nAll {} repairs have been used.", rounds.limit));
+	}
+	if notes.findings.is_empty() {
+		found.push_str("\nNo checks or reviews have been reported for this result.");
+	}
+	let mut findings: Vec<_> =
+		notes.findings.into_iter().map(|f| Field::new(format!("\n{}\nFindings:", f.line), f.text, f.key)).collect();
+	let mut earlier = String::new();
+	for keys in &notes.earlier {
+		earlier.push_str(&format!("\nEarlier round: see {keys}."));
+	}
+	let mut inputs = vec![];
+	for need in &outline.needs {
+		let v = &needs[&need.name];
+		if !v.is_null() {
+			inputs.push(Field::new(
+				format!("\n{}:", need.name),
+				value(v),
+				format!("{root}, input.needs.{}", need.name),
+			));
+		}
+	}
+	let purpose = if inputs.is_empty() { "" } else { "\n\nWhat this run is for:" };
+	let fixed = [&text, details, &found, &earlier, purpose].iter().map(|s| s.chars().count()).sum::<usize>();
+	let size = inputs.iter().chain(&result).chain(&findings).map(Field::size).sum::<usize>();
+	let mut excess = (size + fixed).saturating_sub(MAX);
+	trim(&mut inputs, &mut excess, true);
+	trim(&mut findings, &mut excess, false);
+	result.reverse();
+	trim(&mut result, &mut excess, false);
+	result.reverse();
+
+	let join = |fields: Vec<Field>| fields.into_iter().map(|f| f.label + &f.text).collect::<String>();
+	let mut parts = [join(result) + details, found + &join(findings) + &earlier, purpose.to_owned() + &join(inputs)];
+	// Even just labels and verdicts can exceed the limit in a large outline.
+	// Leave room for each section, including the last one.
+	for (part, source) in parts.iter_mut().zip([key.as_str(), key, root]).rev() {
+		let size = part.chars().count();
+		let cut = excess.min(size.saturating_sub(512));
+		if cut > 0 {
+			*part = shorten(part, size - cut, source);
+			excess -= cut;
+		}
+	}
+	Ok(text + &parts.concat())
 }

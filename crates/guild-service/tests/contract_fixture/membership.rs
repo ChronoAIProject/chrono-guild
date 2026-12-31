@@ -1,5 +1,6 @@
 use super::*;
 use guild_client::contract::org::{DepartmentRole, Lifecycle};
+use guild_client::contract::runtime::{AgentQuery, MayStart, StartFor, StartObstacle};
 
 fn alice(o: &Office) -> Party {
 	Party::Member(o.workspace.escalation_contact.clone())
@@ -125,6 +126,13 @@ async fn for_authors(below: bool) -> Outcome<(Guild, Office, WorkItem, Departmen
 	let root = p.start_contract(id, &cid, &start(3), &random()).await?;
 	let step = children(&o, &root.id).await?.remove(0);
 	// The agent lets the role offer expire. The leader can now choose either author.
+	let group = expire_offer(&guild, &o, &step, &group).await?;
+	let group = authors(&o, &group, members.to_vec()).await?;
+	Ok((guild, o, step, group))
+}
+
+async fn expire_offer(guild: &Guild, o: &Office, step: &WorkItem, group: &Department) -> Outcome<Department> {
+	let (id, p) = (&o.workspace.id, &o.person);
 	assert!(step.unclaimed_until.is_some());
 	let steady = async || Ok(guild.all("outages").await?.first().and_then(|doc| doc["outages"]["reached_ms"].as_i64()));
 	until("the record of outages begins", 20, steady).await?;
@@ -132,8 +140,7 @@ async fn for_authors(below: bool) -> Outcome<(Guild, Office, WorkItem, Departmen
 	let edit = UpdateDepartment { description: Some("Notes for publication".into()), ..Default::default() };
 	let group = p.update_department(id, &group.id, group.revision, &edit, &random()).await?;
 	assert_eq!(p.get_work_item(id, step.id.as_str()).await?.returns, 1);
-	let group = authors(&o, &group, members.to_vec()).await?;
-	Ok((guild, o, step, group))
+	Ok(group)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -349,5 +356,117 @@ async fn a_stale_offer_cannot_admit_a_worker_from_an_archived_department() -> Ou
 		.await?;
 	let error = o.worker(2).claim_work_item(id, &step.id, &claim(None), &random()).await.unwrap_err();
 	assert_eq!(error.code(), Some(ErrorCode::InvalidState));
+	guild.clean().await
+}
+
+// All three views of the same choice must agree, including the reason for a refusal.
+async fn marks(o: &Office, caller: &Client, item: &WorkItem) -> Outcome<Vec<MayStart>> {
+	let id = &o.workspace.id;
+	let query = AgentQuery { may_start_for: Some(StartFor::WorkItem(item.id.clone())), ..Default::default() };
+	let list = caller.list_agents(id, &query).await?.items;
+	let team = caller.get_team(id, &query).await?.agents;
+	assert_eq!(list.len(), o.agents.len());
+	let mut result = vec![];
+	for agent in &o.agents {
+		let one = caller.get_agent(id, &agent.id, &query).await?.may_start;
+		assert_eq!(list.iter().find(|a| a.id == agent.id).unwrap().may_start, one);
+		assert_eq!(team.iter().find(|a| a.id == agent.id).unwrap().may_start, one);
+		result.push(one.unwrap());
+	}
+	Ok(result)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn may_start_matches_routing_claims_and_ordinary_assignments() -> Outcome {
+	for change in [Leave, LoseRole, ArchiveBelow] {
+		let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+		let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+		let o = Office::open_as(callers, Delivery::Stream, 4, 2).await?;
+		register(&o, 3, json!({})).await?;
+		let (id, leader) = (&o.workspace.id, o.worker(0));
+		let (step, group) = department_step(&o, &guild, StepKind::Review, change).await?;
+		expire_offer(&guild, &o, &step, &group).await?;
+		let told = marks(&o, &leader, &step).await?;
+		// Only 2 has the role. Without a role the leader can also do the work.
+		for n in [1, 3, 0, 2] {
+			let ask = routing(&o, &step).await?;
+			let answer = independence::route(&o, n);
+			let result = leader.answer_ask(id, &ask.id, &answer, &random()).await;
+			assert_eq!(told[n].allowed, result.is_ok(), "agent {n}, {:?}, {result:?}", step.assignee);
+			assert_eq!(told[n].obstacles.contains(&StartObstacle::NotApprovedForStep), result.is_err());
+			assert_eq!(told[n].allowed, n == 2 || (n == 0 && matches!(change, Leave)));
+			if result.is_ok() && n != 2 {
+				leader.decline_work_item(id, &step.id, &Decline { reason: "Busy".into() }, &random()).await?;
+			}
+		}
+		assert_eq!(marks(&o, &o.person, &step).await?, told);
+		guild.clean().await?;
+	}
+
+	let (guild, o) = setup(1).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	register(&o, 2, json!({})).await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	let draft = children(&o, &root.id).await?.remove(0);
+	assert!(marks(&o, p, &draft).await?.iter().all(|mark| !mark.allowed));
+	write(&o, &draft).await?;
+	let items = children(&o, &root.id).await?;
+	// Fixed steps have no routing question. Only the approved worker can claim.
+	for (step, fixed) in [(&items[1], 0), (&items[2], 1)] {
+		let told = marks(&o, p, step).await?;
+		for n in (0..o.agents.len()).filter(|n| *n != fixed).chain([fixed]) {
+			let result = o.worker(n).claim_work_item(id, &step.id, &claim(None), &random()).await;
+			assert_eq!(told[n].allowed, result.is_ok(), "agent {n}, {:?}", step.assignee);
+			assert_eq!(told[n].allowed, n == fixed);
+			assert_eq!(told[n].obstacles.contains(&StartObstacle::NotApprovedForStep), n != fixed);
+		}
+	}
+
+	let group = team(&o, &[agent(&o)], "open").await?;
+	let task = CreateWorkItem { assignee: Some(group.id.into()), ..o.task(0) };
+	let item = p.create_work_item(id, &task, &random()).await?;
+	for (a, mark) in o.agents.iter().zip(marks(&o, p, &item).await?) {
+		let give = Assign { assignee: Some(Assignee::Agent(a.id.clone())), note: String::new() };
+		let result = p.assign_work_item(id, &item.id, &give, &random()).await;
+		assert_eq!(mark.allowed, result.is_ok());
+		assert!(!mark.obstacles.contains(&StartObstacle::NotApprovedForStep));
+		result?;
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn may_start_reads_the_departments_once_for_the_whole_page() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url), ("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let o = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let (step, _) = department_step(&o, &guild, StepKind::Review, ArchiveBelow).await?;
+	let mut costs = vec![];
+	for size in [3, 15] {
+		for n in 3..size {
+			register(&o, n, json!({})).await?;
+		}
+		line.heard();
+		let query = AgentQuery {
+			may_start_for: Some(StartFor::WorkItem(step.id.clone())),
+			limit: Some(87),
+			..Default::default()
+		};
+		let page = o.person.list_agents(&o.workspace.id, &query).await?;
+		assert_eq!(page.items.len(), size);
+		assert_eq!(page.items.iter().filter(|a| a.may_start.as_ref().unwrap().allowed).count(), 1);
+		// As in commands.rs, only this request reads a page of 87 and one more.
+		let heard = line.heard();
+		let page = heard.iter().rfind(|q| q.what == "find agents" && q.limit == Some(88));
+		let tx = page.and_then(|q| q.transaction.as_ref()).ok_or("no transaction read the agents")?;
+		let reads = heard.iter().filter(|q| q.transaction.as_ref() == Some(tx) && q.what.starts_with("find "));
+		let reads: Vec<_> = reads.map(|q| q.what.clone()).collect();
+		assert_eq!(reads.iter().filter(|s| *s == "find departments").count(), 1, "{reads:?}");
+		costs.push(reads);
+	}
+	assert_eq!(costs[0], costs[1]);
 	guild.clean().await
 }

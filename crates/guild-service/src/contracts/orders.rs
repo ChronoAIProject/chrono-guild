@@ -27,7 +27,8 @@ use crate::{
 	work,
 };
 
-mod goal;
+mod evidence;
+pub(super) mod goal;
 
 pub(super) fn step_of<'a>(outline: &'a Outline, order: &Order) -> Result<&'a StepOutline, Fault> {
 	let step = match order {
@@ -78,7 +79,7 @@ fn describe(
 	let item = &target.item;
 	let name = &item.step.as_ref().ok_or_else(invalid)?.name;
 	let values = item.result.as_ref().and_then(|r| r.output.as_ref()).and_then(|v| v.get("values"));
-	if kind != StepKind::Work {
+	if matches!(kind, StepKind::Check | StepKind::Review) {
 		details.push_str(&format!("\n\nAbout the result of order {}, {name}.", subject.of));
 		if let Some(failure) = &item.failure {
 			details.push_str(&format!("\n\n{name} failed:{}", goal::quote(&failure.message)));
@@ -96,36 +97,35 @@ fn describe(
 			.transpose()
 			.map_err(Fault::internal)?
 			.unwrap_or_default();
-		let branch = values
-			.and_then(|v| v["branch"].as_str())
-			.or_else(|| source["branch"].as_str())
-			.or_else(|| source["needs"]["branch"].as_str());
+		let returned = values.and_then(|v| v["branch"].as_str());
+		let branch = returned.or_else(|| source["branch"].as_str()).or_else(|| source["needs"]["branch"].as_str());
 		input["commit"] = json!(commit);
 		if let Some(branch) = branch {
 			input["branch"] = json!(branch);
 			let from_needs = input["branch"] == input["needs"]["branch"];
-			let multiline = goal::multiline(branch);
-			let label = if multiline { goal::quote(branch) } else { input["branch"].to_string() };
 			// Leave room for the commit and the command. A worker can also
 			// name a branch that differs from the one in the run inputs.
 			let fits = work::small("input", Some(input)).is_ok();
 			if !fits {
 				input.as_object_mut().ok_or_else(invalid)?.remove("branch");
 			}
-			if fits && label.chars().count() <= 8_000 {
-				let separator = if multiline { ":" } else { " " };
-				details.push_str(&format!("\n\nBranch{separator}{label}"));
-			} else if from_needs {
-				details.push_str("\n\nBranch (see input.needs.branch)");
-			} else if fits {
-				details.push_str("\n\nBranch (see input.branch)");
-			} else {
-				details.push_str(&format!("\n\nBranch (see the result of order {}, {name})", subject.of));
+			// A decision budgets a returned branch just like any other result value.
+			if kind != StepKind::Decide || returned.is_none() {
+				let (separator, label) = goal::branch_label(branch);
+				if fits && label.chars().count() <= 8_000 {
+					details.push_str(&format!("\n\nBranch{separator}{label}"));
+				} else if from_needs {
+					details.push_str("\n\nBranch (see input.needs.branch)");
+				} else if fits {
+					details.push_str("\n\nBranch (see input.branch)");
+				} else {
+					details.push_str(&format!("\n\nBranch (see the result of order {}, {name})", subject.of));
+				}
 			}
 		}
 		details.push_str(&format!("\n\nCommit {commit}"));
 	}
-	if kind != StepKind::Work
+	if matches!(kind, StepKind::Check | StepKind::Review)
 		&& let Some(values) = values
 	{
 		for field in &item.expected_values {
@@ -264,7 +264,7 @@ impl ContractRunDoc {
 		if pinned.iter().any(|s| **s != subject) {
 			return Err(invalid());
 		}
-		Ok(subject.commit.is_some().then_some((target, subject)))
+		Ok(Some((target, subject)))
 	}
 
 	async fn prepare<'a>(
@@ -273,10 +273,10 @@ impl ContractRunDoc {
 		who: &Who,
 		root: &ItemDoc,
 		outline: &'a Outline,
-		turn: &[Order],
+		turn: &Checked,
 		index: usize,
 	) -> Result<Child<'a>, Fault> {
-		let order = &turn[index];
+		let order = &turn.new[index];
 		let step = step_of(outline, order)?;
 		let mut details = String::new();
 		let mut wanted = item(&step.name);
@@ -328,8 +328,29 @@ impl ContractRunDoc {
 			self.approval.roles.get(name).ok_or_else(invalid)?.clone()
 		};
 		let subject = if let Some((target, subject)) = target {
-			describe(&mut details, &mut input, &target, &subject, step.kind)?;
-			Some(subject)
+			// A work order can build on a text decision too. Only commit-bearing
+			// dependencies have a pinned subject in the stored work order.
+			let pinned = step.kind != StepKind::Work || subject.commit.is_some();
+			if pinned {
+				describe(&mut details, &mut input, &target, &subject, step.kind)?;
+			}
+			if step.kind != StepKind::Check {
+				let notes = boxed(|| self.evidence_for(cx, outline, &subject, step, &input["needs"])).await?;
+				if step.kind == StepKind::Decide {
+					wanted.goal = goal::question(
+						outline,
+						step,
+						&target.item,
+						&details,
+						notes,
+						turn.rounds,
+						(&root.item.key, &input["needs"]),
+					)?;
+				} else {
+					notes.for_worker(&mut details);
+				}
+			}
+			pinned.then_some(subject)
 		} else {
 			None
 		};
@@ -360,7 +381,9 @@ impl ContractRunDoc {
 		{
 			wanted.expected_values.push(expected("commit", ValueType::Commit));
 		}
-		wanted.goal = goal::compose(outline, step, turn, index, &input["needs"], &details);
+		if step.kind != StepKind::Decide {
+			wanted.goal = goal::compose(outline, step, &turn.new, index, &input["needs"], &details);
+		}
 		wanted.input = Some(input);
 		wanted.assignee = Some(assignee.clone());
 		cx.check_parts(&mut wanted, &Clean::default()).await?;
@@ -464,7 +487,7 @@ impl ContractRunDoc {
 			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
 				return boxed(|| self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None)).await;
 			}
-			let child = boxed(|| self.prepare(cx, who, root, outline, &turn.new, i)).await;
+			let child = boxed(|| self.prepare(cx, who, root, outline, &turn, i)).await;
 			match child {
 				Ok(child) => children.push(child),
 				Err(Fault::Refused(r)) if r.code.status() < 429 => {

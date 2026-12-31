@@ -5,7 +5,7 @@ use guild_contract::{
 	common::{Actor, Assignee, Party},
 	contracts::*,
 	error::ErrorCode,
-	ids::WorkItemId,
+	ids::{AgentId, WorkItemId},
 	lifecycle::Status,
 	org::Lifecycle,
 	runtime::AgentOwner,
@@ -475,6 +475,27 @@ impl ContractRunDoc {
 }
 
 impl Cx<'_> {
+	/// Resolve the approval once for a whole page, even after a leader has
+	/// named one worker. Only the step itself has this restriction.
+	pub(crate) async fn approved_step_agents(&mut self, item: &StoredItem) -> Result<BTreeSet<AgentId>, Fault> {
+		let step = item.step.as_ref().ok_or_else(invalid)?;
+		// A check has no role. Its command's fixed agent is set when the order is issued.
+		let assignment =
+			if step.kind == StepKind::Check { item.assignee.clone() } else { self.step_assignment(item).await? };
+		let assignment = assignment.ok_or_else(invalid)?;
+		let workers = match &assignment {
+			Assignee::Department { id, role: Some(role) } => self.who_has_for_page(id, role).await?,
+			_ => members(self, &assignment).await?,
+		};
+		Ok(workers
+			.into_iter()
+			.filter_map(|p| match p {
+				Party::Agent(id) => Some(id),
+				Party::Member(_) => None,
+			})
+			.collect())
+	}
+
 	// Validate and retain the submitting run across a spend decision. No
 	// event is delivered until the person accepts this particular result.
 	pub async fn pending_step(&mut self, item: &ItemDoc, submitted: Option<&Run>) -> Result<(), Fault> {
