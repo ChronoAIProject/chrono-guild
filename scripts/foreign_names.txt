@@ -14,6 +14,7 @@ connected_slaves
 conversation_output_gap
 data_keys
 developer_app_ids
+from_version
 github_issue
 give_work
 guild_identity_events_ignored_total
@@ -39,6 +40,7 @@ principal_kind
 questions_to_nyxid
 readWrite
 reader_takes_nothing
+result_of
 serde_json
 service_account
 service_id
