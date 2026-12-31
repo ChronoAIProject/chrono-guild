@@ -4,6 +4,8 @@ Each record says what was decided, why, and what would change it. All are accept
 
 A record describes the time of the decision. Words such as "today" mean that time. The [specification](../../spec/README.md) says how Guild works now.
 
+For workflow contracts, see [decision 15 on shared rules and the wire format](0015-contract-kit.md).
+
 1. [Generate the contract from Rust types with schemars](0001-contract-source.md)
 2. [Keep claims and leases in Guild's own database](0002-own-claims.md)
 3. [Deliver from Guild's own event log](0003-own-delivery.md)
