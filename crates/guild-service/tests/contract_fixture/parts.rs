@@ -2,6 +2,8 @@
 mod failure_policies;
 #[path = "independence.rs"]
 mod independence;
+#[path = "membership.rs"]
+mod membership;
 
 use super::*;
 use guild_client::contract::{event::EventBody, operation::EventQuery};

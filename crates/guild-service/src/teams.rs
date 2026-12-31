@@ -380,13 +380,17 @@ impl Cx<'_> {
 		for doc in &theirs {
 			self.recheck_queue_of(doc.department.id.as_str()).await?;
 		}
-		self.recheck_above(&theirs).await
+		self.recheck_above(&theirs, &[]).await
 	}
 
 	/// Work for a role can go to the departments below, so it is looked at again when something changes there.
-	async fn recheck_above(&mut self, changed: &[DepartmentDoc]) -> Result<(), Fault> {
+	async fn recheck_above(&mut self, changed: &[DepartmentDoc], fields: &[&str]) -> Result<(), Fault> {
+		// A routed step stays in its department queue but leaves the role queue.
+		// An edit below can still remove the named worker from the approved role.
+		let check_steps =
+			self.app.contracts && fields.iter().any(|f| matches!(*f, "roles" | "members" | "leader" | "state"));
 		let for_a_role = Query::default().is("queued_for", self.workspace_id().as_str()).limit(1);
-		if changed.is_empty() || self.tx.keys_of::<ItemDoc>(for_a_role).await?.is_empty() {
+		if changed.is_empty() || (!check_steps && self.tx.keys_of::<ItemDoc>(for_a_role).await?.is_empty()) {
 			return Ok(());
 		}
 		let mut seen: BTreeSet<DepartmentId> = changed.iter().map(|doc| doc.department.id.clone()).collect();
@@ -644,7 +648,7 @@ pub async fn create_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let doc = DepartmentDoc { workspace_id: cx.workspace_id(), department };
 	cx.tx.put(&doc).await?;
 	cx.department_changed(&doc.department, &[]).await?;
-	cx.recheck_above(std::slice::from_ref(&doc)).await?;
+	cx.recheck_above(std::slice::from_ref(&doc), &[]).await?;
 	Reply::json(201, &doc.department)
 }
 
@@ -695,7 +699,7 @@ pub async fn update_department(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.changed_fields.extend(fields.iter().map(|f| (*f).to_owned()));
 		cx.department_changed(&doc.department, &fields).await?;
 		cx.recheck_queue_of(id.as_str()).await?;
-		cx.recheck_above(&[before, doc.clone()]).await?;
+		cx.recheck_above(&[before, doc.clone()], &fields).await?;
 		if fields.contains(&"leader") || fields.contains(&"routing") {
 			cx.new_leader(&doc, fields.contains(&"leader")).await?;
 		}

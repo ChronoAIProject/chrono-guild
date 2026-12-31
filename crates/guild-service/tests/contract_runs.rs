@@ -107,6 +107,15 @@ async fn first_turn_is_atomic_scoped_and_repeatable() -> Outcome {
 	assert_eq!(child.assignee.as_ref(), approval.roles.get("writer"));
 	assert_eq!(child.expected_values[0].name, "note");
 	assert_eq!(child.status, Status::Queued);
+	for item in [&root, child] {
+		for edit in [
+			UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() },
+			UpdateWorkItem { blocker_failed: Some(BlockerFailed::Cancel), ..Default::default() },
+		] {
+			let refused = person.update_work_item(id, &item.id, item.revision, &edit, &random()).await;
+			assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::InvalidState));
+		}
+	}
 	let mut page = PageQuery { limit: Some(1), ..Default::default() };
 	let first = person.list_contract_history(id, &root.id, &page).await?;
 	let entry = &first.items[0];

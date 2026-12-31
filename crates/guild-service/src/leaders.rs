@@ -4,6 +4,7 @@
 use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, org::*, runtime::*, work::*};
 
 use crate::{
+	boxed::boxed,
 	cx::{Cx, Who},
 	docs::*,
 	fault::{Fault, refuse},
@@ -256,16 +257,16 @@ impl Cx<'_> {
 			None => (Cause::Unclaimed, StopReason::Unclaimed),
 		};
 		if doc.must_keep_holder() {
-			return self.stop(doc, cause, reason, back.declined_reason).await;
+			return boxed(|| self.stop(doc, cause, reason, back.declined_reason)).await;
 		}
 		let mut to = if doc.item.step.is_some() {
 			let Some(department) = self.step_department(&doc.item).await? else {
-				return self.stop(doc, cause, reason, back.declined_reason).await;
+				return boxed(|| self.stop(doc, cause, reason, back.declined_reason)).await;
 			};
 			Some(department)
 		} else {
 			let Some(router) = self.router_for(&doc.item).await? else {
-				return self.stop(doc, cause, reason, back.declined_reason).await;
+				return boxed(|| self.stop(doc, cause, reason, back.declined_reason)).await;
 			};
 			router.assignee()
 		};
@@ -280,7 +281,7 @@ impl Cx<'_> {
 		self.set_assignee(doc, to).await?;
 		(doc.given_by, doc.back) = (given_by, Some(back));
 		if most.is_some_and(|most| doc.item.returns >= most.saturating_mul(1 + passes(doc, StopReason::Returns))) {
-			return self.stop(doc, Cause::LimitReached, StopReason::Returns, note).await;
+			return boxed(|| self.stop(doc, Cause::LimitReached, StopReason::Returns, note)).await;
 		}
 		self.go(doc, Cause::Reassign, note).await
 	}

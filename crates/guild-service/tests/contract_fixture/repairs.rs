@@ -258,12 +258,17 @@ async fn a_result_with_two_commits_can_end_a_run() -> Outcome {
 	guild.clean().await
 }
 
-async fn over_budget(end: bool) -> Outcome<(Guild, Office, WorkItem, AskId, Held)> {
+async fn with_budget() -> Outcome<(Guild, Office)> {
 	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let ceilings = Limits { max_spend_micros_per_period: Some(100), ..Default::default() };
 	let o =
 		Office::limited(callers, Delivery::Stream, 3, 4, WorkspaceLimits { ceilings, period_seconds: None }).await?;
+	Ok((guild, o))
+}
+
+async fn over_budget(end: bool) -> Outcome<(Guild, Office, WorkItem, AskId, Held)> {
+	let (guild, o) = with_budget().await?;
 	let (id, p) = (&o.workspace.id, &o.person);
 	let cid = approve(&guild, &o, steps()).await?;
 	register(&o, 2, json!({})).await?;
@@ -364,6 +369,10 @@ async fn leaving_cancels_the_question_without_an_answer_on_someone_elses_behalf(
 	let graph = p.get_contract_graph(id, &root.id).await?;
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
 	p.remove_member(id, "bob").await?;
+	let former = client(&guild.url, "dev-person-bob");
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let refused = former.answer_ask(id, ask, &answer, &random()).await.unwrap_err();
+	assert_eq!(refused.code(), Some(ErrorCode::NotFound));
 	assert_eq!(p.get_ask(id, ask).await?.state, AskState::Canceled);
 	let item = children(&o, &root.id).await?.remove(1);
 	assert_eq!(item.status, Status::Failed);
