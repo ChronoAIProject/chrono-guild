@@ -90,11 +90,18 @@ async fn a_step_needs_a_visible_name() -> Outcome {
 	let office = Office::open_as(callers, Delivery::Stream, 0, 1).await?;
 	let CreateContract::Source { outline, source } = files("Example", "fn test() {}") else { unreachable!() };
 	let mut outline: Value = serde_json::from_str(&outline)?;
-	outline["steps"][0]["name"] = json!("\u{200b}");
-	let request = CreateContract::Source { outline: outline.to_string(), source };
-	let refused = office.person.create_contract(&office.workspace.id, &request, &random()).await;
-	let Err(guild_client::Error::Refused(error)) = refused else { panic!("expected an outline refusal") };
-	assert_eq!(error.problem.errors[0].field, "/outline");
+	outline["roles"] = json!([{"name":"writer","about":"Writes"}]);
+	for (name, visible) in [("Write", true), ("\u{200b}", false), ("Write\nthe text", false)] {
+		outline["steps"] = json!([{"number":1,"kind":"work","name":name,"role":"writer"}]);
+		let request = CreateContract::Source { outline: outline.to_string(), source: source.clone() };
+		let result = office.person.create_contract(&office.workspace.id, &request, &random()).await;
+		if visible {
+			result?;
+			continue;
+		}
+		let Err(guild_client::Error::Refused(error)) = result else { panic!("expected an outline refusal") };
+		assert_eq!(error.problem.errors[0].field, "/outline");
+	}
 	guild.clean().await
 }
 

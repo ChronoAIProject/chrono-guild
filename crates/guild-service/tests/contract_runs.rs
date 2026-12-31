@@ -280,8 +280,7 @@ async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
 	let graph = office.person.get_contract_graph(id, &link.run_item_id).await?;
 	let node = graph.nodes.iter().find(|n| n.number == link.number).unwrap();
 	let Some(Evidence::Decide { at, .. }) = node.evidence.as_ref() else { panic!("missing decision") };
-	assert!(at.is_some());
-	assert_eq!(*at, answered.answered_at);
+	assert_eq!(Some(*at), answered.answered_at);
 	Ok(())
 }
 
@@ -338,7 +337,7 @@ async fn two_replicas_serialize_answers_and_replay_each_once() -> Outcome {
 	assert_eq!(graph.nodes[2].step, Some(2));
 	assert!(graph.nodes.iter().all(|node| node.version == Some(1)));
 	assert!(matches!(graph.nodes[3].evidence, Some(Evidence::Review { approved: true, .. })));
-	assert!(matches!(&graph.nodes[4].evidence,Some(Evidence::Decide{choice,at:Some(_),..}) if choice=="Publish"));
+	assert!(matches!(&graph.nodes[4].evidence,Some(Evidence::Decide{choice,..}) if choice=="Publish"));
 	assert_eq!(graph.nodes[5].subject, graph.nodes[2].subject);
 	assert_eq!(graph.nodes[5].outcome, Some(NodeOutcome::Done));
 	let run = office.person.get_contract_run(id, &root.id).await?;
@@ -523,7 +522,9 @@ async fn a_bad_batch_creates_no_child_even_if_its_first_order_fits() -> Outcome 
 		let root = office.person.start_contract(id, &cid, &start(1), &random()).await?;
 		write(&office, &children(&office, &root.id).await?[0]).await?;
 		assert_eq!(children(&office, &root.id).await?.len(), 1);
-		assert_eq!(office.person.get_contract_run(id, &root.id).await?.state, ContractRunState::Failed);
+		let run = office.person.get_contract_run(id, &root.id).await?;
+		assert_eq!(run.state, ContractRunState::Failed);
+		assert_eq!((run.steps.ordered, run.steps.open), (1, 0), "a refused turn does not count");
 	}
 	guild.clean().await
 }
@@ -630,7 +631,7 @@ async fn closing_a_step_delivers_failure_and_closing_the_root_ends_the_run() -> 
 			Some(ErrorCode::StaleFence)
 		);
 		let run = person.get_contract_run(id, &root.id).await?;
-		assert_eq!(run.steps.open, 0);
+		assert_eq!((run.steps.ordered, run.steps.open), (if close_root { 1 } else { 2 }, 0));
 		assert_eq!(run.state, if close_root { ContractRunState::Canceled } else { ContractRunState::Stopped });
 		assert_eq!(run.head.number, if close_root { 3 } else { 5 });
 		assert_eq!(children(&office, &root.id).await?[0].status, Status::Canceled);
@@ -1148,9 +1149,7 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 		assert_eq!(result, done.then(|| submit(json!({"text":format!("Draft {changes}")})).result));
 		let graph = person.get_contract_graph(id, &root.id).await?;
 		assert_eq!(graph.nodes.len(), items.len() + 2);
-		assert!(
-			matches!(&graph.nodes[items.len()].evidence, Some(Evidence::Decide { choice: c, at: Some(_), .. }) if c == choice)
-		);
+		assert!(matches!(&graph.nodes[items.len()].evidence, Some(Evidence::Decide { choice: c, .. }) if c == choice));
 		follows(&office, &root.id).await?;
 	}
 	guild.clean().await

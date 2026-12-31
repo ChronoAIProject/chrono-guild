@@ -206,7 +206,7 @@ fn evidence(
 			Evidence::Decide {
 				choice: step.options.get(choice.checked_sub(1)? as usize)?.clone(),
 				by,
-				at: answered_at,
+				at: answered_at?,
 			},
 		),
 		What::Failed => return None,
