@@ -210,6 +210,19 @@ async fn it_finds_itself_and_its_owner_among_the_agents() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_replica_remembers_the_first_use_of_a_key() -> Outcome {
+	let mut setup = Setup::new(2).await?;
+	let (agent, key_id, own) = setup.session().await?;
+	setup.guild.replicas[0].stop().await?;
+	tokio::time::sleep(Duration::from_secs(6)).await;
+	own[0].get_workspace(&setup.id).await?;
+	until("the replica stops", 20, async || Ok(setup.guild.replicas[0].ended().then_some(()))).await?;
+	assert_eq!(setup.key(&agent.id, &key_id).await?.unwrap().state, KeyState::Works);
+	assert_eq!(setup.obstacles(&agent.id).await?, (vec![], false));
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn it_gets_work_once_something_comes_with_its_key() -> Outcome {
 	let setup = Setup::new(2).await?;
 	let (id, bob) = (&setup.id, &setup.bob);

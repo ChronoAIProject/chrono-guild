@@ -76,7 +76,7 @@ const LONGEST_RETRY_AFTER: u64 = 3600;
 
 /// Does its share of the background work until the service drains. Requests that are under way then
 /// still store events, so it sends or hands over those until `served` says that the last one ended.
-pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
+pub async fn work(app: Shared, served: oneshot::Receiver<()>) {
 	let sender = Sender {
 		client: client(app.push),
 		busy: Arc::default(),
@@ -96,7 +96,7 @@ pub async fn work(app: Shared, mut served: oneshot::Receiver<()>) {
 	tokio::spawn(crate::outage::ask_nyxid(app.clone()));
 	tokio::spawn(crate::memberships::watch(app.clone()));
 	tokio::spawn(crate::keys::watch(app.clone()));
-	tokio::spawn(crate::key_uses::watch(app.clone()));
+	let mut served = tokio::spawn(crate::key_uses::watch(app.clone(), served));
 	tokio::spawn(crate::reindex::watch_old_documents(app.clone()));
 	tokio::spawn(crate::retention::watch(app.clone()));
 	tokio::spawn(crate::erasure::watch(app.clone()));

@@ -20,6 +20,7 @@ use guild_rules::members::{self, Answer, By};
 use crate::{
 	app::fits,
 	background::ATTEMPT_MS,
+	boxed::boxed,
 	cx::{Cx, Pages, Reply, Who},
 	docs::*,
 	erasure::ERASED,
@@ -217,7 +218,7 @@ impl Cx<'_> {
 	async fn stop_agents(&mut self, ids: Vec<String>, why: &str) -> Result<(), Fault> {
 		for run in self.tx.find::<RunDoc>(Query::default().one_of("active_holder", ids.clone())).await? {
 			let item = self.item(&run.run.work_item_id).await?;
-			self.interrupt(item, why).await?;
+			boxed(|| self.interrupt(item, why)).await?;
 		}
 		self.pass_on_asks_to(ids, PassReason::AgentStopped).await
 	}
@@ -326,7 +327,7 @@ impl Cx<'_> {
 			self.change_workspace().workspace.coordinator = None;
 			workspace_changed(self, &["coordinator"]).await?;
 		}
-		self.orphan(doc.agent.id.as_str(), "The agent was archived.").await
+		boxed(|| self.orphan(doc.agent.id.as_str(), "The agent was archived.")).await
 	}
 
 	/// Takes away what the agent's new `access` or owner does not allow, as if the agent were gone for it.
@@ -347,7 +348,7 @@ impl Cx<'_> {
 		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", id)).await? {
 			let item = self.item(&run.run.work_item_id).await?;
 			if !self.may_do(agent, &item).await? {
-				self.interrupt(item, why).await?;
+				boxed(|| self.interrupt(item, why)).await?;
 			}
 		}
 		self.pass_on_asks_without_access(agent).await
@@ -359,14 +360,14 @@ impl Cx<'_> {
 		for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", assignee)).await? {
 			let item = self.item(&run.run.work_item_id).await?;
 			if item.item.assignee.as_ref().map(assignee_id) == Some(assignee) {
-				self.take_away(item, why).await?;
+				boxed(|| self.take_away(item, why)).await?;
 			} else {
-				self.interrupt(item, why).await?;
+				boxed(|| self.interrupt(item, why)).await?;
 			}
 		}
-		self.empty_queue_of(assignee, why).await?;
+		boxed(|| self.empty_queue_of(assignee, why)).await?;
 		self.recheck_teams_of(assignee).await?;
-		self.pass_on_asks(assignee).await
+		boxed(|| self.pass_on_asks(assignee)).await
 	}
 
 	/// The same for many, by their keys. Each can be large, so it holds one at a time.
@@ -374,7 +375,7 @@ impl Cx<'_> {
 		self.tx.load::<ItemDoc>(items.clone()).await?;
 		for key in items {
 			if let Some(item) = self.tx.get(&key).await? {
-				self.take_away(item, why).await?;
+				boxed(|| self.take_away(item, why)).await?;
 			}
 		}
 		Ok(())
@@ -397,9 +398,9 @@ impl Cx<'_> {
 				item.back = Some(Back { declined_reason: None, unclaimed: true });
 				if item.item.status == guild_contract::lifecycle::Status::Waiting {
 					if item.item.result.take().is_some() {
-						crate::boxed::boxed(|| self.pending_step(&item, None)).await?;
+						boxed(|| self.pending_step(&item, None)).await?;
 					}
-					self.close_rest(&item, None).await?;
+					boxed(|| self.close_rest(&item, None)).await?;
 				}
 				return self.go(&mut item, Cause::Reassign, Some(why.into())).await;
 			}
@@ -407,11 +408,11 @@ impl Cx<'_> {
 				self.go(&mut item, Cause::Resume, None).await?;
 			}
 			item.item.failure = Some(Failure { code: "assignee_gone".into(), message: why.into() });
-			return self.close(item, Cause::PermanentFailure, Some(why.into())).await;
+			return boxed(|| self.close(item, Cause::PermanentFailure, Some(why.into()))).await;
 		}
 		let router = self.router_for(&item.item).await?;
-		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
+		boxed(|| self.workers_changed(&item, None)).await?;
 		if router.is_some() {
 			item.back = Some(Back { declined_reason: None, unclaimed: true });
 		} else {
@@ -465,19 +466,19 @@ impl Cx<'_> {
 				.tx
 				.sift(assigned, |doc: ItemDoc| doc.item.step.is_some().then(|| crate::store::Doc::key(&doc)))
 				.await?;
-			self.take_away_all(steps, why).await?;
+			boxed(|| self.take_away_all(steps, why)).await?;
 			// A claim on an open department offer keeps the department as assignee.
 			for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", id)).await? {
 				let item = self.item(&run.run.work_item_id).await?;
 				if item.item.step.is_some() {
-					self.interrupt(item, why).await?;
+					boxed(|| self.interrupt(item, why)).await?;
 				}
 			}
 		}
-		self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone).await?;
+		boxed(|| self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone)).await?;
 		let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", person.id.as_str())).await?;
 		let ids = agents.into_iter().map(|doc| doc.agent.id.to_string()).collect();
-		self.stop_agents(ids, "The agent's owner may not work here any more.").await
+		boxed(|| self.stop_agents(ids, "The agent's owner may not work here any more.")).await
 	}
 }
 
@@ -855,7 +856,7 @@ pub async fn put_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let member = seat(cx, existing, subject, wanted.role, Some(wanted.display_name)).await?;
 	if held.is_some_and(|held| held >= Role::Member) && member.role < Role::Member {
 		let successor = successor(cx, &caller, &member, heir.as_ref()).await?;
-		cx.steps_back(&member, successor).await?;
+		boxed(|| cx.steps_back(&member, successor)).await?;
 	}
 	// After that, because the questions of its agents go to the escalation contact.
 	if let Some(heir) = heir {
@@ -963,7 +964,7 @@ pub async fn remove_member(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let heir = cx.heir(owner, ("new_owner", new_owner.as_deref())).await?;
 	let successor = successor(cx, &caller, &doc.member, heir.as_ref()).await?;
 	let id = doc.member.id.clone();
-	leave(cx, doc, successor).await?;
+	boxed(|| leave(cx, doc, successor)).await?;
 	// After that, because the questions of its agents go to the new escalation contact.
 	if let Some(heir) = heir {
 		cx.pass_on(id, &heir).await?;
@@ -985,18 +986,18 @@ pub async fn leave(cx: &mut Cx<'_>, mut doc: MemberDoc, successor: MemberId) -> 
 	end_beyond(cx, &doc.member).await?;
 	let agents: Vec<AgentDoc> = cx.tx.find(Query::default().is("owner", doc.member.id.as_str())).await?;
 	for agent in agents {
-		cx.archive_agent(agent).await?;
+		boxed(|| cx.archive_agent(agent)).await?;
 	}
 	let runtimes: Vec<RuntimeDoc> = cx.tx.find(Query::default().is("for", subject_key(&doc.member.subject))).await?;
 	for RuntimeDoc { runtime, .. } in runtimes {
 		if runtime.visibility == RuntimeVisibility::Private
 			&& runtime.owner_subject.as_ref() == Some(&doc.member.subject)
 		{
-			disconnect(cx, &runtime.id).await?;
+			boxed(|| disconnect(cx, &runtime.id)).await?;
 		}
 	}
 	cx.disable_triggers_of(&doc.member.id).await?;
-	cx.orphan(doc.member.id.as_str(), "The person left the workspace.").await
+	boxed(|| cx.orphan(doc.member.id.as_str(), "The person left the workspace.")).await
 }
 
 /// The path of an address for pushes can hold a secret of the receiver.
@@ -1222,7 +1223,7 @@ pub async fn disconnect(cx: &mut Cx<'_>, runtime_id: &RuntimeId) -> Result<(), F
 	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), runtime_id)).await?;
 	let Some(mut doc) = doc.filter(|doc| doc.connected) else { return Ok(()) };
 	for agent in cx.runtime_agents(runtime_id).await? {
-		cx.archive_agent(agent).await?;
+		boxed(|| cx.archive_agent(agent)).await?;
 	}
 	doc.connected = false;
 	doc.connection.revision = next(doc.connection.revision);
@@ -1460,7 +1461,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			old: Some(old),
 			key_id: None,
 		};
-		return Reply::json(200, &register(cx, registration, owner, wanted).await?);
+		return Reply::json(200, &boxed(|| register(cx, registration, owner, wanted)).await?);
 	}
 	let (runtime, connection) = agents_runtime(cx).await?;
 	let wanted: PutAgent = cx.body()?;
@@ -1488,7 +1489,7 @@ pub async fn put_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	let id = old.as_ref().map_or_else(|| cx.id(), |doc| doc.agent.id.clone());
 	let registration = Registration { id, runtime_id: runtime.id, external_id, old, scopes: None, key_id: None };
-	let mut agent = register(cx, registration, owner, wanted).await?;
+	let mut agent = boxed(|| register(cx, registration, owner, wanted)).await?;
 	hide_remover(&Who::Runtime(Box::new(connection)), &mut agent);
 	Reply::json(200, &agent)
 }
@@ -1518,7 +1519,7 @@ pub async fn create_agent(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		scopes: Some(scopes_of_itself(&member, wanted.scopes.take(), &[]).map_err(inside)?),
 		key_id: Some(key_id),
 	};
-	Reply::json(201, &register(cx, registration, owner, wanted).await.map_err(inside)?)
+	Reply::json(201, &boxed(|| register(cx, registration, owner, wanted)).await.map_err(inside)?)
 }
 
 /// Whom the agent belongs to from now on.
@@ -1642,7 +1643,7 @@ async fn register(
 			cx.tx.put(&doc).await?;
 			let id = doc.agent.id.clone();
 			let fields = if doc.agent.removed.is_some() { vec!["removed".into()] } else { vec![] };
-			cx.archive(doc, fields).await?;
+			boxed(|| cx.archive(doc, fields)).await?;
 			return Ok(cx.agent(&id).await?.agent);
 		}
 		Some(old) => {
@@ -1652,16 +1653,16 @@ async fn register(
 			cx.tx.put(&AgentDoc { workspace_id, agent: agent.clone(), archived_at, also_off }).await?;
 			cx.agent_changed(&agent, differences(&old.agent, &agent)).await?;
 			if !agent.enabled || agent.state == AgentState::Paused || !agent.takes_work {
-				cx.pass_on_asks_of(&agent).await?;
+				boxed(|| cx.pass_on_asks_of(&agent)).await?;
 			}
 			let new_owner = agent.owner != old.agent.owner;
 			if new_owner && !cx.idle(&[&agent]).await?.is_empty() {
 				// As when its owner becomes a viewer.
 				let why = "The agent has a new owner, who may not work here.";
-				cx.stop_agents(vec![agent.id.to_string()], why).await?;
+				boxed(|| cx.stop_agents(vec![agent.id.to_string()], why)).await?;
 			}
 			if (new_owner || agent.access != old.agent.access) && agent.access != AgentAccess::Workspace {
-				cx.enforce_access(&agent).await?;
+				boxed(|| cx.enforce_access(&agent)).await?;
 			}
 		}
 		None => {

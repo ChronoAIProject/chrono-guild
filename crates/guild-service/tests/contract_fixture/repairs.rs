@@ -1,3 +1,6 @@
+#[path = "parts.rs"]
+mod parts;
+
 use super::*;
 use guild_client::contract::{
 	ask::{Ask, AskState, Choice, PassAsk, PassReason},

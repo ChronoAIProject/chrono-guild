@@ -131,6 +131,24 @@ impl Browser<'_> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stopping_replica_leaves_a_late_sign_in_for_the_next_replica() -> Outcome {
+	let setup = Setup::new(2).await?;
+	let (address, cookie) = setup.leave("/").await?;
+	let code = setup.nyxid.approve(&address, "owner");
+	let state = state(&address);
+	let fields = [("code", code.as_str()), ("state", state.as_str())];
+	let first = &setup.guild.replicas[0];
+	first.stop().await?;
+	tokio::time::sleep(Duration::from_secs(11)).await;
+	let answer = setup.http.get(format!("{}/auth/callback", first.url)).query(&fields).header("cookie", &cookie);
+	let answer = answer.send().await?;
+	assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+	assert!(answer.headers().contains_key("retry-after"));
+	assert_eq!(location(&setup.come_back(&cookie, &fields).await?), "/");
+	setup.done().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_signs_in_works_and_signs_out() -> Outcome {
 	let setup = Setup::new(2).await?;
 	let (address, _) = setup.leave("/").await?;

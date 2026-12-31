@@ -54,6 +54,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **Fixed**
 
+- **During an update.** With a positive [stop delay](docs/deployment.md#start-stop-and-update), a replica still answers requests on open and new connections after the delay and asks callers to reconnect. Every stop then takes at least 12 seconds.
 - **A program that cannot start.** If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. The wait grows up to 15 minutes until a turn begins. Other agents keep working.
 - **Error texts.** If the program stops during a turn, the attempt still counts. In both cases the runner cleans the error text and shows the last lines of standard error in the run. Long failure reasons still appear in comments on the work item.
 

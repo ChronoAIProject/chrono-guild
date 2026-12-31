@@ -9,6 +9,7 @@ use guild_contract::{
 
 use crate::{
 	app::fits,
+	boxed::boxed,
 	cx::{Cx, Reply, Who, owner_may_not, takes_no_work},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -330,8 +331,9 @@ impl Cx<'_> {
 	/// The people and agents of the department who may work on this one. For a role, these are the ones who have it,
 	/// there or in a department below.
 	pub async fn takers(&mut self, doc: &ItemDoc, id: &DepartmentId, teams: &mut Teams) -> Result<Takers, Fault> {
-		let mut left_out = self.reviewers(&doc.item.review, doc.item.parent_id.as_ref()).await?;
+		let (mut left_out, step) = self.reviewers_and_step(&doc.item.review, doc.item.parent_id.as_ref()).await?;
 		left_out.extend(self.who_did(doc.item.checks_id.as_ref()).await?);
+		let excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
 		let requires = requires_values(&doc.item.expected_values);
 		let role = doc.role();
 		let places = if role.is_some() { self.with_those_below(id, teams).await? } else { vec![id.clone()] };
@@ -340,7 +342,7 @@ impl Cx<'_> {
 			let team = self.team(&place, teams).await?;
 			for person in team.people.iter().filter(|person| team.has(party_id(person), role)) {
 				// Someone can be in several of them.
-				if left_out.insert(party_id(person).to_owned()) {
+				if left_out.insert(party_id(person).to_owned()) && excluded.allows(self, person).await? {
 					candidates.push(person.clone());
 				}
 			}
@@ -349,8 +351,12 @@ impl Cx<'_> {
 				if !able || !left_out.insert(agent.id.to_string()) || !self.may_do(agent, doc).await? {
 					continue;
 				}
+				let party = Party::Agent(agent.id.clone());
+				if !excluded.allows(self, &party).await? {
+					continue;
+				}
 				if agent.active_runs < agent.max_concurrent_runs {
-					candidates.push(Party::Agent(agent.id.clone()));
+					candidates.push(party);
 				} else {
 					busy = true;
 				}

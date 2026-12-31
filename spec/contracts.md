@@ -46,6 +46,8 @@ Only a `built` version can have approval. Approving another version replaces the
 
 A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later. An exclusion applies in both directions, with the `apart` rule of the role that declared it. It covers fixed assignments from the start. In a department it covers the person or agent who holds or has answered the other role's order. Canceling someone else's step does not count as working on it.
 
+Anyone who has run a part at any depth below a step or holds an open part counts as a worker of that step, even for later revisions. The same rules apply to each part, so a part of a review cannot go to anyone who did the work under review.
+
 A fixed reviewer or check agent cannot hold **any** work role in this version, even if `never` names fewer roles.
 
 Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.

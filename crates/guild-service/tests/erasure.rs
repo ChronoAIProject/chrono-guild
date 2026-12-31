@@ -846,8 +846,14 @@ async fn very_much_text_goes_in_parts_whatever_happens_meanwhile() -> Outcome {
 		let is_long = doc! { "$expr": { "$gt": [{ "$bsonSize": "$$ROOT" }, 10_000] } };
 		Ok(data.collection::<Document>("comments").count_documents(is_long).await? as usize)
 	};
-	until("a part of it is gone", 30, async || Ok((long_ones().await? < COMMENTS).then_some(()))).await?;
-	guild.replicas[0].kill().await;
+	let replica = &mut guild.replicas[0];
+	until("a part of it is gone", 30, async || {
+		assert!(!replica.ended(), "the replica exited while erasing text");
+		Ok((long_ones().await? < COMMENTS).then_some(()))
+	})
+	.await?;
+	replica.stop().await?;
+	until("the replica stops", 20, async || Ok(replica.ended().then_some(()))).await?;
 	let left = long_ones().await?;
 	assert!((1..COMMENTS).contains(&left), "{left} comments are left, so it did not go in parts");
 	// From here on it stops anywhere, also in the parts that depend on each other.

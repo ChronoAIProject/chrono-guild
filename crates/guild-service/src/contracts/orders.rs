@@ -76,12 +76,14 @@ fn describe(
 ) -> Result<(), Fault> {
 	input["subject"] = json!(subject);
 	let item = &target.item;
+	let name = &item.step.as_ref().ok_or_else(invalid)?.name;
 	let values = item.result.as_ref().and_then(|r| r.output.as_ref()).and_then(|v| v.get("values"));
 	if kind != StepKind::Work {
-		let name = &item.step.as_ref().ok_or_else(invalid)?.name;
 		details.push_str(&format!("\n\nAbout the result of order {}, {name}.", subject.of));
 		if let Some(failure) = &item.failure {
 			details.push_str(&format!("\n\n{name} failed:{}", goal::quote(&failure.message)));
+		} else if item.status == Status::Rejected {
+			details.push_str(&format!("\n\n{name} was rejected."));
 		} else if item.status == Status::Canceled {
 			details.push_str(&format!("\n\n{name} was canceled."));
 		}
@@ -98,22 +100,29 @@ fn describe(
 			.and_then(|v| v["branch"].as_str())
 			.or_else(|| source["branch"].as_str())
 			.or_else(|| source["needs"]["branch"].as_str());
+		input["commit"] = json!(commit);
 		if let Some(branch) = branch {
 			input["branch"] = json!(branch);
-			let label = input["branch"].to_string();
-			// A branch can itself be a long text supplied as a run input.
-			// Avoid displaying it twice at the expense of the commit.
-			if label.chars().count() > 8_000 {
-				details.push_str(if input["branch"] == input["needs"]["branch"] {
-					"\n\nBranch (see input.needs.branch)"
-				} else {
-					"\n\nBranch (see input.branch)"
-				});
+			let from_needs = input["branch"] == input["needs"]["branch"];
+			let multiline = goal::multiline(branch);
+			let label = if multiline { goal::quote(branch) } else { input["branch"].to_string() };
+			// Leave room for the commit and the command. A worker can also
+			// name a branch that differs from the one in the run inputs.
+			let fits = work::small("input", Some(input)).is_ok();
+			if !fits {
+				input.as_object_mut().ok_or_else(invalid)?.remove("branch");
+			}
+			if fits && label.chars().count() <= 8_000 {
+				let separator = if multiline { ":" } else { " " };
+				details.push_str(&format!("\n\nBranch{separator}{label}"));
+			} else if from_needs {
+				details.push_str("\n\nBranch (see input.needs.branch)");
+			} else if fits {
+				details.push_str("\n\nBranch (see input.branch)");
 			} else {
-				details.push_str(&format!("\n\nBranch {label}"));
+				details.push_str(&format!("\n\nBranch (see the result of order {}, {name})", subject.of));
 			}
 		}
-		input["commit"] = json!(commit);
 		details.push_str(&format!("\n\nCommit {commit}"));
 	}
 	if kind != StepKind::Work
@@ -304,18 +313,12 @@ impl ContractRunDoc {
 			Order::Work { after, .. } => self.dependencies(cx, after, &mut details, &mut wanted, &mut input).await?,
 			Order::End { .. } => return Err(invalid()),
 		};
-		let subject = if let Some((target, subject)) = target {
-			describe(&mut details, &mut input, &target, &subject, step.kind)?;
-			Some(subject)
-		} else {
-			None
-		};
 		let assignee = if let Some(command) = &step.run {
 			if step.kind != StepKind::Check || !outline.commands.contains(command) {
 				return Err(invalid());
 			}
 			let mut check = json!({"run":command});
-			if let Some(commit) = subject.as_ref().and_then(|s| s.commit.as_ref()) {
+			if let Some(commit) = target.as_ref().and_then(|(_, s)| s.commit.as_ref()) {
 				check["commit"] = json!(commit);
 			}
 			input["check"] = check;
@@ -323,6 +326,12 @@ impl ContractRunDoc {
 		} else {
 			let name = step.role.as_ref().ok_or_else(invalid)?;
 			self.approval.roles.get(name).ok_or_else(invalid)?.clone()
+		};
+		let subject = if let Some((target, subject)) = target {
+			describe(&mut details, &mut input, &target, &subject, step.kind)?;
+			Some(subject)
+		} else {
+			None
 		};
 		wanted.expected_values = match step.kind {
 			StepKind::Work => step.gives.clone(),
@@ -352,14 +361,6 @@ impl ContractRunDoc {
 			wanted.expected_values.push(expected("commit", ValueType::Commit));
 		}
 		wanted.goal = goal::compose(outline, step, turn, index, &input["needs"], &details);
-		// Never reject a valid run input just because copying a branch
-		// from needs a second time would exceed the item's JSON limit.
-		if input.get("branch").is_some_and(|b| b == &input["needs"]["branch"])
-			&& work::small("input", Some(&input)).is_err()
-			&& let Some(fields) = input.as_object_mut()
-		{
-			fields.remove("branch");
-		}
 		wanted.input = Some(input);
 		wanted.assignee = Some(assignee.clone());
 		cx.check_parts(&mut wanted, &Clean::default()).await?;
@@ -387,7 +388,7 @@ impl ContractRunDoc {
 			};
 			if let Some(party) = party {
 				let reviewed = subject.as_ref().filter(|_| step.kind == StepKind::Review);
-				self.independent(cx, outline, role, &party, reviewed).await?;
+				boxed(|| self.independent(cx, outline, role, &party, reviewed, None)).await?;
 			}
 		}
 		cx.check_people(who, &root.item.originator, &wanted, None).await.map_err(|e| match e {
@@ -399,7 +400,7 @@ impl ContractRunDoc {
 
 	async fn issue(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, child: Child<'_>) -> Result<(), Fault> {
 		let Child { step, wanted, subject } = child;
-		let mut created = cx.create(wanted, root.item.originator.clone(), Some(root), None, None).await?;
+		let mut created = boxed(|| cx.create(wanted, root.item.originator.clone(), Some(root), None, None)).await?;
 		root.note_child();
 		self.run.steps.ordered += 1;
 		self.run.steps.open += 1;
@@ -416,7 +417,7 @@ impl ContractRunDoc {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
 			let body =
 				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
-			Some(cx.put_ask(&mut created, Party::Member(id), body, None).await?.id)
+			Some(boxed(|| cx.put_ask(&mut created, Party::Member(id), body, None)).await?.id)
 		} else {
 			None
 		};
@@ -452,7 +453,7 @@ impl ContractRunDoc {
 				}
 				Outcome::Stopped => ContractRunState::Stopped,
 			};
-			return self.finish(cx, root, state, "contract", of.map(|q| q.0), None).await;
+			return boxed(|| self.finish(cx, root, state, "contract", of.map(|q| q.0), None)).await;
 		}
 		let limits = cx.limits(&root.item).await?;
 		let tree = Query::default().is("root", root.item.id.as_str());
@@ -461,7 +462,7 @@ impl ContractRunDoc {
 		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
 			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
-				return self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None).await;
+				return boxed(|| self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None)).await;
 			}
 			let child = boxed(|| self.prepare(cx, who, root, outline, &turn.new, i)).await;
 			match child {

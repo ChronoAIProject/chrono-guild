@@ -69,16 +69,16 @@ macro_rules! step {
 		let workspace: Option<&WorkspaceId> = $workspace;
 		let mut tries = 1;
 		loop {
-			let once = async {
+			let once = boxed(|| async {
 				let mut cx = begin_step($job.app, workspace, tries > 1).await?;
 				let $cx = &mut cx;
 				let done: Result<_, Fault> = async { $work }.await;
 				let done = done?;
 				if cx.tx.wrote() {
-					cx.commit().await?;
+					boxed(|| cx.commit()).await?;
 				}
 				Ok(done)
-			};
+			});
 			match in_time(once).await {
 				Err(Fault::Conflict) if tries < TRIES => tries += 1,
 				done => break done,
