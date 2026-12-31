@@ -7,7 +7,7 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{BuildResult as Result, problem, source::PROGRAM, syntax::Functions};
+use crate::{BuildResult as Result, excerpt, problem, source::PROGRAM, syntax::Functions};
 
 pub const RUST: &str = "1.100.1";
 pub const VERUS: &str = "0.2026.12.20.7c69201";
@@ -132,17 +132,27 @@ impl Tools {
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
 		check_names(&parsed, names)?;
 		fs::write(root.join("results.json"), report)?;
-		Ok(Self::coverage(root)?)
+		Self::coverage(root)
 	}
 
-	fn coverage(root: &Path) -> io::Result<()> {
+	fn coverage(root: &Path) -> Result<()> {
 		let checked = Command::new("python3")
 			.current_dir(root)
 			.args(COVERAGE)
 			.output()
 			.map_err(|_| io::Error::other("install Python 3"))?;
 		if !checked.status.success() {
-			return Err(io::Error::other(String::from_utf8_lossy(&checked.stderr).trim().to_owned()));
+			let stderr = String::from_utf8_lossy(&checked.stderr);
+			let mut fields = stderr.trim().splitn(4, ':');
+			if checked.status.code() == Some(1)
+				&& fields.next() == Some(PROGRAM)
+				&& let Some(line) = fields.next().and_then(|n| n.parse().ok())
+				&& let Some(column) = fields.next().and_then(|n| n.parse().ok())
+				&& let Some(text) = fields.next()
+			{
+				return Err(problem(PROGRAM, line, column, excerpt(text)).into());
+			}
+			return Err(io::Error::other(excerpt(stderr.trim())).into());
 		}
 		Ok(())
 	}
@@ -176,7 +186,7 @@ fn check_names(report: &Value, names: &Functions) -> io::Result<()> {
 	}
 	for name in names.rules.union(&names.proofs) {
 		if report["func-details"].get(format!("contract_logic::contract::{name}")).is_none() {
-			return Err(io::Error::other(format!("Verus did not check contract::{name}")));
+			return Err(io::Error::other(format!("Verus did not check contract::{}", excerpt(name))));
 		}
 	}
 	Ok(())
@@ -209,14 +219,14 @@ fn run(cmd: &mut Command) -> Result<Vec<u8>> {
 					path.strip_prefix("logic/").unwrap_or(path),
 					s["line_start"].as_u64().unwrap_or(1) as usize,
 					s["column_start"].as_u64().unwrap_or(1) as usize,
-					text,
+					excerpt(text),
 				)
 				.into());
 			}
 		}
 	}
 	let reason = message.unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_owned());
-	Err(io::Error::other(format!("compiler failed with {status}: {reason}")).into())
+	Err(io::Error::other(format!("compiler failed with {status}: {}", excerpt(&reason))).into())
 }
 
 #[cfg(test)]
@@ -248,7 +258,10 @@ mod tests {
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
-			Tools::coverage(root)
+			Tools::coverage(root).map_err(|e| match e {
+				crate::BuildError::Tool(e) => e,
+				crate::BuildError::Refused(p) => panic!("unexpected source problem {p:?}"),
+			})
 		};
 		assert!(check_names(&report, &names).unwrap_err().to_string().contains("one_order"));
 		assert!(check(&report).unwrap_err().to_string().contains("one_order"));
@@ -336,5 +349,31 @@ esac"#,
 			let err = run(&mut Command::new(tool)).unwrap_err();
 			assert!(matches!(err,crate::BuildError::Tool(e) if e.to_string().contains("No space left on device")));
 		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn tool_excerpts_and_source_refusals() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		let text = format!("bad\n::error::\u{1b}{}", "x".repeat(100));
+		let diagnostic =
+			serde_json::json!({"level":"error", "message":text,"spans":[{"file_name":text,"line_start":2}]});
+		let tool = script(root, "compiler", &format!("printf '%s\\n' '{diagnostic}' >&2; exit 1"));
+		let Err(crate::BuildError::Refused(p)) = run(&mut Command::new(tool)) else { panic!() };
+		for excerpt in [p.file, p.text] {
+			assert!(excerpt.chars().count() <= 80 && excerpt.contains(r"bad\n") && excerpt.contains(r"\u{1b}"));
+		}
+	}
+
+	#[test]
+	fn author_error_in_the_independent_inventory() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		fs::write(root.join("lib.rs"), "pub mod contract;").unwrap();
+		fs::write(root.join(PROGRAM), "\nfn extra() {}").unwrap();
+		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root) else { panic!("expected a source problem") };
+		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 1));
+		assert!(p.text.contains("extra promises nothing"));
 	}
 }

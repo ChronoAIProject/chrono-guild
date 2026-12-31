@@ -15,17 +15,28 @@ use verus_syn::{
 
 use crate::{Result, problem, source::PROGRAM};
 
-fn at(span: Span, message: impl AsRef<str>) -> Problem {
+pub(crate) fn at(span: Span, message: impl AsRef<str>) -> Problem {
 	let pos = span.start();
 	problem(PROGRAM, pos.line, pos.column + 1, message)
 }
 
 fn parse_error(e: syn::Error) -> Problem {
-	at(e.span(), e.to_string())
+	at(e.span(), crate::excerpt(&e.to_string()))
 }
 
 fn form(t: &impl ToTokens) -> String {
 	t.to_token_stream().to_string()
+}
+
+// The independent coverage check reads source text, including the layout
+// of the forms that disappear when compiled without Verus.
+fn opening(attr: &Attribute, start: Span, expected: &str) -> Result<()> {
+	let prefix = attr.span().join(start).and_then(|s| s.source_text()).unwrap_or_default().replace("\r\n", "\n");
+	if prefix != format!("#[cfg(verus_only)]\n{expected}") {
+		let pos = if attr.span().end().line == start.start().line { attr.span() } else { start };
+		return Err(at(pos, format!("put #[cfg(verus_only)] on its own line immediately before {expected}")));
+	}
+	Ok(())
 }
 
 fn proof_only(attrs: &[Attribute]) -> bool {
@@ -162,6 +173,10 @@ fn library_call(name: &str) -> bool {
 	CALLS.contains(&name) || name.strip_prefix("claim_").and_then(crate::sentence).is_some()
 }
 
+fn plain_name(id: &syn::Ident) -> bool {
+	id.to_string().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 fn author_name(id: &syn::Ident) -> Result<()> {
 	let name = id.to_string();
 	let name = name.strip_prefix("r#").unwrap_or(&name);
@@ -276,7 +291,9 @@ impl Functions {
 }
 
 pub fn parse(text: &str) -> Result<Functions> {
-	let file = syn::parse_str::<syn::File>(text).map_err(parse_error)?;
+	let tokens = text.parse::<proc_macro2::TokenStream>().map_err(|e| at(e.span(), "expected Rust tokens"))?;
+	crate::limits::rust(tokens.clone(), 0)?;
+	let file = syn::parse2::<syn::File>(tokens).map_err(parse_error)?;
 	let mut fns = Functions::default();
 	let mut check = Check { proof: false, error: None, calls: vec![], phases: vec![] };
 	for attr in &file.attrs {
@@ -296,13 +313,17 @@ pub fn parse(text: &str) -> Result<Functions> {
 				if matches!(u.vis, syn::Visibility::Inherited)
 					&& u.leading_colon.is_none()
 					&& proof_only(&u.attrs)
-					&& form(&u.tree) == "vstd :: prelude :: *" => {}
+					&& form(&u.tree) == "vstd :: prelude :: *" =>
+			{
+				opening(&u.attrs[0], u.semi_token.span, "use vstd::prelude::*;")?;
+			}
 			Item::Use(u) => return Err(at(u.use_token.span, "expected a private contract import")),
 			Item::Fn(f) if matches!(f.sig.mode, FnMode::Default) => {
 				check.function(f)?;
 				fns.rules.insert(f.sig.ident.to_string());
 			}
 			Item::Macro(m) if proof_only(&m.attrs) && m.mac.path.is_ident("verus") && m.ident.is_none() => {
+				opening(&m.attrs[0], m.mac.delimiter.span().open(), "verus! {")?;
 				let block = syn::parse2::<syn::File>(m.mac.tokens.clone()).map_err(parse_error)?;
 				check.proof = true;
 				for a in &block.attrs {
@@ -363,6 +384,9 @@ impl Check {
 	fn function(&mut self, f: &syn::ItemFn) -> Result<()> {
 		let s = &f.sig;
 		author_name(&s.ident)?;
+		if !plain_name(&s.ident) {
+			return Err(at(s.ident.span(), "use a plain ASCII function name without a raw prefix"));
+		}
 		if matches!(f.vis, syn::Visibility::Restricted(_)) {
 			return Err(at(f.vis.span(), "expected pub or private visibility"));
 		}
@@ -397,12 +421,19 @@ impl Check {
 					&& let Ok(id) = dual.parse_args::<syn::Ident>()
 				{
 					author_name(&id)?;
+					let expected = format!("#[cfg_attr(verus_only, verus_verify(dual_spec({id})))]");
+					if !plain_name(&id) || a.span().source_text().as_deref() != Some(expected.as_str()) {
+						return Err(at(a.span(), "write #[cfg_attr(verus_only, verus_verify(dual_spec(name)))]"));
+					}
 					dual_spec = true;
 					continue;
 				}
 			}
 			if !meta.path.is_ident("verus_spec") || specified {
 				return Err(at(a.span(), "expected one verus_spec"));
+			}
+			if !a.span().source_text().is_some_and(|text| text.starts_with("#[cfg_attr(verus_only, verus_spec(")) {
+				return Err(at(a.span(), "start the attribute with #[cfg_attr(verus_only, verus_spec("));
 			}
 			let spec = meta.parse_args::<SignatureSpecAttr>().map_err(parse_error)?;
 			if !spec.spec.ensures.as_ref().is_some_and(|e| !e.exprs.exprs.is_empty()) {
@@ -426,6 +457,32 @@ impl Check {
 }
 
 impl<'ast> Visit<'ast> for Check {
+	fn visit_ident(&mut self, id: &'ast syn::Ident) {
+		let name = id.to_string();
+		let name = name.strip_prefix("r#").unwrap_or(&name);
+		if name.starts_with("assume")
+			|| name.starts_with("external")
+			|| name.starts_with("include")
+			|| matches!(
+				name,
+				"admit"
+					| "axiom"
+					| "verifier"
+					| "verus_verify"
+					| "unimplemented"
+					| "todo"
+					| "cfg"
+					| "cfg_attr"
+					| "path"
+					| "macro_rules"
+					| "unsafe"
+					| "exec"
+					| "uninterp"
+			) {
+			self.error.get_or_insert_with(|| at(id.span(), "choose a name that the proof checker does not reserve"));
+		}
+	}
+
 	fn visit_token_stream(&mut self, tokens: &'ast proc_macro2::TokenStream) {
 		// Every approved token stream has its own parser above or below.
 		self.reject(tokens);
@@ -441,6 +498,16 @@ impl<'ast> Visit<'ast> for Check {
 		match stmt {
 			Stmt::Local(_) | Stmt::Expr(..) => visit::visit_stmt(self, stmt),
 			Stmt::Macro(m) if !self.proof && proof_only(&m.attrs) && m.mac.path.is_ident("proof") => {
+				let span = m.attrs[0].span().join(m.mac.delimiter.span().open());
+				let source = span.and_then(|s| s.source_text()).unwrap_or_default();
+				if !source
+					.strip_prefix("#[cfg(verus_only)]")
+					.and_then(|s| s.strip_suffix("proof! {"))
+					.is_some_and(|gap| !gap.is_empty() && gap.trim().is_empty())
+				{
+					self.error.get_or_insert_with(|| at(m.mac.span(), "write #[cfg(verus_only)] followed by proof! {"));
+					return;
+				}
 				match syn::Block::parse_within.parse2(m.mac.tokens.clone()) {
 					Ok(body) => {
 						self.proof = true;

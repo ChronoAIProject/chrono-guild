@@ -30,12 +30,23 @@ if [ "${1:-}" = "--install-verus" ]; then
     exit 0
 fi
 
-for crate in guild-rules guild-contract-kit; do
+verify_crate() {
+	crate=$1
 	echo "$crate"
 	"$work/verus-$platform/verus" --crate-type lib --crate-name "$(echo "$crate" | tr - _)" --edition 2024 \
-		--no-cheating --output-json "crates/$crate/src/lib.rs" >"$work/results.json"
-	python3 scripts/check_proofs.py "$crate" "$work/results.json"
-done
+		--no-cheating --output-json "crates/$crate/src/lib.rs" >"$work/$crate.json"
+	python3 scripts/check_proofs.py "$crate" "$work/$crate.json"
+}
+
+verify_crate guild-rules &
+rules=$!
+verify_crate guild-contract-kit &
+kit=$!
+# Always wait for both before removing the shared tools.
+failed=0
+wait "$rules" || failed=1
+wait "$kit" || failed=1
+[ "$failed" = 0 ] || exit 1
 
 rustup target add wasm32-unknown-unknown
 cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
@@ -43,5 +54,5 @@ cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
 # Use the very same verifier and checksum for the generated logical crate.
 if [ "${1:-}" = "--contracts" ]; then
     VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
-        --include-ignored --test-threads 1 --nocapture
+        --include-ignored --test-threads 2 --nocapture
 fi

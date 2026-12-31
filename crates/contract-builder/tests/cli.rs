@@ -52,3 +52,23 @@ fn success_publishes_the_module_and_its_record() {
 	assert_eq!(v["build"]["module_sha256"], hex::encode(Sha256::digest(bytes)));
 	assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
 }
+
+#[test]
+fn diagnostics_keep_excerpts_on_one_line() {
+	let temp = tempfile::tempdir().unwrap();
+	let source = temp.path().join("source");
+	fs::create_dir(&source).unwrap();
+	let key = format!("x\n::error::\u{1b}[31m##[warning]{}", "é".repeat(100));
+	fs::write(source.join("outline.json"), serde_json::json!({key:null}).to_string()).unwrap();
+	fs::write(source.join("contract.rs"), "").unwrap();
+	let out = temp.path().join("out");
+	let result = builder().arg(&source).arg(&out).output().unwrap();
+	assert!(!result.status.success());
+	let stderr = String::from_utf8(result.stderr).unwrap();
+	assert_eq!(stderr.lines().count(), 2);
+	let v: serde_json::Value = serde_json::from_slice(&fs::read(out.join("version.json")).unwrap()).unwrap();
+	let text = v["problems"][0]["text"].as_str().unwrap();
+	assert!(stderr.contains(text) && text.contains(r"x\n") && text.contains(r"\u{1b}"));
+	assert!(!text.contains("##[") && !text.contains('\n'));
+	assert!(text.strip_prefix("unknown field ").unwrap().chars().count() <= 80);
+}

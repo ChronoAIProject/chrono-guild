@@ -1,3 +1,5 @@
+mod inputs;
+
 use std::fs;
 
 use guild_contract::contracts::{ExampleKind, NodeKind, NodeOutcome};

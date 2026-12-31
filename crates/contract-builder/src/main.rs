@@ -34,9 +34,9 @@ fn main() -> io::Result<ExitCode> {
 		Err(BuildError::Tool(e)) => return Err(e),
 	};
 	for problem in problems {
-		eprintln!("{}:{}:{} {}", problem.file, problem.line, problem.column, problem.text);
+		eprintln!("problem in {}:{}:{} {}", problem.file, problem.line, problem.column, problem.text);
 	}
-	eprintln!("build refused, see {}", record.display());
+	eprintln!("build refused, see version.json in the output directory");
 	Ok(ExitCode::FAILURE)
 }
 

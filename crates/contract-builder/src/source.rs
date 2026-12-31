@@ -12,7 +12,7 @@ use crate::{BuildResult, problem};
 pub const OUTLINE: &str = "outline.json";
 pub const PROGRAM: &str = "contract.rs";
 const MAX_OUTLINE: usize = 32 * 1024;
-const MAX_PAIR: usize = 96 * 1024;
+const MAX_RUST: usize = 64 * 1024;
 
 /// Hash the original UTF-8 bytes of the outline, then the Rust source.
 /// Each byte count is an unsigned 64-bit big-endian prefix.
@@ -41,11 +41,7 @@ fn read(dir: &Path, file: &str, limit: usize) -> BuildResult<String> {
 	if bytes.len() > limit {
 		return Err(at(
 			limit,
-			if file == OUTLINE {
-				"outline.json exceeds 32 KiB"
-			} else {
-				"outline.json and contract.rs together exceed 96 KiB"
-			},
+			if file == OUTLINE { "outline.json exceeds 32 KiB" } else { "contract.rs exceeds 64 KiB" },
 		)
 		.into());
 	}
@@ -72,6 +68,6 @@ pub fn pair(dir: &Path) -> BuildResult<Source> {
 		return Err(problem(file, 1, 1, "missing source file").into());
 	}
 	let outline = read(dir, OUTLINE, MAX_OUTLINE)?;
-	let rust = read(dir, PROGRAM, MAX_PAIR - outline.len())?;
+	let rust = read(dir, PROGRAM, MAX_RUST)?;
 	Ok(Source { outline, rust })
 }

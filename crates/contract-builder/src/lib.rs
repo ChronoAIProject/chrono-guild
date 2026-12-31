@@ -1,6 +1,7 @@
 //! Build the repository's contracts from a bounded pair of source files.
 
 mod examples;
+mod limits;
 mod outline;
 mod source;
 mod syntax;
@@ -48,9 +49,15 @@ impl From<io::Error> for BuildError {
 
 type BuildResult<T> = std::result::Result<T, BuildError>;
 
+// A diagnostic can also be a line in a CI log. Escape legacy commands even
+// in the middle of a line and keep the excerpt bounded after escaping.
+fn excerpt(text: &str) -> String {
+	text.escape_debug().take(80).collect::<String>().replace("##[", r"\u{23}#[").chars().take(80).collect()
+}
+
 fn problem(file: &str, line: usize, column: usize, text: impl AsRef<str>) -> Problem {
 	Problem {
-		file: file.into(),
+		file: excerpt(file),
 		line: line.max(1) as u32,
 		column: column.max(1) as u32,
 		text: text.as_ref().chars().take(2000).collect(),

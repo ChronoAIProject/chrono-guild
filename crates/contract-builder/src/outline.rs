@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{common::name_problem, contracts::*, values::ValueType};
 
-use crate::{Result, problem, source::OUTLINE};
+use crate::{Result, excerpt, limits, problem, source::OUTLINE};
 
 // Wire readers tolerate future fields. For source files we also need the
 // exact input keys, including empty lists that serialization would omit.
@@ -33,10 +33,11 @@ fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -
 		let offset = json.len() - rest.len();
 		let key = token::<String>(json, rest)?;
 		if !names.contains(&key.as_str()) {
-			return Err(at(json, offset, &format!("unknown field {key}")));
+			return Err(at(json, offset, &format!("unknown field {}", excerpt(&key))));
 		}
 		take(json, rest, ':')?;
 		match (section, key.as_str()) {
+			("steps", "options") => options(json, rest)?,
 			("outline", "limits") => {
 				fields(json, &key, rest, steps)?;
 			}
@@ -68,6 +69,21 @@ fn fields(json: &str, section: &str, rest: &mut &str, steps: &mut Vec<Fields>) -
 	Ok(found)
 }
 
+fn options(json: &str, rest: &mut &str) -> Result<()> {
+	take(json, rest, '[')?;
+	while !rest.starts_with(']') {
+		let offset = json.len() - rest.len();
+		if !limits::label(&token::<String>(json, rest)?) {
+			return Err(at(json, offset, "use a visible option without quotes, controls or surrounding spaces"));
+		}
+		if !rest.starts_with(',') {
+			break;
+		}
+		take(json, rest, ',')?;
+	}
+	take(json, rest, ']')
+}
+
 fn take(json: &str, rest: &mut &str, ch: char) -> Result<()> {
 	*rest =
 		rest.strip_prefix(ch).ok_or_else(|| at(json, json.len() - rest.len(), &format!("expected {ch}")))?.trim_start();
@@ -79,17 +95,20 @@ fn token<T: serde::de::DeserializeOwned>(json: &str, rest: &mut &str) -> Result<
 	let value = tokens
 		.next()
 		.transpose()
-		.map_err(|e| at(json, json.len() - rest.len(), &e.to_string()))?
+		.map_err(|e| at(json, json.len() - rest.len(), &excerpt(&e.to_string())))?
 		.ok_or_else(|| at(json, json.len(), "incomplete outline"))?;
 	*rest = rest[tokens.byte_offset()..].trim_start();
 	Ok(value)
 }
 
 pub fn parse(json: &str) -> Result<Outline> {
+	limits::json(json)?;
 	let mut steps = vec![];
 	let top = fields(json, "outline", &mut json.trim_start(), &mut steps)?;
-	let o: Outline = serde_json::from_str(json).map_err(|e| problem(OUTLINE, e.line(), e.column(), e.to_string()))?;
+	let o: Outline =
+		serde_json::from_str(json).map_err(|e| problem(OUTLINE, e.line(), e.column(), excerpt(&e.to_string())))?;
 	let invalid = |field: &str, message: &str| at(json, top[field], message);
+	limits::tables(&o, invalid)?;
 	if name_problem(&o.name).is_some() || o.name.chars().count() > 200 {
 		return Err(invalid("name", "expected a visible name on one line of at most 200 characters"));
 	}

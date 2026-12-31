@@ -560,6 +560,7 @@ dependencies = [
  "proc-macro2",
  "program-engine",
  "quote",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

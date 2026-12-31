@@ -150,6 +150,40 @@ To add a property to the library, review its sentence and predicate together. Ad
 include it in `goals` where applicable, and add [histories](../crates/guild-contract-kit/tests/proofs/claims.rs)
 that satisfy and violate it. Check the binding to a real outline and run the proofs below.
 
+## Clear problems for the author
+
+Use at most 64 KiB for the Rust file. Keep both files at most 64 levels deep in parentheses,
+brackets and braces. Delimiters in a string or comment do not count. The builder allows 160 tokens
+along a path through a Rust expression, counting the enclosing syntax. Each surrounding
+brace group counts as five tokens because blocks also invoke the statement parser. Split long operator
+chains and method calls into local bindings. Use `match` for many alternatives to a chain of `else if`.
+Each generated table takes at most 256 rows. Count all state-step pairs together, all transitions
+together and all role exclusions together.
+
+The builder copies a decision option into the sentence about a person's choice. Use visible
+labels without quotation marks, control characters, line breaks, invisible characters or
+surrounding spaces. Apostrophes inside words such as `don't` and `don’t` are fine.
+
+The [parser](../crates/contract-builder/src/syntax.rs) checks the layout that the
+[proof checker](../scripts/check_proofs.py) reads. Keep `#[cfg(verus_only)]` on its own line
+immediately above `verus! {` or `use vstd::prelude::*;`. Start both at column one.
+For a proof inside a function use `#[cfg(verus_only)] proof! {`. Copy the spelling and spacing
+of the attributes in the example. Use ASCII function names without a raw prefix.
+
+| What the proof checker refuses | Where the builder checks it |
+| --- | --- |
+| A string that could hide a brace, or a block without an end | The Rust tokenizer pairs delimiters. `Check::visit_lit` accepts only integers and booleans. |
+| A forbidden word in a proof or in executable code | `Check::visit_ident` checks names, including local bindings. `Check::visit_attribute`, `Check::visit_macro` and `Check::visit_expr` check the allowed forms. |
+| A conditional import or proof block it cannot recognize | `parse` checks the import and `verus!` opening. `Check::visit_stmt` checks the `proof!` opening. |
+| A function that runs inside a proof | `parse` admits only specification and proof functions there. `Check::visit_stmt` rejects nested functions. |
+| A function without a promise or with an unrecognized attribute | `Check::function` checks the exact attribute opening, a nonempty `ensures` and the optional `dual_spec(name)`. |
+| A module without its own file, a file outside the crate or one without a rule | `source::pair` limits the input files. `parse` rejects modules and requires both entry points. The builder supplies the other files. |
+| An incomplete or unsuccessful report, missing names or too few verified functions | Only the report can show these. `tools::check_names` and `Tools::coverage` require a complete result for the whole crate. |
+
+A problem in the Rust file has a line and column even when only the independent checker notices it.
+Excerpts in diagnostics are escaped and limited to 80 characters. Missing tools, broken reports
+and failures to read or write files are build errors.
+
 ## Reproduce the checks
 
 The source hash covers the exact outline and Rust bytes, in that order, each preceded by its
