@@ -62,6 +62,9 @@
     },
     {
       "name": "Service"
+    },
+    {
+      "name": "Contracts"
     }
   ],
   "paths": {
@@ -10901,7 +10904,8 @@
                 "artifact.created",
                 "limit.reached",
                 "trigger.updated",
-                "trigger.fired"
+                "trigger.fired",
+                "contract.changed"
               ]
             },
             "description": "Only events of this type."
@@ -11064,7 +11068,8 @@
                 "artifact.created",
                 "limit.reached",
                 "trigger.updated",
-                "trigger.fired"
+                "trigger.fired",
+                "contract.changed"
               ]
             },
             "description": "Only events of this type."
@@ -12159,6 +12164,1436 @@
         },
         "x-core": true,
         "security": []
+      }
+    },
+    "/v1/built-in-contracts": {
+      "get": {
+        "operationId": "listBuiltInContracts",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "List built-in contracts",
+        "description": "Any verified caller.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuiltInContractPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts": {
+      "get": {
+        "operationId": "listContracts",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "List contracts",
+        "description": "Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Lifecycle"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createContract",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Create a contract",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contract"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateContract"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts/{contract_id}": {
+      "get": {
+        "operationId": "getContract",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Read a contract",
+        "description": "Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contract"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions": {
+      "get": {
+        "operationId": "listContractVersions",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "List versions of a contract",
+        "description": "Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractVersionPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      },
+      "post": {
+        "operationId": "publishContractVersion",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Publish a version of a contract",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateContract"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions/{number}": {
+      "get": {
+        "operationId": "getContractVersion",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Read a version of a contract with its source",
+        "description": "Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions/{number}/approval": {
+      "put": {
+        "operationId": "approveContract",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Approve a version and assign its roles and checks",
+        "description": "Approve the exact `hash`. Errors point to `/roles/<name>` for an assignment and `/checks/<name>` for a command. Workspace admins and above. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`, `limit_reached`, `not_independent`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveContract"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "revokeContractApproval",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Revoke approval of a contract version",
+        "description": "Workspace admins and above. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done."
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_state`, `limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/contracts/{contract_id}/runs": {
+      "post": {
+        "operationId": "startContract",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Start a contract as a work item",
+        "description": "Requires permission to create work. An agent may use `Acting-Run` for a run it holds. Input errors point to `/needs/<name>`. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "contract_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          },
+          {
+            "name": "Acting-Run",
+            "in": "header",
+            "required": false,
+            "description": "The run that lets the agent do this. Required when an agent calls because it holds the work item or its parent. Refused with `stale_fence` once that run has ended.",
+            "schema": {
+              "type": "string",
+              "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`, `stale_fence`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartContract"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract": {
+      "get": {
+        "operationId": "getContractRun",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Read the contract run of a work item",
+        "description": "Requires access to the work item. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/graph": {
+      "get": {
+        "operationId": "getContractGraph",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Read the steps of a run and how they connect",
+        "description": "Requires access to the work item. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractGraph"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/history": {
+      "get": {
+        "operationId": "listContractHistory",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Read the history of a contract run",
+        "description": "Requires access to the work item. Entries whose text was erased have no `body`. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChainEntryPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/verification": {
+      "get": {
+        "operationId": "verifyContractRun",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Check the chain of entries in a contract run",
+        "description": "Requires access to the work item. Workspace viewers and above. A connected runtime sees what its scopes allow.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Acting-As",
+            "in": "header",
+            "required": false,
+            "description": "The agent or runtime this call is for. The caller must be that runtime's principal. Without it the caller acts as a person, or with an agent key as the agent that the key is tied to.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(agt|rtm)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Verification"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`limit_reached`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/work-items/{work_item_id}/contract/move": {
+      "post": {
+        "operationId": "moveContractRun",
+        "tags": [
+          "Contracts"
+        ],
+        "summary": "Move a run to another version of the contract",
+        "description": "Workspace admins and above. Must be signed in as a person.",
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "work_item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Makes a repeat safe. The same key and request return the first response for 7 days.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[!-~]{1,255}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContractRun"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`invalid_request`"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`unauthenticated`"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`forbidden`, `person_required`"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`not_found`"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`idempotency_conflict`, `idempotency_in_flight`, `invalid_state`, `limit_reached`, `not_independent`"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`payload_too_large`"
+          },
+          "428": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`precondition_required`"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`rate_limited`"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`internal`"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem",
+            "description": "`identity_unavailable`, `unavailable`"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveContractRun"
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -17778,6 +19213,26 @@
           "id": {
             "$ref": "#/components/schemas/WorkItemId"
           },
+          "contract": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemContract"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "key": {
             "type": "string",
             "description": "For people, for example `OPS-42`. Never changes and is never reused."
@@ -18155,6 +19610,102 @@
           "created_at",
           "updated_at"
         ]
+      },
+      "WorkItemContract": {
+        "type": "object",
+        "properties": {
+          "contract_id": {
+            "$ref": "#/components/schemas/ContractId"
+          },
+          "version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ContractRunState"
+          },
+          "head": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "contract_id",
+          "version",
+          "hash",
+          "state",
+          "head"
+        ]
+      },
+      "ContractId": {
+        "type": "string",
+        "description": "Identifies a contract in a workspace.",
+        "pattern": "^ctr_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "ContractRunState": {
+        "type": "string",
+        "enum": [
+          "running",
+          "stopped",
+          "done",
+          "failed",
+          "canceled"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "WorkItemStep": {
+        "type": "object",
+        "properties": {
+          "run_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "number": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StepKind"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$"
+          }
+        },
+        "required": [
+          "run_item_id",
+          "number",
+          "kind",
+          "name"
+        ]
+      },
+      "StepKind": {
+        "type": "string",
+        "enum": [
+          "work",
+          "check",
+          "review",
+          "decide"
+        ],
+        "description": "This list can grow in v1."
       },
       "ExpectedValue": {
         "type": "object",
@@ -19968,6 +21519,10 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "closed": {
+                "type": "boolean",
+                "description": "If true, the answer must equal one of the choices."
               }
             },
             "required": [
@@ -23700,6 +25255,74 @@
               "actortype",
               "data"
             ]
+          },
+          {
+            "title": "contract.changed",
+            "description": "A contract, its versions or its approval changed. The subject is the contract id.",
+            "type": "object",
+            "properties": {
+              "specversion": {
+                "const": "1.0"
+              },
+              "id": {
+                "$ref": "#/components/schemas/EventId"
+              },
+              "source": {
+                "description": "The workspace, as a path relative to the API root.",
+                "type": "string",
+                "pattern": "^/v1/workspaces/wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+              },
+              "type": {
+                "const": "contract.changed"
+              },
+              "subject": {
+                "description": "The id of the resource the event is about.",
+                "type": "string"
+              },
+              "time": {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              "datacontenttype": {
+                "const": "application/json"
+              },
+              "dataschema": {
+                "const": "https://spec.chrono-ai.fun/coordination/v1/events/contract.changed.json"
+              },
+              "workspaceid": {
+                "$ref": "#/components/schemas/WorkspaceId"
+              },
+              "sequence": {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              "actortype": {
+                "$ref": "#/components/schemas/ActorType"
+              },
+              "actorid": {
+                "description": "Absent when `actortype` is `system`. A kind that comes later can have it or not.",
+                "type": "string"
+              },
+              "traceparent": {
+                "description": "W3C Trace Context of the request that caused the event.",
+                "type": "string"
+              },
+              "data": {
+                "$ref": "#/components/schemas/ContractChanged"
+              }
+            },
+            "required": [
+              "specversion",
+              "id",
+              "source",
+              "type",
+              "subject",
+              "time",
+              "datacontenttype",
+              "dataschema",
+              "workspaceid",
+              "sequence",
+              "actortype",
+              "data"
+            ]
           }
         ]
       },
@@ -24521,6 +26144,46 @@
           "fired_for"
         ]
       },
+      "ContractChanged": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ContractId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the fields that changed. Empty on creation."
+          },
+          "newest_version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "approved_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "fields",
+          "newest_version"
+        ],
+        "description": "A changed resource. Read it for the current content."
+      },
       "EventWorkItem": {
         "type": "object",
         "properties": {
@@ -25288,6 +26951,1721 @@
           }
         ],
         "description": "This list can grow in v1."
+      },
+      "BuiltInContractPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltInContract"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "BuiltInContract": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/ContractVersion"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "version"
+        ]
+      },
+      "ContractVersion": {
+        "type": "object",
+        "properties": {
+          "contract_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContractId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "number": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "hash": {
+            "type": "string",
+            "description": "SHA-256 of both source files.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "state": {
+            "$ref": "#/components/schemas/VersionState"
+          },
+          "outline": {
+            "$ref": "#/components/schemas/Outline"
+          },
+          "promises": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Promise"
+            }
+          },
+          "proven": {
+            "type": "boolean",
+            "description": "True only when there is at least one promise and all have proofs."
+          },
+          "build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContractProblem"
+            }
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Example"
+            },
+            "maxItems": 2
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Source"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in `getContractVersion`."
+          },
+          "published_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "published_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Approval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "number",
+          "hash",
+          "state",
+          "outline",
+          "promises",
+          "proven",
+          "examples",
+          "published_by",
+          "published_at"
+        ]
+      },
+      "VersionState": {
+        "type": "string",
+        "enum": [
+          "submitted",
+          "built",
+          "refused"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "Outline": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "One line with at least one character that people can see.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "needs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Need"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleOutline"
+            }
+          },
+          "limits": {
+            "$ref": "#/components/schemas/ContractLimits"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StepOutline"
+            }
+          },
+          "states": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StateOutline"
+            }
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 56,
+              "pattern": "^[A-Za-z0-9_.-]+$"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "needs",
+          "roles",
+          "limits",
+          "steps",
+          "states",
+          "commands"
+        ],
+        "description": "The position of each need, role, step and state gives its number in the module."
+      },
+      "Need": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "type": {
+            "$ref": "#/components/schemas/NeedType"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "about": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only for `choice`."
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "required"
+        ]
+      },
+      "NeedType": {
+        "type": "string",
+        "enum": [
+          "text",
+          "number",
+          "yes_no",
+          "choice",
+          "url",
+          "commit"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "RoleOutline": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "about": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "never": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z0-9_]+$"
+            }
+          },
+          "apart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Apart"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "person": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "about"
+        ]
+      },
+      "Apart": {
+        "type": "string",
+        "enum": [
+          "owners"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "ContractLimits": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "at_once": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "days": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 30
+          }
+        },
+        "required": [
+          "steps",
+          "at_once",
+          "days"
+        ]
+      },
+      "StepOutline": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "kind": {
+            "$ref": "#/components/schemas/StepKind"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "gives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExpectedValue"
+            }
+          },
+          "run": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 56,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "maxItems": 10
+          }
+        },
+        "required": [
+          "number",
+          "kind",
+          "name"
+        ]
+      },
+      "StateOutline": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          "next": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Follow"
+            }
+          }
+        },
+        "required": [
+          "number",
+          "name",
+          "steps",
+          "next"
+        ]
+      },
+      "Follow": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 1,
+            "maximum": 4294967295
+          },
+          "when": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "to"
+        ]
+      },
+      "Promise": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "proven": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "proven"
+        ]
+      },
+      "BuildRecord": {
+        "type": "object",
+        "properties": {
+          "source_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "module_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "compiler": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "verus": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "library": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "built_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "built_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "source_sha256",
+          "module_sha256",
+          "compiler",
+          "verus",
+          "library",
+          "built_by",
+          "built_at"
+        ]
+      },
+      "ContractProblem": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "column": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        },
+        "required": [
+          "file",
+          "line",
+          "column",
+          "text"
+        ]
+      },
+      "Example": {
+        "type": "object",
+        "properties": {
+          "example": {
+            "$ref": "#/components/schemas/ExampleKind"
+          },
+          "needs": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "graph": {
+            "$ref": "#/components/schemas/ContractGraph"
+          }
+        },
+        "required": [
+          "example",
+          "needs",
+          "graph"
+        ]
+      },
+      "ExampleKind": {
+        "type": "string",
+        "enum": [
+          "all_good",
+          "changes_once"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "ContractGraph": {
+        "type": "object",
+        "properties": {
+          "contract": {
+            "$ref": "#/components/schemas/GraphContract"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "example": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExampleKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphNode"
+            }
+          },
+          "edges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GraphEdge"
+            }
+          }
+        },
+        "required": [
+          "contract",
+          "partial",
+          "nodes",
+          "edges"
+        ]
+      },
+      "GraphContract": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContractId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "hash",
+          "name"
+        ]
+      },
+      "GraphRun": {
+        "type": "object",
+        "properties": {
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ContractRunState"
+          },
+          "head": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "work_item_id",
+          "state",
+          "head"
+        ]
+      },
+      "GraphNode": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NodeKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "wave": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "ordered_in": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "state": {
+            "$ref": "#/components/schemas/NodeState"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-z0-9_]+$"
+          },
+          "who": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Party"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ask_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "maxItems": 10
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NodeSubject"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "replaced_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "kind",
+          "name",
+          "wave",
+          "state"
+        ]
+      },
+      "NodeKind": {
+        "type": "string",
+        "enum": [
+          "start",
+          "work",
+          "check",
+          "review",
+          "decide",
+          "end"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "NodeState": {
+        "type": "string",
+        "enum": [
+          "planned",
+          "pending",
+          "queued",
+          "working",
+          "waiting",
+          "in_review",
+          "done",
+          "failed",
+          "canceled",
+          "stale"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "NodeOutcome": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed",
+          "approved",
+          "changes",
+          "chosen",
+          "done",
+          "canceled"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "WaitReason": {
+        "type": "string",
+        "enum": [
+          "blocked",
+          "capacity",
+          "limit",
+          "unrouted",
+          "not_before",
+          "stopped",
+          "person",
+          "decision",
+          "place"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "NodeSubject": {
+        "type": "object",
+        "properties": {
+          "of": {
+            "type": "string"
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]+$"
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "of"
+        ]
+      },
+      "Evidence": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "work"
+              },
+              "values": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Party"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "values"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "check"
+              },
+              "command": {
+                "type": "string"
+              },
+              "exit_code": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "duration_ms": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "output_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "ran_on": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Party"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "command",
+              "exit_code",
+              "duration_ms",
+              "output_sha256",
+              "passed"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "review"
+              },
+              "approved": {
+                "type": "boolean"
+              },
+              "findings": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "cut": {
+                "type": "boolean"
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Party"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "run_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RunId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "approved",
+              "findings",
+              "cut"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "decide"
+              },
+              "choice": {
+                "type": "string"
+              },
+              "by": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Party"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "at": {
+                "$ref": "#/components/schemas/Timestamp"
+              }
+            },
+            "required": [
+              "kind",
+              "choice",
+              "at"
+            ]
+          }
+        ],
+        "description": "This list can grow in v1."
+      },
+      "GraphEdge": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EdgeKind"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "kind"
+        ]
+      },
+      "EdgeKind": {
+        "type": "string",
+        "enum": [
+          "result",
+          "after",
+          "order"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "Source": {
+        "type": "object",
+        "properties": {
+          "outline": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "rust": {
+            "type": "string",
+            "maxLength": 98304
+          }
+        },
+        "required": [
+          "outline",
+          "rust"
+        ],
+        "description": "At most 96 KiB together, of which the outline takes at most 32 KiB."
+      },
+      "Approval": {
+        "type": "object",
+        "properties": {
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "roles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Assignee"
+            },
+            "propertyNames": {
+              "pattern": "^[a-z0-9_]{1,64}$"
+            }
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_.-]{1,56}$"
+            }
+          },
+          "approved_by": {
+            "$ref": "#/components/schemas/MemberId"
+          },
+          "approved_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "hash",
+          "roles",
+          "checks",
+          "approved_by",
+          "approved_at",
+          "revision"
+        ]
+      },
+      "ContractPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Contract"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "Contract": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ContractId"
+          },
+          "workspace_id": {
+            "$ref": "#/components/schemas/WorkspaceId"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Lifecycle"
+          },
+          "built_in": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "newest_version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "approved_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "created_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "updated_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "revision",
+          "name",
+          "state",
+          "newest_version",
+          "created_by",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "CreateContract": {
+        "type": "object",
+        "description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+        "additionalProperties": false,
+        "properties": {
+          "built_in": {
+            "type": "string",
+            "maxLength": 1048576
+          },
+          "outline": {
+            "type": "string",
+            "maxLength": 32768
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 98304
+          }
+        }
+      },
+      "ContractVersionPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContractVersion"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ApproveContract": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "roles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Assignee"
+            },
+            "propertyNames": {
+              "pattern": "^[a-z0-9_]{1,64}$"
+            }
+          },
+          "checks": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AgentId"
+            },
+            "propertyNames": {
+              "pattern": "^[A-Za-z0-9_.-]{1,56}$"
+            }
+          }
+        },
+        "required": [
+          "hash",
+          "roles",
+          "checks"
+        ]
+      },
+      "StartContract": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "needs": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "department_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepartmentId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 50
+            },
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "needs"
+        ]
+      },
+      "ContractRun": {
+        "type": "object",
+        "properties": {
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "contract_id": {
+            "$ref": "#/components/schemas/ContractId"
+          },
+          "version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "state": {
+            "$ref": "#/components/schemas/ContractRunState"
+          },
+          "head": {
+            "$ref": "#/components/schemas/Head"
+          },
+          "steps": {
+            "$ref": "#/components/schemas/StepCounts"
+          },
+          "ordered_in": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "started_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "started_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "work_item_id",
+          "contract_id",
+          "version",
+          "hash",
+          "state",
+          "head",
+          "steps",
+          "started_by",
+          "started_at"
+        ]
+      },
+      "Head": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "number",
+          "hash"
+        ]
+      },
+      "StepCounts": {
+        "type": "object",
+        "properties": {
+          "ordered": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "open": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "limit": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "ordered",
+          "open",
+          "limit"
+        ]
+      },
+      "ChainEntryPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChainEntry"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` to continue. Absent on the last page. A page with fewer items than `limit`, or\nwith none, can still have it."
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sequence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The workspace position read before this page. Stream events after it to miss nothing."
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "ChainEntry": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "prev": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "contract": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChainKind"
+          },
+          "at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "body_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "body": {
+            "description": "Absent after erasure. A JSON null is still a body."
+          }
+        },
+        "required": [
+          "number",
+          "prev",
+          "contract",
+          "kind",
+          "at",
+          "body_sha256",
+          "hash"
+        ]
+      },
+      "ChainKind": {
+        "type": "string",
+        "enum": [
+          "started",
+          "event",
+          "turn",
+          "moved",
+          "stopped",
+          "continued",
+          "ended"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "Verification": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "head": {
+            "$ref": "#/components/schemas/Head"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VerifiedEntry"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "head",
+          "entries"
+        ]
+      },
+      "VerifiedEntry": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "result": {
+            "$ref": "#/components/schemas/VerificationResult"
+          },
+          "problem": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "number",
+          "result"
+        ]
+      },
+      "VerificationResult": {
+        "type": "string",
+        "enum": [
+          "follows",
+          "differs",
+          "erased"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "MoveContractRun": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "to_version": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "to_version"
+        ]
       }
     },
     "responses": {

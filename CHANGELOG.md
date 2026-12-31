@@ -10,6 +10,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 
 **You can go back** to `1.0.0-draft.5`, as from `1.0.0`. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses requests with the new fields. It ignores them on stored records and drops them when it writes those records again.
 
+- **[Contracts](spec/contracts.md).** The client knows the 15 calls and the `contract.changed` event. In this build the calls return `not_found` with `GUILD_CONTRACTS` off or on. You can go back: yes, nothing is stored.
 - **Questions through a lead.** A `1.0.0` replica asks the person directly. It can drop `questions_to_people` on any workspace write. Without `meant_for`, it passes the lead’s unanswered questions to the escalation contact. Before going back, set the workspace to `direct` and finish or pass on the questions that leads still hold. After upgrading again, check the setting and restore it if needed
 - **Work for a role.** A `1.0.0` replica reads a department without `roles` and an assignment without `assignee.role`. The whole department can get the offer. This also applies to trigger templates. Before going back, disable those triggers and finish the work or name the worker
 - **Independent checks.** A `1.0.0` replica ignores `checks_id`. A previous worker can get the check. Finish these checks before going back, or cancel them and create them again after the upgrade
@@ -28,6 +29,7 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 **What you must change**
 
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
+- **Rust clients that construct work items or questions** set `contract` and `step` to `None` for ordinary work and `closed` to `false` for an open question. Handle `EventBody::ContractChanged` in exhaustive matches
 - **If you use the Rust client.** The compiler shows each place. `CreateWorkspace` and `Workspace` need the new field `questions_to_people`, and `Ask` needs `meant_for`. `CreateDepartment`, `Department` and `TeamDepartment` need `roles`, and `CreateWorkItem` and `WorkItem` need `checks_id`. `Assignee::Department` is now `Assignee::Department { id, role }`, and `Assignee::from(id)` makes one without a role. `ReviewPolicy::Leader` is now `ReviewPolicy::Leader { role }`. `StartObstacle` has the new value `WorkedOnIt`. `RequestOperation` adds `UpdateWorkspace`, `CreateTrigger`, `UpdateTrigger` and `CreateAgent`. Add arms to any `match` that names every value
 
 **New**
