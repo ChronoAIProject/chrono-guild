@@ -32,11 +32,16 @@ const POSITION: [&str; 20] = [
 	"twentieth",
 ];
 
+const BREAKS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
+
+pub(super) fn multiline(text: &str) -> bool {
+	text.contains(BREAKS)
+}
+
 /// Text that somebody wrote, to go after a colon. With more than one line it
 /// becomes a quotation, so that no line of it reads like one from Guild.
 pub(super) fn quote(text: &str) -> String {
-	const BREAKS: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
-	if !text.contains(BREAKS) {
+	if !multiline(text) {
 		return format!(" {text}");
 	}
 	let mut quoted = String::with_capacity(text.len() + 64);

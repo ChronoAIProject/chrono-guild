@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, runtime::*, work::*};
 
 use crate::{
+	boxed::boxed,
 	cx::{Cx, Who},
 	docs::*,
 	fault::{Fault, refuse},
@@ -26,7 +27,108 @@ fn not_independent(detail: &str) -> Fault {
 	refuse(ErrorCode::NotIndependent, detail)
 }
 
+/// The part workers of one order, and everyone to leave out when checking it.
+#[derive(Default)]
+pub(crate) struct StepWorkers {
+	parts: BTreeMap<String, Party>,
+	assigned: BTreeMap<WorkItemId, Party>,
+	pub holder: Option<Party>,
+	busy: BTreeSet<String>,
+}
+
+impl StepWorkers {
+	pub fn on_parts<'a>(&'a self, step: &'a WorkItemId) -> impl Iterator<Item = &'a Party> {
+		let assigned = self.assigned.iter().filter_map(move |(id, who)| (id != step).then_some(who));
+		self.parts.values().chain(assigned)
+	}
+
+	fn busy(&self) -> BTreeSet<String> {
+		let mut busy = self.busy.clone();
+		busy.extend(self.assigned.values().map(|p| party_id(p).to_owned()));
+		busy
+	}
+
+	fn ran(&mut self, party: Party, part: bool) {
+		let id = party_id(&party).to_owned();
+		self.busy.insert(id.clone());
+		if part {
+			self.parts.insert(id, party);
+		}
+	}
+}
+
+pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
+	match assignee {
+		Assignee::Member(id) => Some(Party::Member(id.clone())),
+		Assignee::Agent(id) => Some(Party::Agent(id.clone())),
+		Assignee::Department { .. } => None,
+	}
+}
+
 impl Cx<'_> {
+	/// Read the tree and its runs together for all orders in this transaction.
+	/// A named assignment counts while open. Every actual run continues to count.
+	pub(crate) async fn step_workers(
+		&mut self,
+		root: &WorkItemId,
+	) -> Result<&BTreeMap<WorkItemId, StepWorkers>, Fault> {
+		if !self.contract_workers.contains_key(root) {
+			let tree = Query::default().is("root", root.as_str());
+			let mut items = self
+				.tx
+				.sift(tree, |doc: ItemDoc| {
+					let item = doc.item.bare();
+					let who = item.assignee.as_ref().filter(|_| !item.status.is_terminal()).and_then(named);
+					Some((item.depth, item.id, item.parent_id?, who, item.run_id))
+				})
+				.await?;
+			// Parents first, so even the deepest part needs just one lookup.
+			items.sort_unstable_by_key(|row| row.0);
+			let mut above = BTreeMap::<_, (WorkItemId, _)>::new();
+			let mut workers = BTreeMap::<_, StepWorkers>::new();
+			for (_, id, parent, who, held) in items {
+				let step = if parent == *root {
+					id.clone()
+				} else {
+					let Some((step, _)) = above.get(&parent) else {
+						return Err(Fault::Internal("A contract part has no parent.".into()));
+					};
+					step.clone()
+				};
+				let group = workers.entry(step.clone()).or_default();
+				if let Some(who) = who {
+					group.assigned.insert(id.clone(), who);
+				}
+				above.insert(id, (step, held));
+			}
+			if !above.is_empty() {
+				let runs = Query::default().one_of("item", above.keys().map(WorkItemId::as_str));
+				let holder = |doc: RunDoc| {
+					let run = doc.run.bare();
+					Some((run.work_item_id, run.id, run.holder))
+				};
+				for (id, run, who) in self.tx.sift(runs, holder).await? {
+					let (step, held) = &above[&id];
+					let group = workers.entry(step.clone()).or_default();
+					if step == &id && held.as_ref() == Some(&run) {
+						group.holder = Some(who.clone());
+					}
+					group.ran(who, step != &id);
+				}
+			}
+			let agents = workers.iter().flat_map(|(step, g)| g.on_parts(step).chain(&g.holder));
+			let keys = agents
+				.filter_map(|p| match p {
+					Party::Agent(id) => Some(within(&self.workspace_id(), id)),
+					Party::Member(_) => None,
+				})
+				.collect::<Vec<_>>();
+			self.tx.load::<AgentDoc>(keys).await?;
+			self.contract_workers.insert(root.clone(), workers);
+		}
+		Ok(&self.contract_workers[root])
+	}
+
 	/// Checks a reviewer who is named for the work item, or for one that is being created.
 	pub async fn check_review(
 		&mut self,
@@ -61,6 +163,10 @@ impl Cx<'_> {
 
 	/// Everyone who worked on it or on a part of it, or has one of these now.
 	async fn busy_on(&mut self, doc: &ItemDoc) -> Result<BTreeSet<String>, Fault> {
+		if let Some(step) = &doc.item.step {
+			let workers = self.step_workers(&step.run_item_id).await?;
+			return Ok(workers.get(&doc.item.id).map(StepWorkers::busy).unwrap_or_default());
+		}
 		let whole = self.whole(doc).await?;
 		let open = Query::default().among(whole.clone()).is("open", 1);
 		let mut busy = self.workers(whole).await?;
@@ -87,15 +193,45 @@ impl Cx<'_> {
 	}
 
 	/// A named worker changed or somebody took a department's offer. Checks of any ancestor may change too.
-	pub async fn workers_changed(&mut self, doc: &ItemDoc) -> Result<(), Fault> {
+	pub async fn workers_changed(&mut self, doc: &ItemDoc, run: Option<&Run>) -> Result<(), Fault> {
+		let mut step = doc.item.step.as_ref().map(|_| doc.item.id.clone());
 		let (mut id, mut parent) = (doc.item.id.clone(), doc.item.parent_id.clone());
 		loop {
 			self.checked_trees.remove(&id);
 			self.recheck_queue_of(id.as_str()).await?;
-			let Some(above) = parent else { return Ok(()) };
+			let Some(above) = parent else { break };
 			id = above;
-			parent = self.item(&id).await?.item.parent_id.clone();
+			let above = self.item(&id).await?;
+			if above.item.step.is_some() {
+				step = Some(id.clone());
+			}
+			parent = above.item.parent_id.clone();
 		}
+		if let Some(step) = step {
+			let root = &doc.item.root_id;
+			// The assignment or claim can follow a check in this same call.
+			// Keep that snapshot current without reading the run tree again.
+			if let Some(tree) = self.contract_workers.get_mut(root) {
+				let part = step != doc.item.id;
+				let group = tree.entry(step).or_default();
+				group.assigned.remove(&doc.item.id);
+				if !doc.item.status.is_terminal()
+					&& let Some(who) = doc.item.assignee.as_ref().and_then(named)
+				{
+					group.assigned.insert(doc.item.id.clone(), who);
+				}
+				if let Some(run) = run {
+					group.ran(run.holder.clone(), part);
+				}
+				if !part {
+					group.holder = run.filter(|r| Some(&r.id) == doc.item.run_id.as_ref()).map(|r| r.holder.clone());
+				}
+			}
+			// A part can change a department offer even on a different order.
+			let queued = Query::default().is("root", root.as_str()).is("status", word(Status::Queued));
+			self.recheck.extend(self.tx.keys_of::<ItemDoc>(queued).await?);
+		}
+		Ok(())
 	}
 
 	/// Refuses to give work to whoever did what it checks.
@@ -108,15 +244,22 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Refuses to give work to whoever is named to review it or something above it.
-	pub async fn not_the_reviewer(
+	/// Checks the reviewers and the rules of any contract step above this work.
+	pub async fn check_independence(
 		&mut self,
 		assignee: &Assignee,
 		review: &ReviewPolicy,
 		parent: Option<&WorkItemId>,
+		field: &str,
 	) -> Result<(), Fault> {
-		if self.reviewers(review, parent).await?.contains(assignee_id(assignee)) {
+		let (reviewers, step) = self.reviewers_and_step(review, parent).await?;
+		if reviewers.contains(assignee_id(assignee)) {
 			return Err(not_independent("The assignee is named to review this work."));
+		}
+		if let Some(step) = step
+			&& let Some(party) = named(assignee)
+		{
+			boxed(|| self.check_part(&step, &party, field)).await?;
 		}
 		Ok(())
 	}
@@ -127,14 +270,27 @@ impl Cx<'_> {
 		review: &ReviewPolicy,
 		parent: Option<&WorkItemId>,
 	) -> Result<BTreeSet<String>, Fault> {
+		Ok(self.reviewers_and_step(review, parent).await?.0)
+	}
+
+	/// Find the order on the same walk that checks the reviewers of ordinary work.
+	pub(crate) async fn reviewers_and_step(
+		&mut self,
+		review: &ReviewPolicy,
+		parent: Option<&WorkItemId>,
+	) -> Result<(BTreeSet<String>, Option<WorkItemId>), Fault> {
 		let (mut review, mut parent) = (review.clone(), parent.cloned());
 		let mut found = BTreeSet::new();
+		let mut step = None;
 		loop {
 			if let ReviewPolicy::Reviewer { reviewer } = &review {
 				found.insert(party_id(reviewer).to_owned());
 			}
-			let Some(id) = parent else { return Ok(found) };
+			let Some(id) = parent else { return Ok((found, step)) };
 			let above = self.item(&id).await?.item;
+			if above.step.is_some() {
+				step = Some(id);
+			}
 			(review, parent) = (above.review.clone(), above.parent_id.clone());
 		}
 	}

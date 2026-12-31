@@ -98,6 +98,13 @@ impl Cx<'_> {
 	pub async fn visible_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
 		let doc = self.named_item().await?;
 		if !self.may_see(who, &doc).await? {
+			if (doc.item.step.is_some() || doc.contract_offer)
+				&& self.call().operation.id == "claimWorkItem"
+				&& let Who::Agent(agent, _) = who
+				&& boxed(|| self.excluded_from_offer(&doc, agent)).await?
+			{
+				return Err(refuse(ErrorCode::NotIndependent, "This work needs an independent worker."));
+			}
 			return Err(not_found());
 		}
 		// Compare the item in the transaction that will change it, also on a retry after a concurrent write.
@@ -418,8 +425,9 @@ impl Cx<'_> {
 			}
 			None => false,
 		};
-		if changed {
-			self.workers_changed(doc).await?;
+		let changed_holder = cause == Cause::Claim || (from == Status::Working && !next_work.held);
+		if changed || (doc.item.step.is_some() && changed_holder) {
+			boxed(|| self.workers_changed(doc, run.as_deref())).await?;
 		}
 		if let Some(id) = doc.item.department_id.as_ref().filter(|_| from == Status::Working || to == Status::Working) {
 			let most = self.department(id).await?.department.max_concurrent_runs as usize;
@@ -669,6 +677,17 @@ impl Cx<'_> {
 				candidates.push(Party::Agent(id.clone()));
 			}
 		}
+		// used_up has already read the ancestors. Remember when a declined
+		// claim needs to explain a contract exclusion without reading an
+		// ordinary work tree just to report that it was not on offer.
+		let contract_offer = doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some();
+		if (contract_offer || doc.item.step.is_some())
+			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
+			&& let [party] = candidates.as_slice()
+			&& !boxed(|| self.independent_offer(doc, party)).await?
+		{
+			holds.push(Hold::Capacity);
+		}
 		if !holds.is_empty() {
 			candidates.clear();
 		}
@@ -734,7 +753,7 @@ impl Cx<'_> {
 			let again = if offer { look_again } else { doc.wake_ms.unwrap_or(look_again) };
 			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
 		};
-		if !changed && wake == doc.wake_ms {
+		if !changed && wake == doc.wake_ms && contract_offer == doc.contract_offer {
 			return Ok(());
 		}
 		doc.wake_ms = wake;
@@ -748,6 +767,7 @@ impl Cx<'_> {
 		}
 		doc.offered_since_ms = if on_the_clock { since.or(Some(now)) } else { None };
 		doc.involved.extend(candidates.iter().map(|c| party_id(c).to_owned()));
+		doc.contract_offer = contract_offer;
 		doc.candidates = candidates.clone();
 		if offer {
 			doc.offer = self.next_offer(doc.offer);
@@ -1065,7 +1085,7 @@ impl Cx<'_> {
 			} else {
 				self.check_assignee(who, originator, assignee).await?;
 			}
-			self.not_the_reviewer(assignee, &wanted.review, wanted.parent_id.as_ref()).await?;
+			self.check_independence(assignee, &wanted.review, wanted.parent_id.as_ref(), "/assignee/id").await?;
 			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
@@ -1208,6 +1228,7 @@ impl Cx<'_> {
 			spenders: Some(BTreeSet::new()),
 			offer: 0,
 			candidates: vec![],
+			contract_offer: false,
 			ready_ms: 0,
 			wake_ms: None,
 			offered_since_ms: None,
@@ -1239,7 +1260,7 @@ impl Cx<'_> {
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
 		if doc.item.parent_id.is_some() && matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_))) {
-			self.workers_changed(&doc).await?;
+			boxed(|| self.workers_changed(&doc, None)).await?;
 		}
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
 		let sequence = self.emit_about(&doc, EventBody::WorkItemCreated(notice)).await?;
@@ -1266,7 +1287,7 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
 		self.must_listen(who, assignee).await?;
-		self.not_the_reviewer(assignee, &doc.item.review, doc.item.parent_id.as_ref()).await?;
+		self.check_independence(assignee, &doc.item.review, doc.item.parent_id.as_ref(), field).await?;
 		self.did_not_do_it(assignee, doc.item.checks_id.as_ref()).await?;
 		self.can_return(assignee, &doc.item.expected_values, field).await
 	}
@@ -1941,9 +1962,9 @@ impl Cx<'_> {
 			_ => None,
 		};
 		if doc.item.assignee != assignee {
-			self.workers_changed(doc).await?;
+			doc.item.assignee = assignee;
+			boxed(|| self.workers_changed(doc, None)).await?;
 		}
-		doc.item.assignee = assignee;
 		let moved = to.is_some();
 		if let Some(id) = &to {
 			let department = self.department(id).await?;
@@ -2190,6 +2211,12 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc = cx.item(&doc.item.id).await?;
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
+		if doc.item.status == Status::Queued
+			&& (doc.item.step.is_some() || doc.contract_offer)
+			&& !boxed(|| cx.independent_offer(&doc, &party)).await?
+		{
+			return Err(refuse(ErrorCode::NotIndependent, "This work needs an independent worker."));
+		}
 		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);
 		let refusal = not_claimable("This work item is not on offer to you.", &doc.item, used.as_ref(), &who);
 		if checks {
@@ -2208,6 +2235,8 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if doc.item.step.is_some() {
 		boxed(|| cx.contract_worker(&doc, &party)).await?;
+	} else if doc.item.depth > 1 && !boxed(|| cx.independent_offer(&doc, &party)).await? {
+		return Err(refuse(ErrorCode::NotIndependent, "This part needs an independent worker."));
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;
 	let bills = cx.bill_run(&party).await?;

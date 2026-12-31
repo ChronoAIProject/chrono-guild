@@ -427,10 +427,7 @@ async fn another_writer(guild: &Guild, office: &Office, cid: &ContractId) -> Out
 	Ok(client(&guild.url, "dev-person-bob"))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
-	let (guild, office) = setup(2).await?;
-	let (id, person) = (&office.workspace.id, &office.person);
+fn revisions() -> Value {
 	let mut spec = steps();
 	spec["states"][2]["next"] = json!([{"to":4},{"to":7}]);
 	spec["states"].as_array_mut().unwrap().extend([
@@ -439,7 +436,14 @@ async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
 		json!({"number":9,"name":"Reviewed","steps":[],"next":[{"to":4}]}),
 		json!({"number":10,"name":"Inspect","steps":[2,3],"next":[{"to":8},{"to":9}]}),
 	]);
-	let cid = approve(&guild, &office, spec).await?;
+	spec
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, revisions()).await?;
 	let writer = another_writer(&guild, &office, &cid).await?;
 	let root = person.start_contract(id, &cid, &start(5), &random()).await?;
 	assert_eq!(root.originator, office.workspace.escalation_contact);

@@ -411,8 +411,8 @@ impl Cx<'_> {
 			return boxed(|| self.close(item, Cause::PermanentFailure, Some(why.into()))).await;
 		}
 		let router = self.router_for(&item.item).await?;
-		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
+		boxed(|| self.workers_changed(&item, None)).await?;
 		if router.is_some() {
 			item.back = Some(Back { declined_reason: None, unclaimed: true });
 		} else {

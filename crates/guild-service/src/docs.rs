@@ -461,6 +461,11 @@ pub struct ItemDoc {
 	pub offer: u64,
 	/// Who the current offer went to. Empty while nothing is on offer.
 	pub candidates: Vec<Party>,
+	/// This offer of a part used a contract step's exclusions. This only
+	/// selects the refusal to give someone left out of the offer. A claim
+	/// on an older offer still checks the step before starting work.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub contract_offer: bool,
 	/// No offer before this time, after a failure or a return.
 	pub ready_ms: i64,
 	/// When the background worker must look at it again.
