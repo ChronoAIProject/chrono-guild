@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use guild_contract::{
 	ask::{Answer, AskState},
 	common::{Actor, Assignee, Party},
@@ -5,9 +7,9 @@ use guild_contract::{
 	error::ErrorCode,
 	ids::WorkItemId,
 	lifecycle::Status,
-	runtime::{Agent, AgentOwner},
+	runtime::AgentOwner,
 	values::{commit_id, requires_values, wrong_values},
-	work::{Run, RunState},
+	work::{Hold, Run, RunState},
 };
 use guild_contract_kit::{
 	kit::{Event, Order, OrderNo, What, Who},
@@ -18,7 +20,7 @@ use serde_json::Value;
 use super::{orders::step_of, runs::invalid, turn::value};
 use crate::{
 	boxed::boxed,
-	cx::Cx,
+	cx::{Cx, Who as Caller},
 	docs::*,
 	fault::{Fault, refuse},
 	review::named,
@@ -66,18 +68,27 @@ fn command(outline: &Outline, name: Option<&str>) -> u32 {
 #[derive(Default)]
 pub(crate) struct Exclusions {
 	peers: Vec<(Party, AgentOwner, bool)>,
-	checked: std::collections::BTreeSet<String>,
+	pub(crate) reviewers: BTreeSet<String>,
+	pub(crate) checked: BTreeSet<String>,
 }
 
 impl Exclusions {
+	pub(crate) fn excludes_role(&self, id: &str, owner: &AgentOwner) -> bool {
+		self.reviewers.contains(id)
+			|| self.peers.iter().any(|(by, held_by, by_owner)| party_id(by) == id || (*by_owner && held_by == owner))
+	}
+
+	pub(crate) fn compares_owners(&self) -> bool {
+		self.peers.iter().any(|(_, _, by_owner)| *by_owner)
+	}
+
 	fn includes(&self, party: &Party, owner: &AgentOwner) -> bool {
-		self.checked.contains(party_id(party))
-			|| self.peers.iter().any(|(by, held_by, by_owner)| by == party || (*by_owner && held_by == owner))
+		self.checked.contains(party_id(party)) || self.excludes_role(party_id(party), owner)
 	}
 
 	pub async fn allows(&self, cx: &mut Cx<'_>, party: &Party) -> Result<bool, Fault> {
 		if self.peers.is_empty() {
-			return Ok(!self.checked.contains(party_id(party)));
+			return Ok(!self.checked.contains(party_id(party)) && !self.reviewers.contains(party_id(party)));
 		}
 		Ok(!self.includes(party, &owner(cx, party).await?))
 	}
@@ -92,17 +103,21 @@ impl ContractRunDoc {
 		Who(self.principals.len() as u32)
 	}
 
-	// A department names a pool. Only its actual workers count for other roles.
+	// A department names a pool. Count its named assignments and actual workers.
 	async fn exclusions(
 		&self,
 		cx: &mut Cx<'_>,
 		outline: &Outline,
 		role: &RoleOutline,
 		subject: Option<&NodeSubject>,
-		current: Option<usize>,
+		current: Option<&WorkItemStep>,
 	) -> Result<Exclusions, Fault> {
+		let mut rules = Exclusions::default();
+		if current.is_some_and(|step| step.kind == StepKind::Work) {
+			let fixed = super::fixed_reviewers(outline, &self.approval.roles, &self.approval.checks)?;
+			rules.reviewers.extend(fixed.into_iter().map(|(id, _)| id.to_owned()));
+		}
 		let owners = role.apart == Some(Apart::Owners);
-		let mut peers = vec![];
 		let mut conflicts = std::collections::BTreeMap::new();
 		for other in &outline.roles {
 			let forward = role.never.contains(&other.name);
@@ -115,17 +130,17 @@ impl ContractRunDoc {
 			let assignment = self.approval.roles.get(&other.name).ok_or_else(invalid)?;
 			if let Some(party) = named(assignment) {
 				let held_by = owner(cx, &party).await?;
-				peers.push((party, held_by, by_owner));
+				rules.peers.push((party, held_by, by_owner));
 			}
 		}
 		if conflicts.is_empty() && subject.is_none() {
-			return Ok(Exclusions::default());
+			return Ok(rules);
 		}
 		let (orders, events) = super::turn::prefix(self).ok_or_else(invalid)?;
 		let workers = cx.step_workers(&self.run.work_item_id).await?;
 		let mut others = vec![];
 		for (i, (order, saved)) in orders.iter().zip(&self.steps).enumerate() {
-			if current == Some(i) {
+			if current.is_some_and(|step| step.number as usize == i + 1) {
 				continue;
 			}
 			let step = step_of(outline, order)?;
@@ -134,25 +149,31 @@ impl ContractRunDoc {
 			if !other_review && rule.is_none() {
 				continue;
 			}
-			let by_owner = rule.copied().unwrap_or(false) || (other_review && owners);
+			let review_owners = other_review
+				&& (owners
+					|| outline
+						.roles
+						.iter()
+						.any(|r| Some(&r.name) == step.role.as_ref() && r.apart == Some(Apart::Owners)));
+			let by_owner = rule.copied().unwrap_or(false) || review_owners;
 			// Another order in this same batch cannot have a holder or parts yet.
 			let group = workers.get(&saved.item);
 			if let (Some(by), Some(owner)) = (&saved.by, &saved.owner) {
-				peers.push((by.clone(), owner.clone(), by_owner));
+				rules.peers.push((by.clone(), owner.clone(), by_owner));
 			} else if !events.iter().any(|e| e.order.0 as usize == i + 1)
 				&& let Some(worker) = group.and_then(|g| g.holder.as_ref())
 			{
 				others.push((worker.clone(), by_owner));
 			}
 			if let Some(group) = group {
-				others.extend(group.on_parts(&saved.item).map(|worker| (worker.clone(), by_owner)));
+				others.extend(group.assigned_and_parts().map(|worker| (worker.clone(), by_owner)));
 			}
 		}
 		for (worker, by_owner) in others {
 			let held_by = owner(cx, &worker).await?;
-			peers.push((worker, held_by, by_owner));
+			rules.peers.push((worker, held_by, by_owner));
 		}
-		Ok(Exclusions { peers, ..Default::default() })
+		Ok(rules)
 	}
 
 	async fn excluded(
@@ -162,7 +183,7 @@ impl ContractRunDoc {
 		role: &RoleOutline,
 		subject: Option<&NodeSubject>,
 		candidate: Option<(&Party, &AgentOwner)>,
-		current: Option<usize>,
+		current: Option<&WorkItemStep>,
 	) -> Result<Vec<Who>, Fault> {
 		let rules = boxed(|| self.exclusions(cx, outline, role, subject, current)).await?;
 		let mut excluded = vec![];
@@ -187,7 +208,7 @@ impl ContractRunDoc {
 		role: &RoleOutline,
 		party: &Party,
 		subject: Option<&NodeSubject>,
-		current: Option<usize>,
+		current: Option<&WorkItemStep>,
 	) -> Result<(), Fault> {
 		let owner = owner(cx, party).await?;
 		let by = self.number(principal(party, &owner, role.apart == Some(Apart::Owners)));
@@ -229,7 +250,8 @@ impl ContractRunDoc {
 		run: Option<&Run>,
 	) -> Result<(What, AnswerFacts), Fault> {
 		let step = step_of(outline, order)?;
-		let i = item.item.step.as_ref().ok_or_else(invalid)?.number as usize - 1;
+		let link = item.item.step.as_ref().ok_or_else(invalid)?;
+		let i = link.number as usize - 1;
 		let submitted = run.filter(|r| r.state == RunState::Submitted);
 		let success = item.item.status == Status::Completed || submitted.is_some();
 		let party = if step.kind == StepKind::Decide {
@@ -269,7 +291,7 @@ impl ContractRunDoc {
 			&& matches!(step.kind, StepKind::Work | StepKind::Decide)
 			&& let Some(role) = role
 			&& self
-				.excluded(cx, outline, role, None, party.as_ref().zip(actor_owner.as_ref()), Some(i))
+				.excluded(cx, outline, role, None, party.as_ref().zip(actor_owner.as_ref()), Some(link))
 				.await?
 				.contains(&identity.by)
 		{
@@ -376,7 +398,7 @@ impl ContractRunDoc {
 						role.ok_or_else(invalid)?,
 						Some(&current),
 						party.as_ref().zip(actor_owner.as_ref()),
-						Some(i),
+						Some(link),
 					)
 					.await?;
 				let matches_commit = matches_commit && (current.commit.is_some() || commit.is_none());
@@ -466,7 +488,7 @@ impl Cx<'_> {
 			let saved = doc.steps.get(i).filter(|s| s.item == item.item.id).ok_or_else(invalid)?;
 			let role = outline.roles.iter().find(|r| &r.name == name).ok_or_else(invalid)?;
 			let target = saved.subject.as_ref().filter(|_| link.kind == StepKind::Review);
-			exclusions = boxed(|| doc.exclusions(self, outline, role, target, Some(i))).await?;
+			exclusions = boxed(|| doc.exclusions(self, outline, role, target, Some(link))).await?;
 		}
 		exclusions.checked = self.who_did(item.item.checks_id.as_ref()).await?;
 		Ok(exclusions)
@@ -508,15 +530,29 @@ impl Cx<'_> {
 
 	// An agent left out of the offer has no read access on that account.
 	// Only a claim by a member of the assigned pool can get this refusal.
-	pub async fn excluded_from_offer(&mut self, doc: &ItemDoc, agent: &Agent) -> Result<bool, Fault> {
-		let Some(team @ Assignee::Department { .. }) = &doc.item.assignee else { return Ok(false) };
-		let party = Party::Agent(agent.id.clone());
-		Ok(doc.item.status == Status::Queued
-			&& doc.route_ask.is_none()
-			&& (!requires_values(&doc.item.expected_values) || agent.returns_values())
-			&& members(self, team).await?.contains(&party)
-			&& self.may_do(agent, doc).await?
-			&& !self.independent_offer(doc, &party).await?)
+	pub async fn excluded_from_offer(&mut self, doc: &ItemDoc, who: &Caller) -> Result<bool, Fault> {
+		let Some(team @ Assignee::Department { id, .. }) = &doc.item.assignee else { return Ok(false) };
+		let Some(party) = who.party() else { return Ok(false) };
+		if doc.item.status != Status::Queued
+			|| doc.route_ask.is_some()
+			|| doc.item.holds.iter().any(|hold| *hold != Hold::Capacity)
+			|| !members(self, team).await?.contains(&party)
+		{
+			return Ok(false);
+		}
+		// Capacity can also mean that the pool had no independent candidates.
+		if doc.item.holds.contains(&Hold::Capacity) && self.is_full(id, &mut Default::default()).await? {
+			return Ok(false);
+		}
+		if let Caller::Agent(agent, _) = who
+			&& (agent.active_runs >= agent.max_concurrent_runs
+				|| (requires_values(&doc.item.expected_values) && !agent.returns_values())
+				|| !self.is_on(agent).await?
+				|| !self.may_do(agent, doc).await?)
+		{
+			return Ok(false);
+		}
+		Ok(!self.independent_offer(doc, &party).await?)
 	}
 
 	// A department can choose someone after approval. Neither routing nor a
@@ -551,6 +587,6 @@ impl Cx<'_> {
 			self.need_person()?;
 		}
 		let subject = if step.kind == StepKind::Review { saved.subject.clone() } else { None };
-		doc.independent(self, outline, role, party, subject.as_ref(), Some(i)).await
+		doc.independent(self, outline, role, party, subject.as_ref(), Some(link)).await
 	}
 }

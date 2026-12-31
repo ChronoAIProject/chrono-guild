@@ -63,6 +63,13 @@ pub extern "C" fn next(bytes: u32) -> u64 {
 		2 if mode == 9 => done(event.order.0),
 		1 if mode == 4 || mode == 5 || mode == 7 => ask(event.order.0),
 		1 if event.order.0 > 1 => ask(event.order.0),
+		1 if mode == 11 => issue(
+			2,
+			vec![
+				Order::Review { step: Step(3), role: Role(2), of: event.order },
+				Order::Review { step: Step(2), role: Role(4), of: event.order },
+			],
+		),
 		1 if mode == 10 => {
 			let review = || Order::Review { step: Step(3), role: Role(2), of: event.order };
 			issue(2, vec![review(), review()])

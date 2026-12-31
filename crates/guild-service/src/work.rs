@@ -100,8 +100,8 @@ impl Cx<'_> {
 		if !self.may_see(who, &doc).await? {
 			if (doc.item.step.is_some() || doc.contract_offer)
 				&& self.call().operation.id == "claimWorkItem"
-				&& let Who::Agent(agent, _) = who
-				&& boxed(|| self.excluded_from_offer(&doc, agent)).await?
+				&& matches!(who, Who::Agent(..))
+				&& boxed(|| self.excluded_from_offer(&doc, who)).await?
 			{
 				return Err(refuse(ErrorCode::NotIndependent, "This work needs an independent worker."));
 			}
@@ -438,10 +438,11 @@ impl Cx<'_> {
 			}
 		}
 		if to.is_terminal() {
+			// Cancel unclaimed parts before the next order checks who did this work.
+			self.close_rest(doc, note_below).await?;
 			if doc.item.contract.is_some() || doc.item.step.is_some() {
 				self.contract_closed(doc, run.as_deref()).await?;
 			}
-			self.close_rest(doc, note_below).await?;
 			if let Some(parent) = &doc.item.parent_id {
 				let mut parent = self.item(parent).await?;
 				self.look_at_wait(&mut parent).await?;
@@ -686,7 +687,7 @@ impl Cx<'_> {
 			&& let [party] = candidates.as_slice()
 			&& !boxed(|| self.independent_offer(doc, party)).await?
 		{
-			holds.push(Hold::Capacity);
+			return boxed(|| self.take_away(doc.clone(), "This work needs an independent worker.")).await;
 		}
 		if !holds.is_empty() {
 			candidates.clear();
@@ -2211,10 +2212,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		doc = cx.item(&doc.item.id).await?;
 	}
 	if !guild_rules::may_claim(doc.item.status == Status::Queued, doc.candidates.contains(&party)) {
-		if doc.item.status == Status::Queued
-			&& (doc.item.step.is_some() || doc.contract_offer)
-			&& !boxed(|| cx.independent_offer(&doc, &party)).await?
-		{
+		if (doc.item.step.is_some() || doc.contract_offer) && boxed(|| cx.excluded_from_offer(&doc, &who)).await? {
 			return Err(refuse(ErrorCode::NotIndependent, "This work needs an independent worker."));
 		}
 		let used = cx.holding(&[&doc]).await?.remove(&doc.item.id);

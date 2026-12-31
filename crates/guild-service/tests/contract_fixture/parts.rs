@@ -1,3 +1,6 @@
+#[path = "independence.rs"]
+mod independence;
+
 use super::*;
 use guild_client::contract::{event::EventBody, operation::EventQuery};
 
@@ -284,30 +287,59 @@ async fn the_decision_says_the_order_was_canceled() -> Outcome {
 	closed(CloseAs::Canceled, "Draft was canceled.").await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn an_open_part_changes_the_other_review_offer_until_canceled() -> Outcome {
+enum Reviewers {
+	SameRole,
+	ApartByOwner,
+	FixedFirst,
+}
+
+async fn parallel_reviews(routing: &str, reviewers: Reviewers) -> Outcome<(Guild, Office, WorkItem, WorkItem)> {
 	let (guild, o) = setup(1).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
 	let mut spec = steps();
-	spec["steps"][1] = spec["steps"][0].clone();
-	spec["steps"][1]["number"] = json!(2);
-	spec["steps"][1]["name"] = json!("Repair");
-	spec["states"][0]["steps"] = json!([1, 2]);
-	spec["states"][1]["steps"] = json!([3]);
 	spec["commands"] = json!([]);
+	let mode = if matches!(reviewers, Reviewers::SameRole) {
+		spec["steps"][1] = spec["steps"][0].clone();
+		spec["steps"][1]["number"] = json!(2);
+		spec["steps"][1]["name"] = json!("Repair");
+		spec["states"][0]["steps"] = json!([1, 2]);
+		spec["states"][1]["steps"] = json!([3]);
+		10
+	} else {
+		spec["roles"][1]["never"] = json!([]);
+		if matches!(reviewers, Reviewers::ApartByOwner) {
+			spec["roles"][1]["apart"] = json!("owners");
+		}
+		spec["roles"].as_array_mut().unwrap().push(json!({"name":"second","about":"Second opinion"}));
+		spec["steps"][1] = json!({"number":2,"kind":"review","name":"Second opinion","role":"second"});
+		11
+	};
 	let (cid, mut a) = build(&guild, &o, spec).await?;
 	for i in 0..3 {
 		register(&o, i, json!({})).await?;
 	}
-	let helper = Party::Agent(o.agents[2].id.clone());
-	let d = team(&o, &[Party::Agent(o.agents[1].id.clone()), helper.clone()], "open").await?;
-	a.roles.insert("reader".into(), Assignee::from(d.id));
+	let d = team(&o, &[Party::Agent(o.agents[1].id.clone()), Party::Agent(o.agents[2].id.clone())], routing).await?;
+	if mode == 11 {
+		a.roles.insert("second".into(), Assignee::from(d.id.clone()));
+	}
+	let first = match reviewers {
+		Reviewers::FixedFirst => Assignee::Agent(o.agents[1].id.clone()),
+		_ => Assignee::from(d.id),
+	};
+	a.roles.insert("reader".into(), first);
 	a.roles.insert("owner".into(), a.roles["writer"].clone());
 	p.approve_contract(id, &cid, 1, &a).await?;
-	let root = p.start_contract(id, &cid, &start(10), &random()).await?;
+	let root = p.start_contract(id, &cid, &start(mode), &random()).await?;
 	write(&o, &children(&o, &root.id).await?[0]).await?;
-	let items = children(&o, &root.id).await?;
-	let (first, second) = (&items[1], &items[2]);
+	let mut items = children(&o, &root.id).await?;
+	Ok((guild, o, items.remove(1), items.remove(1)))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_part_changes_the_other_review_offer_until_canceled() -> Outcome {
+	let (guild, o, ref first, ref second) = parallel_reviews("open", Reviewers::SameRole).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let helper = Party::Agent(o.agents[2].id.clone());
 	take(&o.worker(1), first).await?;
 	assert!(offered(&o, second).await?.contains(&helper));
 	let task = part(&o, first, Assignee::Agent(o.agents[2].id.clone()));
