@@ -688,11 +688,14 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let team = office.person.create_department(id, &serde_json::from_value(team)?, &random()).await?;
 	let files = |text: &str| CreateContract::Source {
 		outline: json!({
-			"name":text, "limits":{"steps":1,"at_once":1,"days":1},
+			"name":text, "limits":{"steps":2,"at_once":1,"days":1},
 			"needs":[{"name":"value","type":"choice","about":text,"required":true,"choices":[text]}],
 			"roles":[{"name":"role","about":text}],"commands":["lint"],
-			"steps":[{"number":1,"kind":"work","name":text,"role":"role","options":[text],"gives":value(text.into())}],
-			"states":[{"number":1,"name":text,"steps":[1],"next":[{"to":1,"when":text}]}]
+			"steps":[
+				{"number":1,"kind":"work","name":text,"role":"role","gives":value(text.into())},
+				{"number":2,"kind":"decide","name":text,"role":"role","options":[text],"release":text}
+			],
+			"states":[{"number":1,"name":text,"steps":[1,2],"next":[{"to":1,"when":text}]}]
 		})
 		.to_string(),
 		source: text.into(),
