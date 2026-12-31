@@ -225,3 +225,43 @@ When updating either guest, review the [notices](NOTICES.txt), [hashes](SHA256SU
 and [fixture counts](../tests/code_replay.rs). Distribute the notices with binaries
 that include the guests, together with the host and Rust library licences.
 Run both builds of the fixtures on each supported architecture.
+
+### Closing an iterator
+
+If a failure is pending, pass `TRUE` to `JS_IteratorClose` so the exception and
+its position survive looking up and calling `return`. Otherwise pass `FALSE`
+and check the result so a failed close reaches the caller. An exhausted
+iterator needs no close.
+
+[check.sh](check.sh) checks the call sites against this table. Lines refer
+to the original QuickJS 2026-06-04 `quickjs.c`. The pending column describes
+the guest after patching.
+
+| Line | Pending | Reason |
+| --- | --- | --- |
+| 16917 | Yes | Spreading elements failed. |
+| 19046 | No | The bytecode closes an iterator on normal control flow. |
+| 20563 | Yes | The interpreter is unwinding a thrown exception. |
+| 40704 | Yes | `Object.fromEntries` failed to read or store an entry. |
+| 41317 | Yes | Collecting an iterator into an array failed. |
+| 41686 | Yes | `Array.from` failed to map or store a value. |
+| 43916 | Yes | Creating an iterator helper failed. |
+| 43961 | No | `every` found a false predicate. |
+| 43991 | No | `find` found a match. |
+| 44047 | No | `some` found a match. |
+| 44068 | Yes | An iterator predicate or callback failed. |
+| 44132 | Yes | `reduce` failed during setup or in the reducer. |
+| 44393 | Yes | `flatMap` failed to read or call an inner method. |
+| 44409 | No (removed) | `flatMap` has finished with the inner iterator. |
+| 44469 | No | `take` reached its limit. |
+| 44486 | Yes | A helper failed and must close its source. |
+| 47122 | Yes | `Math.sumPrecise` received a non-number. |
+| 51643 | Yes | A collection constructor failed to add an entry. |
+| 52220 | Yes | `groupBy` failed to compute a key or exceeded the index limit. |
+| 52572 | No | `isDisjointFrom` found a shared key. |
+| 52670 | No | `isSupersetOf` found a missing key. |
+| 53811 | Yes | A promise combinator failed to resolve or attach a handler. |
+| 53941 | Yes | `Promise.race` failed to resolve or attach a handler. |
+| 54247 | Yes | The async adapter is forwarding a rejected value. |
+| 54289 | No | The adapter closes before reporting a missing `throw` method. |
+| 54321 | Yes | The adapter failed to wrap a value in a promise. |

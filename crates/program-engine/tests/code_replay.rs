@@ -1098,6 +1098,7 @@ fn finally_can_await_another_tool() {
 		"try {\n await tools.a(0)\n} finally {\n await tools.b(0)\n}",
 		"const p =\n tools.a(0)\nreturn await p.finally(() =>\n tools.b(0))",
 		"async function* g() {\n  const p = tools.a(0)\n  await p.finally(() =>\n    tools.b(0))\n}\nreturn g().next()",
+		"async function* g() {\n  try { await tools.a(0) }\n  finally {\n    await tools.b(0) }\n}\nreturn g().next()",
 	] {
 		let p = Program::with_tools(Language::Js, body, &["a", "b"]).unwrap();
 		assert_eq!(replay(&p, &h[..2]).unwrap().outcome, Waiting(vec![req(2, "b", data!(0))]));
@@ -1108,10 +1109,12 @@ fn finally_can_await_another_tool() {
 	}
 }
 
-fn check_loop_failure(source: &str, expected_line: u32) {
-	let Failed(Fault::Uncaught { message, line, column, .. }) = run(source).unwrap().outcome else { panic!() };
-	assert!(message.contains("missing"));
+fn check_loop_failure(source: &str, expected_line: u32) -> Replay {
+	let r = run(source).unwrap();
+	let Failed(Fault::Uncaught { ref message, line, column, .. }) = r.outcome else { panic!() };
+	assert!(message.contains("missing"), "{message} at {line}:{column}");
 	assert_eq!((line, column), (expected_line, 3));
+	r
 }
 
 #[test]
@@ -1144,6 +1147,62 @@ fn closing_an_iterator_can_handle_its_own_error() {
 fn closing_after_a_break_reports_the_cleanup_failure() {
 	let p = js("function* rows() { try { yield 1 } finally {\n closeRows() } }\nfor (const row of rows()) break");
 	uncaught_at(&p, &[], 2);
+}
+
+fn check_flat_map_failure(close: &str) {
+	let source = format!(
+		"const inner = {{ [Symbol.iterator]() {{ return this }},\nnext() {{\n  missing() }},\n{close}\n}};\n\
+		 for (const x of [1].values().flatMap(() => inner)) {{}}"
+	);
+	assert_eq!(check_loop_failure(&source, 3).log, ["1"]);
+}
+
+#[test]
+fn flat_map_keeps_the_inner_failure_when_close_suspends() {
+	check_flat_map_failure("async return() { console.log(1); try { return {} } finally { await 0 } }");
+}
+
+#[test]
+fn flat_map_keeps_the_inner_failure_when_close_throws() {
+	check_flat_map_failure("return() { console.log(1); closeRows() }");
+}
+
+#[test]
+fn flat_map_keeps_the_inner_failure_when_close_catches() {
+	check_flat_map_failure("return() { console.log(1); try { closeRows() } catch {} return {} }");
+}
+
+#[test]
+fn flat_map_skips_return_on_an_exhausted_inner_iterator() {
+	let source = "const inner = { next() { return { done: true } },\n\
+	              return() { console.log(1); throw 'closed' } };\n\
+	              for (const x of [1].values().flatMap(() => inner)) {}\n  missing()";
+	assert!(check_loop_failure(source, 4).log.is_empty());
+}
+
+fn check_set_close(method: &str, key: i32) {
+	let other = format!(
+		"const other = {{ size: 1, has() {{}}, keys() {{ return {{\n\
+		 next() {{ return {{ done: false, value: {key} }} }},\n\
+		 return() {{ throw 'closed' }} }} }} }};"
+	);
+	let call = format!("new Set([1, 2]).{method}(other)");
+	let source = format!("{other}\n{call}\n  missing()");
+	let Failed(Fault::Uncaught { message, line, .. }) = run(&source).unwrap().outcome else { panic!() };
+	assert_eq!((message.as_str(), line), ("closed", 3));
+
+	let caught = format!("{other}\ntry {{ {call} }} catch {{}}\n  missing()");
+	check_loop_failure(&caught, 5);
+}
+
+#[test]
+fn is_disjoint_from_propagates_close_failure_on_a_shared_key() {
+	check_set_close("isDisjointFrom", 1);
+}
+
+#[test]
+fn is_superset_of_propagates_close_failure_on_a_missing_key() {
+	check_set_close("isSupersetOf", 3);
 }
 
 #[test]

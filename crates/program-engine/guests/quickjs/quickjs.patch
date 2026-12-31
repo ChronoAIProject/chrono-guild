@@ -247,36 +247,49 @@
 -    JS_FreeValue(ctx, obj);
 -    return JS_EXCEPTION;
 +    return JS_ThrowTypeError(ctx, "function constructors disabled");
-@@ -47202 +47135,0 @@
+@@ -44393 +44327 @@
+-                JS_IteratorClose(ctx, it->inner, FALSE);
++                JS_IteratorClose(ctx, it->inner, TRUE);
+@@ -44409 +44342,0 @@
+-                JS_IteratorClose(ctx, it->inner, FALSE);
+@@ -47202 +47134,0 @@
 -    JS_CFUNC_DEF("random", 0, js_math_random ),
-@@ -49257 +49190 @@
+@@ -49257 +49189 @@
 -static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr)
 +static JSValue json_parse_value(JSParseState *s, JSONParseRecord *pr, unsigned depth)
-@@ -49266,0 +49200,2 @@
+@@ -49266,0 +49199,2 @@
 +    if (depth == 64 && (s->token.val == '{' || s->token.val == '['))
 +        fail(DEPTH);
-@@ -49307 +49242,5 @@
+@@ -49307 +49241,5 @@
 -                    prop_val = json_parse_value(s, pr1);
 +                    if (JS_GetOwnProperty(ctx, NULL, val, prop_name) != 0) {
 +                        js_parse_error(s, "duplicate JSON key");
 +                        goto fail1;
 +                    }
 +                    prop_val = json_parse_value(s, pr1, depth + 1);
-@@ -49359 +49298 @@
+@@ -49359 +49297 @@
 -                    el = json_parse_value(s, pr1);
 +                    el = json_parse_value(s, pr1, depth + 1);
-@@ -49453 +49392 @@
+@@ -49453 +49391 @@
 -    val = json_parse_value(s, pr);
 +    val = json_parse_value(s, pr, 0);
-@@ -53108,0 +53048 @@
+@@ -52572 +52510,2 @@
+-                JS_IteratorClose(ctx, iter, FALSE);
++                if (JS_IteratorClose(ctx, iter, FALSE) < 0)
++                    goto exception;
+@@ -52670 +52609,2 @@
+-            JS_IteratorClose(ctx, iter, FALSE);
++            if (JS_IteratorClose(ctx, iter, FALSE) < 0)
++                goto exception;
+@@ -53108,0 +53049 @@
 +    Location rejection;
-@@ -53128,0 +53069 @@
+@@ -53128,0 +53070 @@
 +    Location site;
-@@ -53158,0 +53100,3 @@
+@@ -53158,0 +53101,3 @@
 +static JSCFunctionData js_promise_then_finally_func;
 +static JSCFunctionData js_async_from_sync_iterator_close_wrap;
 +
-@@ -53180,0 +53125,9 @@
+@@ -53180,0 +53126,9 @@
 +        /* Only internal continuations can forward the original rejection.
 +           User handlers start with a fresh position. */
 +        JSClassID id = JS_GetClassID(handler);
@@ -286,50 +299,50 @@
 +                       data->func == js_async_generator_resolve_function ||
 +                       data->func == js_async_from_sync_iterator_close_wrap)))
 +            location = (Location){0};
-@@ -53220,0 +53174,4 @@
+@@ -53220,0 +53175,4 @@
 +    if (is_reject) {
 +        s->rejection = location.line ? location : caller(ctx);
 +        location = (Location){0};
 +    }
-@@ -53239 +53196,2 @@
+@@ -53239 +53197,2 @@
 -        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
 +        Location site = rd->site.line ? rd->site : caller(ctx);
 +        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
-@@ -53243,0 +53202,4 @@
+@@ -53243,0 +53203,4 @@
 +    /* A settled promise may also be awaited later by the program. */
 +    if (in_prelude)
 +        s->rejection = (Location){0};
 +
-@@ -53365 +53327,3 @@
+@@ -53365 +53328,3 @@
 -    if (!s || s->presolved->already_resolved)
 +    if (!s || s->presolved->already_resolved) {
 +        /* The executor may have thrown after settling its promise. */
 +        location = (Location){0};
-@@ -53366,0 +53331 @@
+@@ -53366,0 +53332 @@
 +    }
-@@ -53988,0 +53954,3 @@
+@@ -53988,0 +53955,3 @@
 +        /* A pending handler registered at load time belongs to the
 +           program call that eventually settles the promise. */
 +        rd->site = in_prelude ? (Location){0} : caller(ctx);
-@@ -54011 +53979,2 @@
+@@ -54011 +53980,2 @@
 -        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
 +        Location site = rd->site.line ? rd->site : caller(ctx);
 +        JS_EnqueueJob2(ctx, promise_reaction_job, 5, args, FALSE, site, s->rejection);
-@@ -54067,0 +54037 @@
+@@ -54067,0 +54038 @@
 +    restore_site(ctx, func_data + 1);
-@@ -54078,0 +54049,3 @@
+@@ -54078,0 +54050,3 @@
 +    JSValue data[1 + SAVED_SITE];
 +
 +    save_site(ctx, data + 1);
-@@ -54089,0 +54063 @@
+@@ -54089,0 +54064 @@
 +        data[0] = argv[0];
-@@ -54091 +54065 @@
+@@ -54091 +54066 @@
 -                                        0, 1, argv);
 +                                        0, 1 + SAVED_SITE, data);
-@@ -56445 +56419 @@
+@@ -56445 +56420 @@
 -    js_random_init(ctx);
 +    /* No clock or randomness in a replay. */
-@@ -61050 +61024 @@
+@@ -61050 +61025 @@
 -            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE);
 +            JS_EnqueueJob2(frd->realm, js_finrec_job, 2, args, TRUE, (Location){0}, (Location){0});
 --- quickjs-opcode.h
