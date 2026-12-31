@@ -744,11 +744,7 @@ async fn call_once(
 				desk.client(c).create_work_item(id, &request.body, key).await
 			});
 			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body.review))?;
-			let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
-			if let Some(material) = request.material {
-				answer["material"] = material.into();
-			}
-			Ok(answer)
+			Ok(part_answer(made, request.material))
 		}
 		"send_message" => {
 			let to = if f.work_item.is_some() { Recipient::Worker } else { Recipient::Requester };
@@ -980,6 +976,14 @@ fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Res
 	}
 }
 
+fn part_answer(made: WorkItem, material: Option<&str>) -> Value {
+	let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
+	if let Some(material) = material {
+		answer["material"] = material.into();
+	}
+	answer
+}
+
 fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 	let Some(guild_client::Error::Refused(refusal)) = error.downcast_ref() else { return error };
 	let problem = &refusal.problem;
@@ -1114,6 +1118,17 @@ pub mod tests {
 				assert_eq!(decide_material(&empty, pass, same_owner), Ok(Nothing), "{to}, {pass:?}");
 			}
 		}
+	}
+
+	#[test]
+	fn give_work_keeps_notes_in_order_even_for_an_unknown_code() {
+		let mut made = work_item();
+		made.notes = serde_json::from_value(json!([
+			{ "code": "review_by_itself", "detail": "Guild will ask for review." },
+			{ "code": "new_code", "detail": "Read this too." },
+		]))
+		.unwrap();
+		assert_eq!(part_answer(made, None)["notes"], json!(["Guild will ask for review.", "Read this too."]));
 	}
 
 	#[test]

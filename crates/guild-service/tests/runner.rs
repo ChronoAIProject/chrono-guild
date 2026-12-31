@@ -3379,6 +3379,64 @@ async fn a_lead_can_name_the_roles_that_do_and_review_a_part() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let agents = &setup.office.agents;
+	let (worker, reviewer) = (&agents[1].id, &agents[2].id);
+	let (reviewing, approve) = (setup.folder.join("reviewing"), setup.folder.join("approve"));
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Written" }]],
+		"review": [[["write", reviewing, "yes"], ["wait_for_file", approve], ["tool", "review", { "approve": true }]]],
+	});
+	let check = json!([["tool", "fail", { "reason": "Already reviewing this", "another_try_may_help": false }]]);
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Plan", "goal": "Plan the work", "to": worker }],
+			["write", "plain.json", "$give_work"],
+			["hear"],
+			["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": worker, "reviewer": reviewer }],
+			["write", "part.json", "$give_work"],
+			["wait_for_file", reviewing],
+			["tool", "look", { "work_item": "$give_work.work_item" }],
+			["write", "look.json", "$look"],
+			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": reviewer, "checks": "$give_work.work_item" }],
+			["write", "check.json", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [
+			["write", "told.json", "$told"],
+			["write", approve, "yes"],
+			["hear"],
+			["tool", "finish", { "summary": "Reviewed once" }],
+		],
+	});
+	let root = setup.give(0, goal).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let read = |name| serde_json::from_str::<Value>(&setup.committed(&done, name));
+	assert!(read("plain.json")?.get("notes").is_none());
+	let (part, check) = (read("part.json")?, read("check.json")?);
+	assert_eq!(check["work_item"], told_of(&setup, &done, "Check")?["work_item_id"]);
+	let look = read("look.json")?;
+	let review = &look["work_item"]["reviews"][0];
+	assert_eq!(review["reviewer"], json!(Party::Agent(reviewer.clone())));
+	assert_eq!(review["open"], true);
+	assert_eq!(&told_of(&setup, &done, "Write")?["reviews"][0], review);
+	let key = part["key"].as_str().unwrap();
+	let since = review["since"].as_str().unwrap();
+	let created = check["key"].as_str().unwrap();
+	assert_eq!(
+		(&part["notes"], &check["notes"]),
+		(
+			&json!([format!(
+				"Guild automatically asks {reviewer} to review {key} as soon as a result is submitted, so no separate work is needed for the review."
+			)]),
+			&json!([format!("{reviewer} has been reviewing {key} since {since}, and Guild created {created} anyway.")]),
+		)
+	);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_lead_sees_which_run_the_reviewer_approved() -> Outcome {
 	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
 	let agents = &setup.office.agents;
