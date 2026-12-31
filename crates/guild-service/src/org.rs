@@ -386,10 +386,11 @@ impl Cx<'_> {
 			return Ok(());
 		}
 		let router = if item.must_keep_holder() {
-			if item.item.status != Status::InReview && open_decision(&item.item).is_none() {
+			let can_accept = item.item.result.is_some()
+				&& (item.item.status == Status::InReview || open_decision(&item.item).is_some());
+			if !can_accept {
 				return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
 			}
-			// The submitted result can still be accepted without its holder.
 			None
 		} else {
 			self.router_for(&item.item).await?
@@ -896,6 +897,9 @@ pub async fn seat(
 	member_changed(cx, &member, fields).await?;
 	cx.recheck_teams_of(member.id.as_str()).await?;
 	if worked != (member.role >= Role::Member) {
+		if worked {
+			cx.recheck_queue_of(member.id.as_str()).await?;
+		}
 		cx.recheck_agents_of(&member.id).await?;
 	}
 	Ok(member)
