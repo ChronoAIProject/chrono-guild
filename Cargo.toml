@@ -19,3 +19,19 @@ all = { level = "deny", priority = -1 }
 # Keep the recursive parser's stack frames small in debug builds too.
 [profile.dev.package.verus_syn]
 opt-level = 3
+
+# The engine interprets programs. Without optimization its tests take many times as long; the checks of a debug build stay on.
+[profile.dev.package.wasmi]
+opt-level = 2
+
+[profile.dev.package.wasmi_core]
+opt-level = 2
+
+[profile.dev.package.wasmi_collections]
+opt-level = 2
+
+[profile.dev.package.wasmi_ir]
+opt-level = 2
+
+[profile.dev.package.wasmparser]
+opt-level = 2

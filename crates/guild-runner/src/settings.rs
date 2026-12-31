@@ -251,10 +251,17 @@ impl Settings {
 					return Err(format!("the agent `{}` can have at most 50 commands", agent.id).into());
 				}
 				for (name, command) in &agent.commands {
-					if let Some(path) = &command.folder
-						&& !path.is_dir()
-					{
-						return Err(format!("the folder of `{name}` is not a directory").into());
+					if let Some(path) = &command.folder {
+						if command.checkout == Checkout::Runner && agent.repository.is_none() {
+							return Err(format!(
+								"Set `repository` for agent `{}` to use `folder` with runner checkout for `{name}`.",
+								agent.id
+							)
+							.into());
+						}
+						if !path.is_dir() {
+							return Err(format!("the folder of `{name}` is not a directory").into());
+						}
 					}
 					if !command_name(name) {
 						return Err("a command name needs 1 to 56 letters A-Z or a-z, digits, _, . or -".into());
