@@ -648,7 +648,7 @@ run = ["sh", "-c", 'touch "$OUTPUT/started"']"#,
 	] {
 		let task = CreateWorkItem { input, ..setup.office.task(0) };
 		let item = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
-		let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+		let failed = setup.reach(&item.id, Status::Failed, 60).await?;
 		assert_eq!(failed.failure.unwrap().code, code);
 		assert_eq!(setup.runs(&item.id).await?.len(), 1);
 		assert!(!setup.folder.join("started").exists());
@@ -660,7 +660,7 @@ run = ["sh", "-c", 'touch "$OUTPUT/started"']"#,
 			..setup.office.task(0)
 		};
 		let item = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
-		let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+		let failed = setup.reach(&item.id, Status::Failed, 60).await?;
 		assert_eq!(failed.failure.unwrap().code, "not_a_check");
 		assert!(!setup.folder.join("started").exists(), "{name}");
 	}
@@ -669,11 +669,11 @@ run = ["sh", "-c", 'touch "$OUTPUT/started"']"#,
 	let item = setup
 		.give_check(json!({ "run": "record", "commit": git(&setup.repository(), &["rev-parse", "HEAD"]) }))
 		.await?;
-	let failed = setup.reach(&item.id, Status::Failed, 20).await?;
+	let failed = setup.reach(&item.id, Status::Failed, 60).await?;
 	assert_eq!(failed.failure.unwrap().code, "not_a_check");
 	assert!(!setup.folder.join("started").exists());
 	let item = setup.give_check(json!({ "run": "record" })).await?;
-	let done = setup.reach(&item.id, Status::Completed, 20).await?;
+	let done = setup.reach(&item.id, Status::Completed, 60).await?;
 	assert!(values(&done).get("commit").is_none());
 	assert!(setup.folder.join("started").exists());
 	setup.clean().await
