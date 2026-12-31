@@ -100,7 +100,7 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	let outline = json!({
 		"name":"Review", "needs":[], "limits":{"steps":1,"at_once":1,"days":1},
 		"roles":[
-			{"name":"writer","about":"Make a change"},
+			{"name":"writer","about":"Make a change","person":false},
 			{"name":"review_id","about":"Review","never":["writer"],"apart":"owners"},
 			{"name":"decider","about":"Decide","person":true}
 		],
@@ -154,6 +154,19 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	wanted.roles.insert("review_id".into(), Assignee::Member(bob.id));
 	check(&wanted, "/checks/lint").await;
 	wanted.checks.insert("lint".into(), two.clone());
+	let mut extra = serde_json::to_value(&wanted)?;
+	extra["roles"]["writer"]["extra"] = json!(null);
+	let url = format!("{}/v1/workspaces/{id}/contracts/{cid}/versions/1/approval", guild.url);
+	let reply = reqwest::Client::new()
+		.put(url)
+		.bearer_auth("dev-person-alice")
+		.header("content-type", "application/json")
+		.body(extra.to_string())
+		.send()
+		.await?;
+	assert_eq!(reply.status(), 400);
+	let problem: guild_client::contract::error::Problem = serde_json::from_slice(&reply.bytes().await?)?;
+	assert_eq!(problem.errors[0].field, "/roles/writer/extra");
 	let update =
 		UpdateWorkspace { coordinator: Some(Some(one.clone())), coordinator_reads_all: true, ..Default::default() };
 	let setup = RequestToConfirm::update_workspace(id, office.workspace.revision, &update);
@@ -179,6 +192,12 @@ async fn approvals_need_a_person_and_both_replicas_agree_on_the_result() -> Outc
 	person.revoke_contract_approval(id, cid, 1).await?;
 	person.revoke_contract_approval(id, cid, 1).await?;
 	assert!(person.get_contract_version(id, cid, 1).await?.approval.is_none());
+	let audit = person.list_audit(id, &PageQuery::default()).await?.items;
+	for operation in ["approveContract", "revokeContractApproval"] {
+		let record =
+			audit.iter().find(|r| r.operation == operation && !r.fields.is_empty()).ok_or("no audit record")?;
+		assert_eq!(record.target, cid.as_str());
+	}
 	let events = person.list_events(id, &Default::default()).await?;
 	let changes: Vec<_> = events
 		.items
