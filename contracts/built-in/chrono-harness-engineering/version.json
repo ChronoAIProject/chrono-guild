@@ -1,0 +1,1040 @@
+{
+  "outline_sha256": "e51e1370fcad510ed81e74cc54eeeeabb04abdd7bb771ed298e468d330e25c65",
+  "contract_sha256": "bcafebbd1afd3d2cb11b90fe064314cca8a010708fc1eafcc0a3fc5581c5d669",
+  "number": 1,
+  "hash": "a969d2e1254b588af27e1d5183371246ca658d1170a1ed8a0316fefb32bbbb8d",
+  "state": "built",
+  "outline": {
+    "name": "Chrono Harness Engineering",
+    "needs": [
+      {
+        "name": "goal",
+        "type": "text",
+        "required": true,
+        "about": "Describe the change, the expected result and how to test it."
+      },
+      {
+        "name": "ask_before_merge",
+        "type": "yes_no",
+        "required": true,
+        "about": "Choose Yes to require a person to approve every merge. With No, only a passing safe check can skip the vote."
+      }
+    ],
+    "roles": [
+      {
+        "name": "planner",
+        "about": "Find the cause or clear up the goal. Say what to change and how to check that it worked. Change nothing yourself."
+      },
+      {
+        "name": "builder",
+        "about": "Build the change from the plan. In a repair, deal with all findings of the round together and return the new commit. If a check or a review could not run and nothing needs a repair, return the same link and commit. The checks then start again."
+      },
+      {
+        "name": "reviewer",
+        "about": "The first of the two reviewers checks the change against the goal and the plan. The second tries to break it. Name the file, the place and what goes wrong.",
+        "never": [
+          "builder"
+        ]
+      },
+      {
+        "name": "approver",
+        "about": "Decide whether this version may be merged. If the run has to stop, say who takes over the rest.",
+        "person": true
+      },
+      {
+        "name": "merger",
+        "about": "Merge exactly the approved version and report the merged commit. If it can no longer be merged as it is, say so and change nothing."
+      },
+      {
+        "name": "tester",
+        "about": "Use the merged change on the test system the way a person would. Say whether the goal is reached and name everything that does not work.",
+        "never": [
+          "builder",
+          "merger"
+        ]
+      }
+    ],
+    "limits": {
+      "steps": 39,
+      "at_once": 3,
+      "days": 7
+    },
+    "steps": [
+      {
+        "number": 1,
+        "kind": "work",
+        "name": "Plan",
+        "role": "planner"
+      },
+      {
+        "number": 2,
+        "kind": "work",
+        "name": "Build",
+        "role": "builder",
+        "gives": [
+          {
+            "name": "link",
+            "type": "url",
+            "required": true,
+            "description": "HTTPS link to the change for review."
+          },
+          {
+            "name": "commit",
+            "type": "commit",
+            "required": true,
+            "description": "Full ID of the commit to check and review."
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "kind": "check",
+        "name": "Run tests",
+        "run": "test"
+      },
+      {
+        "number": 4,
+        "kind": "check",
+        "name": "Check whether a person must approve",
+        "run": "safe"
+      },
+      {
+        "number": 5,
+        "kind": "review",
+        "name": "Review the change",
+        "role": "reviewer"
+      },
+      {
+        "number": 6,
+        "kind": "work",
+        "name": "Repair",
+        "role": "builder",
+        "gives": [
+          {
+            "name": "link",
+            "type": "url",
+            "required": true,
+            "description": "HTTPS link to the repaired change for review."
+          },
+          {
+            "name": "commit",
+            "type": "commit",
+            "required": true,
+            "description": "Full ID of the new commit to check and review."
+          }
+        ]
+      },
+      {
+        "number": 7,
+        "kind": "decide",
+        "name": "Merge this change? No ends the run.",
+        "role": "approver",
+        "options": [
+          "No",
+          "Yes"
+        ],
+        "release": "Yes"
+      },
+      {
+        "number": 8,
+        "kind": "work",
+        "name": "Merge",
+        "role": "merger",
+        "gives": [
+          {
+            "name": "commit",
+            "type": "commit",
+            "required": true,
+            "description": "Full ID of the merged commit to try on the test system."
+          }
+        ]
+      },
+      {
+        "number": 9,
+        "kind": "check",
+        "name": "Check the merged commit on the test system",
+        "run": "deployed"
+      },
+      {
+        "number": 10,
+        "kind": "review",
+        "name": "Try it",
+        "role": "tester"
+      },
+      {
+        "number": 11,
+        "kind": "decide",
+        "name": "The run stops here. Who takes over the rest?",
+        "role": "approver",
+        "options": [
+          "Nobody",
+          "I take over"
+        ]
+      }
+    ],
+    "states": [
+      {
+        "number": 1,
+        "name": "Planning",
+        "steps": [
+          1
+        ],
+        "next": [
+          {
+            "to": 2
+          },
+          {
+            "to": 9,
+            "when": "Planning failed"
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "name": "Building",
+        "steps": [
+          2
+        ],
+        "next": [
+          {
+            "to": 3
+          },
+          {
+            "to": 9,
+            "when": "Build failed"
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "name": "Testing and reviewing",
+        "phase": "Checking",
+        "steps": [
+          3,
+          5
+        ],
+        "next": [
+          {
+            "to": 3,
+            "when": "Waiting for tests or reviews"
+          },
+          {
+            "to": 4,
+            "when": "Tests passed, both reviewers approved and a vote is optional"
+          },
+          {
+            "to": 5,
+            "when": "Changes needed and a repair remains"
+          },
+          {
+            "to": 6,
+            "when": "Tests passed, both reviewers approved and a vote is required"
+          },
+          {
+            "to": 9,
+            "when": "Changes needed and no repair remains"
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "name": "Checking whether a person must approve",
+        "phase": "Weighing",
+        "steps": [
+          4
+        ],
+        "next": [
+          {
+            "to": 6,
+            "when": "Safe check did not pass"
+          },
+          {
+            "to": 7,
+            "when": "Safe check passed"
+          }
+        ]
+      },
+      {
+        "number": 5,
+        "name": "Repairing",
+        "steps": [
+          6
+        ],
+        "next": [
+          {
+            "to": 3
+          },
+          {
+            "to": 9,
+            "when": "Repair failed"
+          }
+        ]
+      },
+      {
+        "number": 6,
+        "name": "Waiting for approval",
+        "phase": "Deciding",
+        "steps": [
+          7
+        ],
+        "next": [
+          {
+            "to": 7,
+            "when": "Yes"
+          },
+          {
+            "to": 11,
+            "when": "No or failed"
+          }
+        ]
+      },
+      {
+        "number": 7,
+        "name": "Merging",
+        "steps": [
+          8
+        ],
+        "next": [
+          {
+            "to": 8
+          },
+          {
+            "to": 9,
+            "when": "Merge failed"
+          }
+        ]
+      },
+      {
+        "number": 8,
+        "name": "Trying it on the test system",
+        "phase": "Confirming",
+        "steps": [
+          9,
+          10
+        ],
+        "next": [
+          {
+            "to": 8,
+            "when": "Deployment passed and a tester must try it"
+          },
+          {
+            "to": 5,
+            "when": "Deployment or the tester found a problem and a repair remains"
+          },
+          {
+            "to": 9,
+            "when": "Confirmation failed to run or no repair remains"
+          },
+          {
+            "to": 10,
+            "when": "Deployment passed and the tester approved"
+          }
+        ]
+      },
+      {
+        "number": 9,
+        "name": "Waiting for a decision",
+        "phase": "Asking",
+        "steps": [
+          11
+        ],
+        "next": [
+          {
+            "to": 11
+          }
+        ]
+      },
+      {
+        "number": 10,
+        "name": "Done",
+        "steps": [],
+        "next": []
+      },
+      {
+        "number": 11,
+        "name": "Stopped",
+        "steps": [],
+        "next": []
+      }
+    ],
+    "commands": [
+      "test",
+      "safe",
+      "deployed"
+    ]
+  },
+  "promises": [
+    {
+      "id": "outline",
+      "text": "Each turn after the first stays in the same phase or moves to a listed successor, even on the final turn. Each order has an allowed step and role and refers only to earlier answers.",
+      "proven": true
+    },
+    {
+      "id": "start_order",
+      "text": "The first turn orders a plan for code or a draft for text. Code builds once on a successful plan.",
+      "proven": true
+    },
+    {
+      "id": "fresh_gate",
+      "text": "Each successful version starts a fresh gate. While checking, it tracks answers for that latest version.",
+      "proven": true
+    },
+    {
+      "id": "repairs",
+      "text": "Each repair uses all findings from its failed gate. Both gates share a limit of 3 repairs.",
+      "proven": true
+    },
+    {
+      "id": "on_red",
+      "text": "The gate waits for all answers. A red gate repairs or asks for help. A green gate follows the vote policy. Refusal or escalation stops the run.",
+      "proven": true
+    },
+    {
+      "id": "test_before_merge",
+      "text": "Each merge depends only on the latest version with a passing check by the bound runner on that result.",
+      "proven": true
+    },
+    {
+      "id": "independent_reviews",
+      "text": "Each merge needs two distinct eligible reviewers. Done needs a tester who is neither a maker, repairer nor merger. No reviewer whose approval counts made or repaired an earlier version.",
+      "proven": true
+    },
+    {
+      "id": "right_result",
+      "text": "Done names the last successful merge order referring to the latest change, or the latest draft.",
+      "proven": true
+    },
+    {
+      "id": "progress",
+      "text": "Each answer lowers a nonnegative rank. The run takes at most 38 answers and 39 orders.",
+      "proven": true
+    },
+    {
+      "id": "frontier",
+      "text": "Open turns have pending work. A terminal turn emits just one end order with nothing pending or following.",
+      "proven": true
+    },
+    {
+      "id": "person_where_needed",
+      "text": "For each merge a person chose “Yes” for the latest change, or no vote was required, its gate was green and every safe check on it passed.",
+      "proven": true
+    },
+    {
+      "id": "confirmed",
+      "text": "Done names the latest successful merge. The deployment check passed and a tester approved that exact result. The tester cannot be a maker, repairer or merger.",
+      "proven": true
+    }
+  ],
+  "proven": true,
+  "build": {
+    "source_sha256": "a969d2e1254b588af27e1d5183371246ca658d1170a1ed8a0316fefb32bbbb8d",
+    "logic_sha256": "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8",
+    "module_sha256": "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7",
+    "compiler": "rustc 1.100.1",
+    "verus": "0.2026.12.20.7c69201",
+    "library": "0.1.0+69cce8c71b7e4181b340677025fd6ef7e404ad9b09b8950849b9b3cf25e6a8e6",
+    "built_by": {
+      "type": "system"
+    },
+    "built_at": "2026-12-31T17:18:55.57051Z"
+  },
+  "examples": [
+    {
+      "example": "all_good",
+      "needs": {
+        "ask_before_merge": true,
+        "goal": "Example"
+      },
+      "graph": {
+        "contract": {
+          "version": 1,
+          "hash": "a969d2e1254b588af27e1d5183371246ca658d1170a1ed8a0316fefb32bbbb8d",
+          "name": "Chrono Harness Engineering"
+        },
+        "example": "all_good",
+        "partial": false,
+        "nodes": [
+          {
+            "id": "0",
+            "number": 0,
+            "kind": "start",
+            "name": "Start",
+            "wave": 0,
+            "state": "planned"
+          },
+          {
+            "id": "1",
+            "number": 1,
+            "step": 1,
+            "kind": "work",
+            "name": "Plan",
+            "wave": 1,
+            "ordered_in": 1,
+            "state": "planned",
+            "outcome": "done",
+            "role": "planner"
+          },
+          {
+            "id": "2",
+            "number": 2,
+            "step": 2,
+            "kind": "work",
+            "name": "Build",
+            "wave": 2,
+            "ordered_in": 2,
+            "state": "planned",
+            "outcome": "done",
+            "role": "builder"
+          },
+          {
+            "id": "3",
+            "number": 3,
+            "step": 3,
+            "kind": "check",
+            "name": "Run tests",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "passed",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "4",
+            "number": 4,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reviewer",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "5",
+            "number": 5,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reviewer",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "6",
+            "number": 6,
+            "step": 7,
+            "kind": "decide",
+            "name": "Merge this change? No ends the run.",
+            "wave": 4,
+            "ordered_in": 6,
+            "state": "planned",
+            "outcome": "chosen",
+            "role": "approver",
+            "options": [
+              "No",
+              "Yes"
+            ],
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "7",
+            "number": 7,
+            "step": 8,
+            "kind": "work",
+            "name": "Merge",
+            "wave": 5,
+            "ordered_in": 7,
+            "state": "planned",
+            "outcome": "done",
+            "role": "merger"
+          },
+          {
+            "id": "8",
+            "number": 8,
+            "step": 9,
+            "kind": "check",
+            "name": "Check the merged commit on the test system",
+            "wave": 6,
+            "ordered_in": 8,
+            "state": "planned",
+            "outcome": "passed",
+            "subject": {
+              "of": "7"
+            }
+          },
+          {
+            "id": "9",
+            "number": 9,
+            "step": 10,
+            "kind": "review",
+            "name": "Try it",
+            "wave": 7,
+            "ordered_in": 8,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "tester",
+            "subject": {
+              "of": "7"
+            }
+          },
+          {
+            "id": "10",
+            "number": 10,
+            "kind": "end",
+            "name": "Done",
+            "wave": 8,
+            "ordered_in": 10,
+            "state": "planned",
+            "outcome": "done",
+            "subject": {
+              "of": "7"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "0",
+            "to": "1",
+            "kind": "order"
+          },
+          {
+            "from": "1",
+            "to": "2",
+            "kind": "after"
+          },
+          {
+            "from": "2",
+            "to": "3",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "4",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "5",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "6",
+            "kind": "result"
+          },
+          {
+            "from": "3",
+            "to": "6",
+            "kind": "order"
+          },
+          {
+            "from": "4",
+            "to": "6",
+            "kind": "order"
+          },
+          {
+            "from": "5",
+            "to": "6",
+            "kind": "order"
+          },
+          {
+            "from": "2",
+            "to": "7",
+            "kind": "after"
+          },
+          {
+            "from": "6",
+            "to": "7",
+            "kind": "order"
+          },
+          {
+            "from": "7",
+            "to": "8",
+            "kind": "result"
+          },
+          {
+            "from": "7",
+            "to": "9",
+            "kind": "result"
+          },
+          {
+            "from": "8",
+            "to": "9",
+            "kind": "order"
+          },
+          {
+            "from": "7",
+            "to": "10",
+            "kind": "result"
+          },
+          {
+            "from": "9",
+            "to": "10",
+            "kind": "order"
+          }
+        ]
+      }
+    },
+    {
+      "example": "changes_once",
+      "needs": {
+        "ask_before_merge": true,
+        "goal": "Example"
+      },
+      "graph": {
+        "contract": {
+          "version": 1,
+          "hash": "a969d2e1254b588af27e1d5183371246ca658d1170a1ed8a0316fefb32bbbb8d",
+          "name": "Chrono Harness Engineering"
+        },
+        "example": "changes_once",
+        "partial": false,
+        "nodes": [
+          {
+            "id": "0",
+            "number": 0,
+            "kind": "start",
+            "name": "Start",
+            "wave": 0,
+            "state": "planned"
+          },
+          {
+            "id": "1",
+            "number": 1,
+            "step": 1,
+            "kind": "work",
+            "name": "Plan",
+            "wave": 1,
+            "ordered_in": 1,
+            "state": "planned",
+            "outcome": "done",
+            "role": "planner"
+          },
+          {
+            "id": "2",
+            "number": 2,
+            "step": 2,
+            "kind": "work",
+            "name": "Build",
+            "wave": 2,
+            "ordered_in": 2,
+            "state": "planned",
+            "outcome": "done",
+            "role": "builder"
+          },
+          {
+            "id": "3",
+            "number": 3,
+            "step": 3,
+            "kind": "check",
+            "name": "Run tests",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "passed",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "4",
+            "number": 4,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "changes",
+            "role": "reviewer",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "5",
+            "number": 5,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 3,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reviewer",
+            "subject": {
+              "of": "2"
+            }
+          },
+          {
+            "id": "6",
+            "number": 6,
+            "step": 6,
+            "kind": "work",
+            "name": "Repair",
+            "wave": 4,
+            "ordered_in": 5,
+            "state": "planned",
+            "outcome": "done",
+            "role": "builder"
+          },
+          {
+            "id": "7",
+            "number": 7,
+            "step": 3,
+            "kind": "check",
+            "name": "Run tests",
+            "wave": 5,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "passed",
+            "subject": {
+              "of": "6"
+            }
+          },
+          {
+            "id": "8",
+            "number": 8,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 5,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reviewer",
+            "subject": {
+              "of": "6"
+            }
+          },
+          {
+            "id": "9",
+            "number": 9,
+            "step": 5,
+            "kind": "review",
+            "name": "Review the change",
+            "wave": 5,
+            "ordered_in": 3,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "reviewer",
+            "subject": {
+              "of": "6"
+            }
+          },
+          {
+            "id": "10",
+            "number": 10,
+            "step": 7,
+            "kind": "decide",
+            "name": "Merge this change? No ends the run.",
+            "wave": 6,
+            "ordered_in": 6,
+            "state": "planned",
+            "outcome": "chosen",
+            "role": "approver",
+            "options": [
+              "No",
+              "Yes"
+            ],
+            "subject": {
+              "of": "6"
+            }
+          },
+          {
+            "id": "11",
+            "number": 11,
+            "step": 8,
+            "kind": "work",
+            "name": "Merge",
+            "wave": 7,
+            "ordered_in": 7,
+            "state": "planned",
+            "outcome": "done",
+            "role": "merger"
+          },
+          {
+            "id": "12",
+            "number": 12,
+            "step": 9,
+            "kind": "check",
+            "name": "Check the merged commit on the test system",
+            "wave": 8,
+            "ordered_in": 8,
+            "state": "planned",
+            "outcome": "passed",
+            "subject": {
+              "of": "11"
+            }
+          },
+          {
+            "id": "13",
+            "number": 13,
+            "step": 10,
+            "kind": "review",
+            "name": "Try it",
+            "wave": 9,
+            "ordered_in": 8,
+            "state": "planned",
+            "outcome": "approved",
+            "role": "tester",
+            "subject": {
+              "of": "11"
+            }
+          },
+          {
+            "id": "14",
+            "number": 14,
+            "kind": "end",
+            "name": "Done",
+            "wave": 10,
+            "ordered_in": 10,
+            "state": "planned",
+            "outcome": "done",
+            "subject": {
+              "of": "11"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "from": "0",
+            "to": "1",
+            "kind": "order"
+          },
+          {
+            "from": "1",
+            "to": "2",
+            "kind": "after"
+          },
+          {
+            "from": "2",
+            "to": "3",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "4",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "5",
+            "kind": "result"
+          },
+          {
+            "from": "2",
+            "to": "6",
+            "kind": "after"
+          },
+          {
+            "from": "3",
+            "to": "6",
+            "kind": "after"
+          },
+          {
+            "from": "4",
+            "to": "6",
+            "kind": "after"
+          },
+          {
+            "from": "5",
+            "to": "6",
+            "kind": "after"
+          },
+          {
+            "from": "6",
+            "to": "7",
+            "kind": "result"
+          },
+          {
+            "from": "6",
+            "to": "8",
+            "kind": "result"
+          },
+          {
+            "from": "6",
+            "to": "9",
+            "kind": "result"
+          },
+          {
+            "from": "6",
+            "to": "10",
+            "kind": "result"
+          },
+          {
+            "from": "7",
+            "to": "10",
+            "kind": "order"
+          },
+          {
+            "from": "8",
+            "to": "10",
+            "kind": "order"
+          },
+          {
+            "from": "9",
+            "to": "10",
+            "kind": "order"
+          },
+          {
+            "from": "6",
+            "to": "11",
+            "kind": "after"
+          },
+          {
+            "from": "10",
+            "to": "11",
+            "kind": "order"
+          },
+          {
+            "from": "11",
+            "to": "12",
+            "kind": "result"
+          },
+          {
+            "from": "11",
+            "to": "13",
+            "kind": "result"
+          },
+          {
+            "from": "12",
+            "to": "13",
+            "kind": "order"
+          },
+          {
+            "from": "11",
+            "to": "14",
+            "kind": "result"
+          },
+          {
+            "from": "13",
+            "to": "14",
+            "kind": "order"
+          }
+        ]
+      }
+    }
+  ],
+  "source": {
+    "outline": "{\n  \"name\": \"Chrono Harness Engineering\",\n  \"needs\": [\n    {\"name\": \"goal\", \"type\": \"text\", \"required\": true, \"about\": \"Describe the change, the expected result and how to test it.\"},\n    {\"name\": \"ask_before_merge\", \"type\": \"yes_no\", \"required\": true, \"about\": \"Choose Yes to require a person to approve every merge. With No, only a passing safe check can skip the vote.\"}\n  ],\n  \"roles\": [\n    {\"name\": \"planner\", \"about\": \"Find the cause or clear up the goal. Say what to change and how to check that it worked. Change nothing yourself.\"},\n    {\"name\": \"builder\", \"about\": \"Build the change from the plan. In a repair, deal with all findings of the round together and return the new commit. If a check or a review could not run and nothing needs a repair, return the same link and commit. The checks then start again.\"},\n    {\"name\": \"reviewer\", \"about\": \"The first of the two reviewers checks the change against the goal and the plan. The second tries to break it. Name the file, the place and what goes wrong.\", \"never\": [\"builder\"]},\n    {\"name\": \"approver\", \"about\": \"Decide whether this version may be merged. If the run has to stop, say who takes over the rest.\", \"person\": true},\n    {\"name\": \"merger\", \"about\": \"Merge exactly the approved version and report the merged commit. If it can no longer be merged as it is, say so and change nothing.\"},\n    {\"name\": \"tester\", \"about\": \"Use the merged change on the test system the way a person would. Say whether the goal is reached and name everything that does not work.\", \"never\": [\"builder\", \"merger\"]}\n  ],\n  \"limits\": {\"steps\": 39, \"at_once\": 3, \"days\": 7},\n  \"steps\": [\n    {\"number\": 1, \"name\": \"Plan\", \"kind\": \"work\", \"role\": \"planner\"},\n    {\"number\": 2, \"name\": \"Build\", \"kind\": \"work\", \"role\": \"builder\", \"gives\": [\n      {\"name\": \"link\", \"type\": \"url\", \"required\": true, \"description\": \"HTTPS link to the change for review.\"},\n      {\"name\": \"commit\", \"type\": \"commit\", \"required\": true, \"description\": \"Full ID of the commit to check and review.\"}\n    ]},\n    {\"number\": 3, \"name\": \"Run tests\", \"kind\": \"check\", \"run\": \"test\"},\n    {\"number\": 4, \"name\": \"Check whether a person must approve\", \"kind\": \"check\", \"run\": \"safe\"},\n    {\"number\": 5, \"name\": \"Review the change\", \"kind\": \"review\", \"role\": \"reviewer\"},\n    {\"number\": 6, \"name\": \"Repair\", \"kind\": \"work\", \"role\": \"builder\", \"gives\": [\n      {\"name\": \"link\", \"type\": \"url\", \"required\": true, \"description\": \"HTTPS link to the repaired change for review.\"},\n      {\"name\": \"commit\", \"type\": \"commit\", \"required\": true, \"description\": \"Full ID of the new commit to check and review.\"}\n    ]},\n    {\"number\": 7, \"name\": \"Merge this change? No ends the run.\", \"kind\": \"decide\", \"role\": \"approver\", \"options\": [\"No\", \"Yes\"], \"release\": \"Yes\"},\n    {\"number\": 8, \"name\": \"Merge\", \"kind\": \"work\", \"role\": \"merger\", \"gives\": [\n      {\"name\": \"commit\", \"type\": \"commit\", \"required\": true, \"description\": \"Full ID of the merged commit to try on the test system.\"}\n    ]},\n    {\"number\": 9, \"name\": \"Check the merged commit on the test system\", \"kind\": \"check\", \"run\": \"deployed\"},\n    {\"number\": 10, \"name\": \"Try it\", \"kind\": \"review\", \"role\": \"tester\"},\n    {\"number\": 11, \"name\": \"The run stops here. Who takes over the rest?\", \"kind\": \"decide\", \"role\": \"approver\", \"options\": [\"Nobody\", \"I take over\"]}\n  ],\n  \"states\": [\n    {\"number\": 1, \"name\": \"Planning\", \"steps\": [1], \"next\": [{\"to\": 2}, {\"to\": 9, \"when\": \"Planning failed\"}]},\n    {\"number\": 2, \"name\": \"Building\", \"steps\": [2], \"next\": [{\"to\": 3}, {\"to\": 9, \"when\": \"Build failed\"}]},\n    {\"number\": 3, \"name\": \"Testing and reviewing\", \"phase\": \"Checking\", \"steps\": [3, 5], \"next\": [\n      {\"to\": 3, \"when\": \"Waiting for tests or reviews\"},\n      {\"to\": 4, \"when\": \"Tests passed, both reviewers approved and a vote is optional\"},\n      {\"to\": 5, \"when\": \"Changes needed and a repair remains\"},\n      {\"to\": 6, \"when\": \"Tests passed, both reviewers approved and a vote is required\"},\n      {\"to\": 9, \"when\": \"Changes needed and no repair remains\"}\n    ]},\n    {\"number\": 4, \"name\": \"Checking whether a person must approve\", \"phase\": \"Weighing\", \"steps\": [4], \"next\": [{\"to\": 6, \"when\": \"Safe check did not pass\"}, {\"to\": 7, \"when\": \"Safe check passed\"}]},\n    {\"number\": 5, \"name\": \"Repairing\", \"steps\": [6], \"next\": [{\"to\": 3}, {\"to\": 9, \"when\": \"Repair failed\"}]},\n    {\"number\": 6, \"name\": \"Waiting for approval\", \"phase\": \"Deciding\", \"steps\": [7], \"next\": [{\"to\": 7, \"when\": \"Yes\"}, {\"to\": 11, \"when\": \"No or failed\"}]},\n    {\"number\": 7, \"name\": \"Merging\", \"steps\": [8], \"next\": [{\"to\": 8}, {\"to\": 9, \"when\": \"Merge failed\"}]},\n    {\"number\": 8, \"name\": \"Trying it on the test system\", \"phase\": \"Confirming\", \"steps\": [9, 10], \"next\": [\n      {\"to\": 8, \"when\": \"Deployment passed and a tester must try it\"},\n      {\"to\": 5, \"when\": \"Deployment or the tester found a problem and a repair remains\"},\n      {\"to\": 9, \"when\": \"Confirmation failed to run or no repair remains\"},\n      {\"to\": 10, \"when\": \"Deployment passed and the tester approved\"}\n    ]},\n    {\"number\": 9, \"name\": \"Waiting for a decision\", \"phase\": \"Asking\", \"steps\": [11], \"next\": [{\"to\": 11}]},\n    {\"number\": 10, \"name\": \"Done\", \"steps\": [], \"next\": []},\n    {\"number\": 11, \"name\": \"Stopped\", \"steps\": [], \"next\": []}\n  ],\n  \"commands\": [\"test\", \"safe\", \"deployed\"]\n}\n",
+    "rust": "#[cfg(verus_only)]\nuse vstd::prelude::*;\nuse crate::kit::*;\nuse crate::outline::*;\nuse crate::trace::*;\n\n// promise outline\n// promise start_order\n// promise fresh_gate\n// promise repairs\n// promise on_red\n// promise test_before_merge\n// promise independent_reviews\n// promise right_result\n// promise progress\n// promise frontier\n// promise person_where_needed\n// promise confirmed\n#[cfg(verus_only)]\nverus! {\npub open spec fn work(o: Order, id: (Step, Role), deps: Seq<OrderNo>) -> bool {\n\tjob(o, id) && (o matches Order::Work { after, .. } && after@ == deps)\n}\n\npub open spec fn single(t: Turn<State>, phase: Phase, z: Rounds, o: Order) -> bool {\n\tt.state.phase == phase && t.state.rounds == z && t.orders@ == seq![o]\n}\n\npub open spec fn initial(n: Needs, t: Turn<State>) -> bool {\n\t&&& t.state.phase is Planning && t.state.rounds == Rounds { used: 0, limit: 3 }\n\t&&& t.orders@.len() == 1 && work(t.orders@[0], ids().plan, seq![])\n}\n\npub open spec fn add(q: OrderNo, n: int) -> OrderNo { OrderNo((q.0 + n) as u32) }\n\npub open spec fn ask(t: Turn<State>, z: Rounds, q: OrderNo) -> bool {\n\tsingle(t, Phase::Asking, z, question(ids().ask, q))\n}\n\npub open spec fn vote(t: Turn<State>, z: Rounds, q: OrderNo) -> bool {\n\tsingle(t, Phase::Deciding(q), z, question(ids().vote, q))\n}\n\npub open spec fn merging(t: Turn<State>, z: Rounds, q: OrderNo) -> bool {\n\t&&& t.state.phase == Phase::Merging(q) && t.state.rounds == z\n\t&&& t.orders@.len() == 1 && uses(ids(), t.orders@[0], q)\n}\n\npub open spec fn repair(t: Turn<State>, z: Rounds, q: OrderNo, deps: Seq<OrderNo>) -> bool {\n\tif z.used < z.limit {\n\t\t&&& t.state.phase is Repairing && Some(t.state.rounds) == grant(z)\n\t\t&&& t.orders@.len() == 1 && work(t.orders@[0], ids().fix, deps)\n\t} else { ask(t, z, q) }\n}\n\npub open spec fn respond(g: Gate, z: Rounds, e: Event, t: Turn<State>) -> bool {\n\tlet d = ids();\n\tlet q = e.order;\n\tlet h = g.b.of;\n\tmatch e.what {\n\t\tWhat::Checked { passed: true, .. } => single(t, Phase::Confirming(put(g, e)), z,\n\t\t\tOrder::Review { step: d.tester.0, role: d.tester.1, of: h }),\n\t\tWhat::Checked { passed: false, .. } => repair(t, z, h, seq![h, q]),\n\t\tWhat::Reviewed { approved: true, .. } => single(t, Phase::Done, z,\n\t\t\tOrder::End { outcome: Outcome::Done, of: Some(h) }),\n\t\tWhat::Reviewed { approved: false, .. } => if g.b.test is Some {\n\t\t\trepair(t, z, h, seq![h, g.b.test->0, q])\n\t\t} else { stopped_turn(t) },\n\t\t_ => ask(t, z, h),\n\t}\n}\n\npub open spec fn inspect_work(t: Turn<State>, z: Rounds, e: Event) -> bool {\n\tlet q = e.order;\n\tlet a = t.orders@;\n\tlet d = ids();\n\tif e.what is Worked {\n\t\tlet b = Batch { of: q, test: Some(add(q, 1)), first: add(q, 2), second: Some(add(q, 3)) };\n\t\tlet v = Order::Review { step: d.review.0, role: d.review.1, of: q };\n\t\tt.state.phase == Phase::Checking(blank(b)) && t.state.rounds == z\n\t\t\t&& a == seq![Order::Check { step: d.test, of: q }, v, v]\n\t} else { ask(t, z, q) }\n}\n\npub open spec fn reacts(n: Needs, s: State, e: Event, t: Turn<State>) -> bool {\n\tlet z = s.rounds;\n\tlet d = ids();\n\tlet q = e.order;\n\tlet a = t.orders@;\n\tif q.0 > 200 || e.issued > 200 { stopped_turn(t) }\n\telse { match s.phase {\n\t\tPhase::Planning => if e.what is Worked {\n\t\t\tt.state.phase is Building && t.state.rounds == z && a.len() == 1 && work(a[0], d.make, seq![q])\n\t\t} else { ask(t, z, q) },\n\t\tPhase::Building => inspect_work(t, z, e),\n\t\tPhase::Repairing => inspect_work(t, z, e),\n\t\tPhase::Checking(g) => {\n\t\t\tlet x = put(g, e);\n\t\t\tlet b = g.b;\n\t\t\tif !complete(x) { t.state.phase == Phase::Checking(x) && t.state.rounds == z && a.len() == 0 }\n\t\t\telse if !ready(x) {\n\t\t\t\tif b.test is Some && b.second is Some { repair(t, z, b.of, findings(d, b)) }\n\t\t\t\telse { stopped_turn(t) }\n\t\t\t} else if vote_required(d, n) { vote(t, z, b.of) }\n\t\t\telse { single(t, Phase::Weighing(b.of), z, Order::Check { step: d.safe, of: b.of }) }\n\t\t},\n\t\tPhase::Weighing(k) => if e.what matches What::Checked { passed, .. } && passed {\n\t\t\tmerging(t, z, k)\n\t\t} else { vote(t, z, k) },\n\t\tPhase::Deciding(k) => if e.what matches What::Decided { choice, .. } && choice == d.yes {\n\t\t\tmerging(t, z, k)\n\t\t} else { stopped_turn(t) && t.state.rounds == z },\n\t\tPhase::Merging(_) => if e.what is Worked {\n\t\t\tlet b = Batch { of: q, test: Some(add(q, 1)), first: add(q, 2), second: None };\n\t\t\tsingle(t, Phase::Confirming(blank(b)), z, Order::Check { step: d.deployed, of: q })\n\t\t} else { ask(t, z, q) },\n\t\tPhase::Confirming(g) => respond(g, z, e, t),\n\t\t_ => stopped_turn(t) && t.state.rounds == z,\n\t}}\n}\n\npub open spec fn fresh(e: Event) -> Batch {\n\tBatch {\n\t\tof: e.order,\n\t\ttest: Some(OrderNo((e.issued + 1) as u32)),\n\t\tfirst: OrderNo((e.issued + 2) as u32),\n\t\tsecond: Some(OrderNo((e.issued + 3) as u32)),\n\t}\n}\n\npub open spec fn checks(of: OrderNo) -> Seq<Order> {\n\tlet d = ids();\n\tlet v = Order::Review { step: d.review.0, role: d.review.1, of };\n\tseq![Order::Check { step: d.test, of }, v, v]\n}\n\nspec fn terminal(p: Phase) -> bool {\n\tp is Done || p is Stopped\n}\n\nspec fn waiting(g: Gate) -> int {\n\tleft(g.t) + left(g.a) + left(g.z)\n}\n\nspec fn slot_open(g: Gate, q: int) -> bool {\n\t||| (g.b.test->0).0 == q && g.t is Pending\n\t||| g.b.first.0 == q && g.a is Pending\n\t||| (g.b.second->0).0 == q && g.z is Pending\n}\n\nspec fn outstanding(p: Phase, n: int, q: int) -> bool {\n\tmatch p {\n\t\tPhase::Checking(g) => slot_open(g, q),\n\t\tPhase::Done | Phase::Stopped => false,\n\t\t_ => q == n,\n\t}\n}\n\nspec fn frontier_at(r: Trace, i: int) -> bool {\n\tlet o = sent(r.t, i + 1);\n\tforall|q: int| #[trigger] pending(o, r.e.take(i), q) <==>\n\t\toutstanding(r.t[i].state.phase, o.len() as int, q)\n}\n\nspec fn current(r: Trace, i: int, g: Gate) -> bool {\n\tlet b = g.b;\n\tlet o = sent(r.t, i + 1);\n\tlet n = o.len();\n\tlet d = ids();\n\t&&& exists|u: int| 0 < u <= i && #[trigger] batch(d, r, u, b)\n\t&&& latest(d, r, i, b.of)\n\t&&& g == fold_gate(b, r.e.take(i))\n\t&&& !complete(g)\n\t&&& latest_result(r.e.take(i), b.of)\n\t&&& b.of.0 + 3 == n\n\t&&& b.test is Some && (b.test->0).0 == n - 2\n\t&&& b.first.0 == n - 1 && b.second is Some && (b.second->0).0 == n\n\t&&& gate_orders(o, b)\n}\n\nspec fn gate_orders(o: Seq<Order>, b: Batch) -> bool {\n\tlet n = o.len();\n\t&&& n >= 3\n\t&&& o[n - 3] == checks(b.of)[0]\n\t&&& o[n - 2] == checks(b.of)[1]\n\t&&& o[n - 1] == checks(b.of)[2]\n}\n\nspec fn version(r: Trace, i: int, q: OrderNo) -> bool {\n\tlet o = sent(r.t, i + 1);\n\t&&& 1 <= q.0 <= o.len()\n\t&&& job(o[q.0 - 1], ids().make) || job(o[q.0 - 1], ids().fix)\n\t&&& latest_result(r.e.take(i), q)\n\t&&& latest(ids(), r, i, q)\n}\n\nspec fn inspecting(r: Trace, i: int, g: Gate) -> bool {\n\tlet d = ids();\n\tlet b = g.b;\n\tlet n = sent(r.t, i + 1).len();\n\tlet a = r.t[i].orders@;\n\t&&& latest_result(r.e.take(i), b.of)\n\t&&& b.test is Some\n\t&&& if g.t is Pending {\n\t\tdeployment(d, r, i, b) && (b.test->0).0 == n\n\t\t&& a == seq![Order::Check { step: d.deployed, of: b.of }]\n\t} else {\n\t\ttrial(model(), d, r, i, b) && b.first.0 == n\n\t\t&& a == seq![Order::Review { step: d.tester.0, role: d.tester.1, of: b.of }]\n\t}\n}\n\nspec fn phase_at(r: Trace, i: int) -> bool {\n\tlet d = ids();\n\tlet a = r.t[i].orders@;\n\tlet p = r.t[i].state.phase;\n\t&&& i == 0 <==> p is Planning\n\t&&& match p {\n\t\tPhase::Planning => a.len() == 1 && job(a[0], d.plan),\n\t\tPhase::Building => a.len() == 1 && job(a[0], d.make),\n\t\tPhase::Repairing => a.len() == 1 && job(a[0], d.fix),\n\t\tPhase::Checking(g) => current(r, i, g) && version(r, i, g.b.of),\n\t\tPhase::Weighing(q) => a == seq![Order::Check { step: d.safe, of: q }]\n\t\t\t&& version(r, i, q) && !vote_required(d, r.n)\n\t\t\t&& sent(r.t, i + 1).len() == q.0 + 4,\n\t\tPhase::Confirming(g) => inspecting(r, i, g),\n\t\tPhase::Deciding(q) => a == seq![question(d.vote, q)] && version(r, i, q),\n\t\tPhase::Merging(q) => a.len() == 1 && uses(d, a[0], q) && version(r, i, q),\n\t\tPhase::Asking => a.len() == 1 && (a[0] matches Order::Decide { step, role, .. } && (step, role) == d.ask),\n\t\tPhase::Done | Phase::Stopped => a.len() == 1 && a[0] is End,\n\t}\n}\n\nspec fn budget(r: Trace, i: int) -> bool {\n\tlet s = r.t[i].state;\n\tlet o = sent(r.t, i + 1);\n\t&&& s.rounds.limit == 3 && s.rounds.used <= 3\n\t&&& s.rounds.used == count(o, ids().fix)\n\t&&& 0 <= rank(ids(), s) <= 38 - i\n\t&&& o.len() <= 39\n\t&&& o.len() == i + match s.phase {\n\t\tPhase::Checking(g) => waiting(g),\n\t\t_ => 1int,\n\t}\n}\n\n// The phase fixes the subjects and order shapes. The frontier identifies\n// the unanswered slots. The budget charges a repair at issue time.\nspec fn invariant_at(r: Trace, i: int) -> bool {\n\tphase_at(r, i) && frontier_at(r, i) && budget(r, i)\n}\n\nproof fn prefix(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(),\n\tensures\n\t\tr.e.take(i).drop_last() == r.e.take(i - 1),\n\t\tr.e.take(i).last() == r.e[i - 1],\n\t\treacts(r.n, r.t[i - 1].state, r.e[i - 1], r.t[i]),\n\t\tr.e[i - 1].issued == sent(r.t, i).len(),\n\t\tpending(sent(r.t, i), r.e.take(i - 1), r.e[i - 1].order.0 as int),\n\t\tfits(model(), r.h, sent(r.t, i)[r.e[i - 1].order.0 - 1], r.e[i - 1]),\n{\n\tevery_edge(model(), r, i - 1);\n\tassert(r.e.take(i).drop_last() =~= r.e.take(i - 1));\n}\n\nproof fn no_earlier_slot(r: Trace, i: int, b: Batch)\n\trequires\n\t\thistory(model(), r), 0 <= i < r.t.len(),\n\t\tb.test is Some, b.second is Some,\n\t\t(b.test->0).0 > sent(r.t, i).len(),\n\t\tb.first.0 > sent(r.t, i).len(),\n\t\t(b.second->0).0 > sent(r.t, i).len(),\n\tensures fold_gate(b, r.e.take(i)) == blank(b),\n\tdecreases i,\n{\n\tif i > 0 {\n\t\tprefix(r, i);\n\t\tsent_prefix(r.t, i - 1, i);\n\t\tno_earlier_slot(r, i - 1, b);\n\t}\n}\n\nproof fn still_latest(r: Trace, i: int, q: OrderNo)\n\trequires latest(ids(), r, i - 1, q), !made(ids(), r, i - 1),\n\tensures latest(ids(), r, i, q),\n{\n\tlet d = ids();\n\tlet j = choose|j: int| 0 <= j < i - 1 && #[trigger] made(d, r, j)\n\t\t&& r.e[j].order == q\n\t\t&& forall|k: int| j < k < i - 1 ==> !#[trigger] made(d, r, k);\n\tassert forall|k: int| j < k < i implies !#[trigger] made(d, r, k) by {}\n}\n\nproof fn latest_answer(r: Trace, i: int, q: OrderNo)\n\trequires latest(ids(), r, i, q),\n\tensures prior(r, i, q),\n{\n\tlet d = ids();\n\tlet j = choose|j: int| 0 <= j < i && #[trigger] made(d, r, j)\n\t\t&& r.e[j].order == q\n\t\t&& forall|k: int| j < k < i ==> !#[trigger] made(d, r, k);\n\tassert(r.e[j].order == q);\n}\n\nspec fn answered_slot(r: Trace, i: int) -> bool {\n\tlet e = r.e[i - 1];\n\tlet p = r.t[i - 1].state.phase;\n\tlet o = sent(r.t, i);\n\t&&& !terminal(p)\n\t&&& o.len() <= 39\n\t&&& made(ids(), r, i - 1) <==>\n\t\t(p is Building || p is Repairing) && e.what is Worked\n\t&&& !(p is Checking) ==> e.order.0 == o.len() && o[e.order.0 - 1] == r.t[i - 1].orders@[0]\n\t&&& p matches Phase::Checking(g) ==> recorded(r, i, g)\n}\n\nspec fn recorded(r: Trace, i: int, g: Gate) -> bool {\n\tlet e = r.e[i - 1];\n\tlet x = put(g, e);\n\t&&& slot_open(g, e.order.0 as int)\n\t&&& waiting(x) == waiting(g) - 1\n\t&&& forall|q: int| #[trigger] slot_open(x, q) <==> slot_open(g, q) && q != e.order.0\n\t&&& x == fold_gate(g.b, r.e.take(i))\n}\n\nproof fn answer(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures answered_slot(r, i),\n{\n\tprefix(r, i);\n\tlet e = r.e[i - 1];\n\tlet s = r.t[i - 1].state;\n\tlet o = sent(r.t, i);\n\tassert(outstanding(s.phase, o.len() as int, e.order.0 as int));\n\tif let Phase::Checking(g) = s.phase {\n\t\tlet x = put(g, e);\n\t\tassert(slot_open(g, e.order.0 as int));\n\t\tassert(waiting(x) == waiting(g) - 1);\n\t\tassert forall|q: int| #[trigger] slot_open(x, q) <==> slot_open(g, q) && q != e.order.0 by {}\n\t} else {\n\t\tassert(o[e.order.0 - 1] == r.t[i - 1].orders@[0]);\n\t}\n}\n\nproof fn subjects(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures\n\t\tr.t[i].state.phase matches Phase::Checking(g) ==> current(r, i, g) && version(r, i, g.b.of),\n\t\tr.t[i].state.phase matches Phase::Weighing(q) ==> version(r, i, q),\n\t\tr.t[i].state.phase matches Phase::Deciding(q) ==> version(r, i, q),\n\t\tr.t[i].state.phase matches Phase::Merging(q) ==> version(r, i, q),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tlet e = r.e[i - 1];\n\tlet d = ids();\n\tlet o = sent(r.t, i);\n\tlet next_o = sent(r.t, i + 1);\n\tassert(r.e.take(i) =~= r.e.take(i - 1).push(e));\n\tassert(r.e.take(i)[i - 1] == e);\n\tif made(d, r, i - 1) {\n\t\tlet b = fresh(e);\n\t\tassert(batch(d, r, i, b));\n\t\tassert(latest(d, r, i, e.order));\n\t\tassert(latest_result(r.e.take(i), e.order));\n\t\tno_earlier_slot(r, i, b);\n\t\tassert(current(r, i, blank(b)));\n\t\tassert(next_o[e.order.0 - 1] == o[e.order.0 - 1]);\n\t} else {\n\t\tlet q = match r.t[i - 1].state.phase {\n\t\t\tPhase::Checking(g) => g.b.of,\n\t\t\tPhase::Weighing(x) | Phase::Deciding(x) => x,\n\t\t\t_ => { return; },\n\t\t};\n\t\tassert(version(r, i - 1, q));\n\t\tstill_latest(r, i, q);\n\t\tassert(!(e.what is Worked));\n\t\tretain_result(r.e.take(i - 1), e, q);\n\t\tassert(next_o[q.0 - 1] == o[q.0 - 1]);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\tif !complete(put(g, e)) {\n\t\t\t\tassert(next_o =~= o);\n\t\t\t\tassert(current(r, i, put(g, e)));\n\t\t\t}\n\t\t}\n\t}\n}\n\nproof fn inspection_step(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures r.t[i].state.phase matches Phase::Confirming(g) ==> inspecting(r, i, g),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tlet e = r.e[i - 1];\n\tlet d = ids();\n\tassert(r.e.take(i) =~= r.e.take(i - 1).push(e));\n\tassert(r.e.take(i)[i - 1] == e);\n\tif let Phase::Confirming(g) = r.t[i].state.phase {\n\t\tif let Phase::Confirming(old) = r.t[i - 1].state.phase {\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\tassert(passed_on(model(), r.h, d.deployed, g.b.of, e));\n\t\t\tassert(trial(model(), d, r, i, old.b));\n\t\t} else {\n\t\t\tassert(latest_result(r.e.take(i), e.order));\n\t\t\tassert(deployment(d, r, i, g.b));\n\t\t}\n\t}\n}\n\nproof fn phase_step(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures\n\t\tphase_at(r, i),\n\t\t!terminal(r.t[i].state.phase) ==> (forall|j: int| 0 <= j < r.t[i].orders@.len()\n\t\t\t==> !(#[trigger] r.t[i].orders@[j] is End)),\n\t\tterminal(r.t[i].state.phase) ==> (r.t[i].state.phase is Stopped <==>\n\t\t\tr.t[i].orders@[0] == Order::End { outcome: Outcome::Stopped, of: None }),\n\t\tr.t[i].orders@.len() == 0 ==> (r.t[i - 1].state.phase matches Phase::Checking(g)\n\t\t\t&& r.t[i].state.phase == Phase::Checking(put(g, r.e[i - 1]))),\n\t\tr.t[i].orders@.len() > 0 && r.t[i].state.phase is Checking ==> made(ids(), r, i - 1),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tsubjects(r, i);\n\tinspection_step(r, i);\n\tif let Phase::Deciding(q) = r.t[i - 1].state.phase {\n\t\tstill_latest(r, i, q);\n\t}\n\t// Separate solver queries keep the two gates within the proof budget.\n\tmatch r.t[i - 1].state.phase {\n\t\tPhase::Checking(_) => { assert(phase_at(r, i)) by {}; },\n\t\tPhase::Confirming(_) => { assert(phase_at(r, i)) by {}; },\n\t\t_ => { assert(phase_at(r, i)) by {}; },\n\t}\n}\n\nproof fn turn_cost(a: Seq<Order>, o: Seq<Order>)\n\trequires a.len() <= 1 || (exists|q: OrderNo| a == #[trigger] checks(q)),\n\tensures count(o + a, ids().fix) == count(o, ids().fix)\n\t\t+ if a.len() == 1 && job(a[0], ids().fix) { 1int } else { 0int },\n{\n\tif a.len() == 0 {\n\t\tassert(o + a =~= o);\n\t} else if a.len() == 1 {\n\t\tassert((o + a).drop_last() =~= o);\n\t} else {\n\t\tlet x = o + a;\n\t\tassert(x.drop_last().drop_last().drop_last() =~= o);\n\t\treveal_with_fuel(count, 4);\n\t}\n}\n\nproof fn budget_step(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures budget(r, i), confirm_rank(ids(), r.t[i].state) < confirm_rank(ids(), r.t[i - 1].state),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tlet t = r.t[i];\n\tlet old = r.t[i - 1].state;\n\tlet e = r.e[i - 1];\n\tif made(ids(), r, i - 1) {\n\t\tassert(t.orders@ == checks(e.order));\n\t}\n\tturn_cost(t.orders@, sent(r.t, i));\n\tif let Phase::Checking(g) = old.phase {\n\t\tlet x = put(g, e);\n\t\tassert(complete(x) <==> waiting(x) == 0);\n\t}\n}\n\nproof fn pending_update(r: Trace, i: int, q: int)\n\trequires history(model(), r), 0 < i < r.t.len(),\n\tensures pending(sent(r.t, i + 1), r.e.take(i), q) <==> (\n\t\tif q <= sent(r.t, i).len() {\n\t\t\tpending(sent(r.t, i), r.e.take(i - 1), q) && r.e[i - 1].order.0 != q\n\t\t} else {\n\t\t\tq <= sent(r.t, i + 1).len() && !(r.t[i].orders@[q - sent(r.t, i).len() - 1] is End)\n\t\t}\n\t),\n{\n\tlet old = sent(r.t, i);\n\tlet o = sent(r.t, i + 1);\n\tlet p = r.e.take(i);\n\tif pending(o, p, q) {\n\t\tassert(p[i - 1].order.0 != q);\n\t\tassert forall|k: int| 0 <= k < i - 1 implies (#[trigger] r.e.take(i - 1)[k]).order.0 != q by {\n\t\t\tassert(p[k] == r.e.take(i - 1)[k]);\n\t\t}\n\t} else if q > old.len() || (pending(old, r.e.take(i - 1), q) && r.e[i - 1].order.0 != q) {\n\t\tassert forall|k: int| 0 <= k < i implies (#[trigger] p[k]).order.0 != q by {\n\t\t\tif q > old.len() {\n\t\t\t\tevery_edge(model(), r, k);\n\t\t\t\tsent_prefix(r.t, k + 1, i);\n\t\t\t} else if k < i - 1 {\n\t\t\t\tassert(p[k] == r.e.take(i - 1)[k]);\n\t\t\t}\n\t\t}\n\t}\n}\n\nproof fn frontier_step(r: Trace, i: int)\n\trequires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1),\n\tensures frontier_at(r, i),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tphase_step(r, i);\n\tlet old = sent(r.t, i);\n\tlet o = sent(r.t, i + 1);\n\tlet t = r.t[i];\n\tlet e = r.e[i - 1];\n\tassert forall|q: int| #[trigger] pending(o, r.e.take(i), q) <==>\n\t\toutstanding(t.state.phase, o.len() as int, q) by {\n\t\tpending_update(r, i, q);\n\t\tassert(pending(old, r.e.take(i - 1), q) <==>\n\t\t\toutstanding(r.t[i - 1].state.phase, old.len() as int, q));\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\tlet x = put(g, e);\n\t\t\tassert(slot_open(x, q) <==> slot_open(g, q) && q != e.order.0);\n\t\t\tif complete(x) {\n\t\t\t\tassert(!slot_open(x, q));\n\t\t\t}\n\t\t}\n\t\tif q > old.len() && q <= o.len() && !terminal(t.state.phase) {\n\t\t\tassert(!(t.orders@[q - old.len() - 1] is End));\n\t\t}\n\t\tif let Phase::Checking(g) = t.state.phase {\n\t\t\tif t.orders@.len() > 0 {\n\t\t\t\tassert(t.orders@ == checks(e.order));\n\t\t\t\tassert(g == blank(fresh(e)));\n\t\t\t}\n\t\t}\n\t}\n}\n\nproof fn induct(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures invariant_at(r, i),\n\tdecreases i,\n{\n\tif i == 0 {\n\t\tassert(initial(r.n, r.t[0]));\n\t\tlet o = sent(r.t, 1);\n\t\tassert(sent(r.t, 0).len() == 0);\n\t\tassert(o =~= r.t[0].orders@);\n\t\tassert(o.drop_last() =~= Seq::<Order>::empty());\n\t\tassert forall|q: int| #[trigger] pending(o, r.e.take(0), q) <==> q == 1 by {}\n\t\tassert(count(o.drop_last(), ids().fix) == 0);\n\t} else {\n\t\tinduct(r, i - 1);\n\t\tphase_step(r, i);\n\t\tbudget_step(r, i);\n\t\tfrontier_step(r, i);\n\t}\n}\n\npub proof fn progress(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_progress(model(), ids(), r, i),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tbudget_step(r, i);\n\t}\n\tif let Phase::Checking(g) = r.t[i].state.phase {\n\t\tassert(waiting(g) > 0);\n\t}\n}\n\npub proof fn frontier(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_frontier(model(), ids(), r, i),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tphase_step(r, i);\n\t}\n\tlet o = sent(r.t, i + 1);\n\tlet p = r.e.take(i);\n\tlet phase = r.t[i].state.phase;\n\tif terminal(phase) {\n\t\tif i < r.e.len() {\n\t\t\tevery_edge(model(), r, i);\n\t\t}\n\t} else if let Phase::Checking(g) = phase {\n\t\tlet q = if g.t is Pending { g.b.test->0 }\n\t\t\telse if g.a is Pending { g.b.first } else { g.b.second->0 };\n\t\tassert(pending(o, p, q.0 as int));\n\t} else {\n\t\tassert(pending(o, p, o.len() as int));\n\t}\n}\n\npub proof fn start_order(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_start_order(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\tprefix(r, i);\n\t\tinduct(r, i - 1);\n\t}\n}\n\nproof fn finding_answer(r: Trace, i: int, q: OrderNo)\n\trequires\n\t\thistory(model(), r), 0 < i < r.t.len(), invariant_at(r, i),\n\t\tr.t[i].state.phase is Repairing,\n\t\t1 <= q.0 <= sent(r.t, i).len(), !(sent(r.t, i)[q.0 - 1] is End),\n\tensures exists|k: int| 0 <= k < i && (#[trigger] r.e.take(i)[k]).order == q,\n{\n\tlet o = sent(r.t, i + 1);\n\tassert(!pending(o, r.e.take(i), q.0 as int));\n\tlet k = choose|k: int| 0 <= k < i && (#[trigger] r.e.take(i)[k]).order.0 == q.0;\n\tassert(r.e[k] == r.e.take(i)[k]);\n}\n\nspec fn has_input(r: Trace, i: int, q: OrderNo) -> bool {\n\texists|u: int| 0 <= u < i && (#[trigger] r.e.take(i)[u]).order == q\n}\n\nproof fn repair_inputs(r: Trace, i: int)\n\trequires\n\t\thistory(model(), r), 0 < i < r.t.len(),\n\t\tinvariant_at(r, i - 1), invariant_at(r, i), r.t[i].state.phase is Repairing,\n\tensures r.t[i].orders@[0] matches Order::Work { after, .. } &&\n\t\t(forall|k: int| 0 <= k < after.len() ==> has_input(r, i, #[trigger] after@[k])),\n{\n\tprefix(r, i);\n\tanswer(r, i);\n\tlet e = r.e[i - 1];\n\tlet p = r.e.take(i);\n\tassert(p =~= r.e.take(i - 1).push(e));\n\tassert(p[i - 1] == e);\n\tassert(has_input(r, i, e.order));\n\tmatch r.t[i - 1].state.phase {\n\t\tPhase::Checking(g) => {\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\tassert(has_input(r, i, g.b.of));\n\t\t\tfinding_answer(r, i, g.b.test->0);\n\t\t\tfinding_answer(r, i, g.b.first);\n\t\t\tfinding_answer(r, i, g.b.second->0);\n\t\t},\n\t\tPhase::Confirming(g) => {\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\tassert(has_input(r, i, g.b.of));\n\t\t\tif e.what is Reviewed {\n\t\t\t\tassert(trial(model(), ids(), r, i - 1, g.b));\n\t\t\t\tassert(p[i - 2] == r.e[i - 2]);\n\t\t\t\tassert(has_input(r, i, g.b.test->0));\n\t\t\t}\n\t\t},\n\t\t_ => {},\n\t}\n}\n\nproof fn dependencies_ready(r: Trace, i: int, j: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\t\t0 <= j < r.t[i].orders@.len(), r.t[i].orders@[j] is Work,\n\tensures (r.t[i].orders@[j] matches Order::Work { after, .. } ==>\n\t\tforall|k: int| 0 <= k < after.len() ==> has_input(r, i, #[trigger] after@[k])),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tassert(j == 0);\n\t\tmatch r.t[i].state.phase {\n\t\t\tPhase::Building => { assert(has_input(r, i, r.e[i - 1].order)); },\n\t\t\tPhase::Repairing => repair_inputs(r, i),\n\t\t\tPhase::Merging(q) => {\n\t\t\t\tlatest_answer(r, i, q);\n\t\t\t\tassert(has_input(r, i, q));\n\t\t\t},\n\t\t\t_ => {},\n\t\t}\n\t}\n}\n\npub proof fn outline(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures\n\t\tclaim_outline(model(), ids(), r, i),\n\t\ti > 0 ==> follows(phase_number(r.t[i - 1].state.phase), phase_number(r.t[i].state.phase)),\n\t\tids().ask_before_merge == 2 && ids().repairs == 3,\n\t\t!owners(ids().review.1) && !owners(ids().tester.1),\n\t\thuman(ids().vote.1) && human(ids().ask.1),\n{\n\tassert forall|j: int| 0 <= j < r.t[i].orders@.len() implies\n\t\t(#[trigger] r.t[i].orders@[j] matches Order::Work { after, .. } ==>\n\t\t\tforall|k: int| 0 <= k < after.len() ==> has_input(r, i, #[trigger] after@[k])) by {\n\t\tif r.t[i].orders@[j] is Work { dependencies_ready(r, i, j); }\n\t}\n\tinduct(r, i);\n\tlet t = r.t[i];\n\tlet p = r.e.take(i);\n\tlet o = sent(r.t, i + 1);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tlet e = r.e[i - 1];\n\t\tassert(p =~= r.e.take(i - 1).push(e));\n\t\tassert(p[i - 1] == e);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t}\n\t\tif let Phase::Confirming(g) = r.t[i - 1].state.phase {\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t}\n\t}\n\tassert(phase_number(t.state.phase) > 0);\n\tassert(!decision_refused(model(), r, i) || stopped_turn(t));\n\tlet a = t.orders@;\n\tassert(sent(r.t, i).len() >= i && i < o.len() <= i + 3);\n\tassert(sent(r.t, i).len() == 0 || !(sent(r.t, i).last() is End));\n\tassert forall|j: int| 0 <= j < a.len() && #[trigger] a[j] is End implies a.len() == 1 && sent(r.t, i).len() == i by {}\n\tassert forall|q: int| #[trigger] pending(o, p, q) && o[q - 1] is Decide implies q == o.len() by {\n\t\tif let Phase::Checking(g) = t.state.phase {\n\t\t\tassert(slot_open(g, q));\n\t\t}\n\t}\n\tmatch t.state.phase {\n\t\tPhase::Checking(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },\n\t\tPhase::Merging(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },\n\t\tPhase::Repairing => { assert(claim_outline(model(), ids(), r, i)) by {}; },\n\t\tPhase::Asking => { assert(claim_outline(model(), ids(), r, i)) by {}; },\n\t\t_ => { assert(claim_outline(model(), ids(), r, i)) by {}; },\n\t}\n}\n\npub proof fn fresh_gate(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_fresh_gate(model(), ids(), r, i),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tif made(ids(), r, i - 1) {\n\t\t\tassert(batch(ids(), r, i, fresh(r.e[i - 1])));\n\t\t}\n\t\tif let Phase::Confirming(g) = r.t[i].state.phase {\n\t\t\tif g.t is Pending {\n\t\t\t\tassert(deployment(ids(), r, i, g.b));\n\t\t\t}\n\t\t}\n\t}\n}\n\npub proof fn on_red(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_on_red(model(), ids(), r, i),\n{\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tfresh_gate(r, i);\n\t\tlet e = r.e[i - 1];\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\tstill_latest(r, i, g.b.of);\n\t\t\tassert(live(ids(), r, i, g.b));\n\t\t\tassert(gate_response(ids(), r, i, g.b));\n\t\t}\n\t\tif let Phase::Confirming(g) = r.t[i - 1].state.phase {\n\t\t\tif e.what matches What::Checked { passed, .. } && passed {\n\t\t\t\tassert(trial(model(), ids(), r, i, g.b));\n\t\t\t}\n\t\t}\n\t}\n}\n\npub proof fn confirmed(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_confirmed(model(), ids(), r, i),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tif r.t[i].state.phase is Done {\n\t\t\tlet d = ids();\n\t\t\tlet m = model();\n\t\t\tlet h = r.h;\n\t\t\tlet v = d.tester.1;\n\t\t\tlet e = r.e[i - 1];\n\t\t\tlet g = confirming_phase(r.t[i - 1].state.phase)->0;\n\t\t\tassert(trial(m, d, r, i - 1, g.b));\n\t\t\tassert(r.e.take(i) =~= r.e.take(i - 1).push(e));\n\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\tassert forall|j: int| 0 <= j < i && #[trigger] made(d, r, j)\n\t\t\t\timplies who(m, h, v, (h.actor)(r.e[j].order)) != who(m, h, v, (h.actor)(e.order)) by {\n\t\t\t\tevery_edge(m, r, j);\n\t\t\t\tassert(h.filled.contains(((h.actor)(r.e[j].order), d.make.1)));\n\t\t\t}\n\t\t\tevery_edge(m, r, i - 3);\n\t\t\tassert(h.filled.contains(((h.actor)(g.b.of), d.merge.1)));\n\t\t\tassert(confirmation(m, d, r, i, g.b.of));\n\t\t}\n\t}\n}\n\n// The three gate answers leave just one position for this version's safety check.\nproof fn safety_slot(r: Trace, i: int, q: OrderNo)\n\trequires\n\t\thistory(model(), r), 0 < i < r.t.len(),\n\t\tsent(r.t, i)[r.e[i - 1].order.0 - 1] matches Order::Check { step, of }\n\t\t\t&& of == q && command(step) == command(ids().safe),\n\tensures i == q.0 + 4,\n{\n\tinduct(r, i - 1);\n\tanswer(r, i);\n\tassert(r.t[i - 1].state.phase == Phase::Weighing(q));\n}\n\npub proof fn person_where_needed(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_person_where_needed(model(), ids(), r, i),\n{\n\tlet d = ids();\n\tlet a = r.t[i].orders@;\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tif let Phase::Merging(q) = r.t[i].state.phase {\n\t\t\tlet e = r.e[i - 1];\n\t\t\tassert(r.e.take(i) =~= r.e.take(i - 1).push(e));\n\t\t\tassert(uses(d, a[0], q));\n\t\t\tif r.t[i - 1].state.phase is Weighing {\n\t\t\t\tgreen_prefix(r, i - 1, q);\n\t\t\t\tsafety_slot(r, i, q);\n\t\t\t\tlet o = sent(r.t, i + 1);\n\t\t\t\tassert forall|k: int| 0 <= k < o.len()\n\t\t\t\t\t&& (#[trigger] o[k] matches Order::Check { step, of }\n\t\t\t\t\t\t&& of == q && command(step) == command(d.safe))\n\t\t\t\t\timplies exists|j: int| 0 <= j < i && (#[trigger] r.e[j]).order.0 == k + 1\n\t\t\t\t\t\t&& passed_on(model(), r.h, d.safe, q, r.e[j]) by {\n\t\t\t\t\tassert(!pending(o, r.e.take(i), k + 1));\n\t\t\t\t\tlet j = choose|j: int| 0 <= j < i && (#[trigger] r.e.take(i)[j]).order.0 == k + 1;\n\t\t\t\t\tassert(r.e.take(i)[j] == r.e[j]);\n\t\t\t\t\tevery_edge(model(), r, j);\n\t\t\t\t\tsent_prefix(r.t, j + 1, i + 1);\n\t\t\t\t\tassert(sent(r.t, j + 1)[k] == o[k]);\n\t\t\t\t\tsafety_slot(r, j + 1, q);\n\t\t\t\t\tassert(j == i - 1);\n\t\t\t\t}\n\t\t\t}\n\t\t\tassert(merge_permission(model(), d, r, i, q));\n\t\t}\n\t}\n}\n\npub proof fn repairs(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_repairs(model(), ids(), r, i),\n{\n\tinduct(r, i);\n\tlet d = ids();\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tlet e = r.e[i - 1];\n\t\tassert(r.e.take(i) =~= r.e.take(i - 1).push(e));\n\t\tif r.t[i].state.phase is Repairing {\n\t\t\tlet deps = match r.t[i].orders@[0] { Order::Work { after, .. } => after@, _ => seq![] };\n\t\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\t\tstill_latest(r, i, g.b.of);\n\t\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\t\tassert(red(d, r, i, g.b));\n\t\t\t}\n\t\t\tif let Phase::Confirming(g) = r.t[i - 1].state.phase {\n\t\t\t\tretain_result(r.e.take(i - 1), e, g.b.of);\n\t\t\t\tassert(confirmation_repair(model(), d, r, i, deps));\n\t\t\t}\n\t\t}\n\t}\n}\n\nproof fn reviewers(b: Batch, p: Seq<Event>) -> (pair: (Who, Who))\n\trequires certified(b, p), b.second is Some,\n\tensures\n\t\tpair.0 != pair.1,\n\t\tseen(p).contains((b.first, What::Reviewed { of: b.of, approved: true, by: pair.0 })),\n\t\tseen(p).contains((b.second->0, What::Reviewed { of: b.of, approved: true, by: pair.1 })),\n{\n\tlet x = choose|x: Who| #[trigger] seen(p).contains((b.first,\n\t\tWhat::Reviewed { of: b.of, approved: true, by: x }))\n\t\t&& (b.second is None || exists|y: Who| x != y && #[trigger] seen(p).contains((b.second->0,\n\t\t\tWhat::Reviewed { of: b.of, approved: true, by: y })));\n\tlet y = choose|y: Who| x != y && #[trigger] seen(p).contains((b.second->0,\n\t\tWhat::Reviewed { of: b.of, approved: true, by: y }));\n\t(x, y)\n}\n\nspec fn reviewed(p: Phase, q: OrderNo) -> bool {\n\tp == Phase::Deciding(q) || p == Phase::Weighing(q) || p == Phase::Merging(q)\n}\n\n// A safety answer and a vote can extend a green prefix. Neither replaces\n// a gate answer, and no work intervenes on the way to the merge.\nproof fn green_prefix(r: Trace, i: int, q: OrderNo)\n\trequires history(model(), r), 0 <= i < r.t.len(), reviewed(r.t[i].state.phase, q),\n\tensures green(ids(), r, i, q),\n\tdecreases i,\n{\n\tinduct(r, i);\n\tlet d = ids();\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tif let Phase::Checking(g) = r.t[i - 1].state.phase {\n\t\t\tassert(live(d, r, i, g.b));\n\t\t\tgate_law(g.b, r.e.take(i));\n\t\t\tassert(certified(g.b, r.e.take(i)));\n\t\t} else {\n\t\t\tgreen_prefix(r, i - 1, q);\n\t\t\tlet b = choose|b: Batch| b.of == q && #[trigger] live(d, r, i - 1, b)\n\t\t\t\t&& certified(b, r.e.take(i - 1));\n\t\t\tassert(live(d, r, i, b));\n\t\t\tbatch_orders(r, i - 1, b);\n\t\t\tlet (x, y) = reviewers(b, r.e.take(i - 1));\n\t\t\tassert(seen(r.e.take(i)).contains((b.first, What::Reviewed { of: q, approved: true, by: x })));\n\t\t\tassert(seen(r.e.take(i)).contains((b.second->0, What::Reviewed { of: q, approved: true, by: y })));\n\t\t\tassert(certified(b, r.e.take(i)));\n\t\t}\n\t}\n}\n\nproof fn release_turn(r: Trace, i: int, j: int)\n\trequires\n\t\thistory(model(), r), 0 <= i < r.t.len(),\n\t\t0 <= j < r.t[i].orders@.len(), release(ids(), r.t[i].orders@[j]),\n\tensures\n\t\tr.t[i].state.phase matches Phase::Merging(q)\n\t\t\t&& uses(ids(), r.t[i].orders@[j], q)\n\t\t\t&& latest_result(r.e.take(i), q) && green(ids(), r, i, q),\n{\n\tinduct(r, i);\n\tif i > 0 {\n\t\tinduct(r, i - 1);\n\t\tprefix(r, i);\n\t\tanswer(r, i);\n\t\tif let Phase::Merging(q) = r.t[i].state.phase {\n\t\t\tgreen_prefix(r, i, q);\n\t\t}\n\t}\n}\n\npub proof fn right_result(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_right_result(model(), ids(), r, i),\n{\n\tconfirmed(r, i);\n\tlet d = ids();\n\tlet o = sent(r.t, i + 1);\n\tif r.t[i].state.phase is Done {\n\t\tlet h = r.e[i - 3].order;\n\t\tinduct(r, i - 3);\n\t\tprefix(r, i - 2);\n\t\tanswer(r, i - 2);\n\t\tif let Phase::Merging(q) = r.t[i - 3].state.phase {\n\t\t\tsent_prefix(r.t, i - 2, i + 1);\n\t\t\tassert(uses(d, o[h.0 - 1], q));\n\t\t\tfor_latest(r, i - 2, q);\n\t\t\tfor_latest(r, i - 1, q);\n\t\t\tfor_latest(r, i, q);\n\t\t}\n\t}\n}\n\nproof fn for_latest(r: Trace, i: int, q: OrderNo)\n\trequires history(model(), r), 0 < i < r.t.len(), latest(ids(), r, i - 1, q),\n\t\t!(r.t[i - 1].state.phase is Building), !(r.t[i - 1].state.phase is Repairing),\n\tensures latest(ids(), r, i, q),\n{\n\tinduct(r, i - 1);\n\tanswer(r, i);\n\tstill_latest(r, i, q);\n}\n\nproof fn evidence(r: Trace, i: int, q: OrderNo, w: What)\n\trequires\n\t\thistory(model(), r), 0 <= i < r.t.len(),\n\t\tseen(r.e.take(i)).contains((q, w)),\n\tensures\n\t\t1 <= q.0 <= sent(r.t, i).len(),\n\t\texists|j: int| 0 <= j < i && (#[trigger] r.e[j]).order == q && r.e[j].what == w\n\t\t\t&& fits(model(), r.h, sent(r.t, i)[q.0 - 1], r.e[j]),\n{\n\tlet p = r.e.take(i);\n\tseen_iff(p, q, w);\n\tlet j = choose|j: int| 0 <= j < p.len() && (#[trigger] p[j]).order == q && p[j].what == w;\n\tassert(p[j] == r.e[j]);\n\tevery_edge(model(), r, j);\n\tsent_prefix(r.t, j + 1, i);\n\tassert(sent(r.t, j + 1)[q.0 - 1] == sent(r.t, i)[q.0 - 1]);\n}\n\nproof fn batch_orders(r: Trace, i: int, b: Batch)\n\trequires history(model(), r), 0 <= i < r.t.len(), live(ids(), r, i, b),\n\tensures\n\t\tb.test is Some, b.second is Some,\n\t\tsent(r.t, i)[(b.test->0).0 - 1] == checks(b.of)[0],\n\t\tsent(r.t, i)[b.first.0 - 1] == checks(b.of)[1],\n\t\tsent(r.t, i)[(b.second->0).0 - 1] == checks(b.of)[2],\n{\n\tlet u = choose|u: int| 0 < u < i && #[trigger] batch(ids(), r, u, b);\n\tsent_prefix(r.t, u + 1, i);\n\tlet n = sent(r.t, u).len() as int;\n\tlet o = sent(r.t, u + 1);\n\tassert(o[n] == sent(r.t, i)[n]);\n\tassert(o[n + 1] == sent(r.t, i)[n + 1]);\n\tassert(o[n + 2] == sent(r.t, i)[n + 2]);\n}\n\npub proof fn test_before_merge(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_test_before_merge(model(), ids(), r, i),\n{\n\tlet d = ids();\n\tlet a = r.t[i].orders@;\n\tassert forall|j: int| 0 <= j < a.len() && job(#[trigger] a[j], d.merge)\n\t\timplies exists|b: Batch| #[trigger] live(d, r, i, b)\n\t\t\t&& uses(d, a[j], b.of) && latest_result(r.e.take(i), b.of) && checked(model(), d, r, i, b) by {\n\t\trelease_turn(r, i, j);\n\t\tif let Phase::Merging(q) = r.t[i].state.phase {\n\t\t\tlet b = choose|b: Batch| b.of == q && #[trigger] live(d, r, i, b) && certified(b, r.e.take(i));\n\t\t\tbatch_orders(r, i, b);\n\t\t\tevidence(r, i, b.test->0, What::Checked { of: q, passed: true });\n\t\t\tassert(checked(model(), d, r, i, b));\n\t\t}\n\t}\n}\n\nproof fn review_evidence(r: Trace, i: int, q: OrderNo, of: OrderNo, by: Who)\n\trequires\n\t\thistory(model(), r), 0 <= i < r.t.len(),\n\t\tsent(r.t, i)[q.0 - 1] == checks(of)[1],\n\t\tseen(r.e.take(i)).contains((q, What::Reviewed { of, approved: true, by })),\n\tensures\n\t\tapproved(model(), ids(), r, i, of, q),\n\t\t(r.h.number)(who(model(), r.h, ids().review.1, (r.h.actor)(q))) == by,\n{\n\tevidence(r, i, q, What::Reviewed { of, approved: true, by });\n\tlet h = r.h;\n\tassert forall|j: int| 0 <= j < i && #[trigger] made(ids(), r, j)\n\t\timplies (h.actor)(r.e[j].order) != (h.actor)(q) by {\n\t\tevery_edge(model(), r, j);\n\t\tassert(h.filled.contains(((h.actor)(r.e[j].order), ids().make.1)));\n\t}\n}\n\npub proof fn independent_reviews(r: Trace, i: int)\n\trequires history(model(), r), 0 <= i < r.t.len(),\n\tensures claim_independent_reviews(model(), ids(), r, i),\n{\n\tlet d = ids();\n\tlet m = model();\n\tlet h = r.h;\n\tconfirmed(r, i);\n\tlet v = d.review.1;\n\tlet a = r.t[i].orders@;\n\tlet p = r.e.take(i);\n\tassert forall|j: int| 0 <= j < a.len() && release(d, #[trigger] a[j])\n\t\timplies exists|b: Batch| #[trigger] live(d, r, i, b) && uses(d, a[j], b.of)\n\t\t\t&& latest_result(p, b.of) && certified(b, p) && approved(m, d, r, i, b.of, b.first)\n\t\t\t&& b.second is Some && approved(m, d, r, i, b.of, b.second->0)\n\t\t\t&& who(m, h, v, (h.actor)(b.first)) != who(m, h, v, (h.actor)(b.second->0)) by {\n\t\trelease_turn(r, i, j);\n\t\tif let Phase::Merging(q) = r.t[i].state.phase {\n\t\t\tlet b = choose|b: Batch| b.of == q && #[trigger] live(d, r, i, b) && certified(b, p);\n\t\t\tbatch_orders(r, i, b);\n\t\t\tlet (x, y) = reviewers(b, p);\n\t\t\treview_evidence(r, i, b.first, q, x);\n\t\t\treview_evidence(r, i, b.second->0, q, y);\n\t\t}\n\t}\n}\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures single(out, phase, z, o)\n))]\nfn one(phase: Phase, z: Rounds, o: Order) -> Turn<State> {\n\tlet mut orders = Vec::new();\n\torders.push(o);\n\tTurn { state: State { phase, rounds: z }, orders }\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures initial(n, out)\n))]\npub fn start(n: Needs) -> Turn<State> {\n\tone(Phase::Planning, rounds(3), Order::Work { step: Step(1), role: Role(1), after: Vec::new() })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures ask(out, z, q)\n))]\nfn stuck(z: Rounds, q: OrderNo) -> Turn<State> {\n\tone(Phase::Asking, z, Order::Decide { step: Step(11), role: Role(4), of: q })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures repair(out, z, q, after@)\n))]\nfn retry(z: Rounds, q: OrderNo, after: Vec<OrderNo>) -> Turn<State> {\n\tmatch try_round(z) {\n\t\tSome(r) => one(Phase::Repairing, r, Order::Work { step: Step(6), role: Role(2), after }),\n\t\tNone => stuck(z, q),\n\t}\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures vote(out, z, q)\n))]\nfn decide(z: Rounds, q: OrderNo) -> Turn<State> {\n\tone(Phase::Deciding(q), z, Order::Decide { step: Step(7), role: Role(4), of: q })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures merging(out, z, q)\n))]\nfn merge(z: Rounds, q: OrderNo) -> Turn<State> {\n\tlet mut after = Vec::new();\n\tafter.push(q);\n\tone(Phase::Merging(q), z, Order::Work { step: Step(8), role: Role(5), after })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures stopped_turn(out), out.state.rounds == z\n))]\nfn stop(z: Rounds) -> Turn<State> {\n\tone(Phase::Stopped, z, Order::End { outcome: Outcome::Stopped, of: None })\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures e.order.0 <= 200 ==> inspect_work(out, z, e)\n))]\nfn inspect(z: Rounds, e: Event) -> Turn<State> {\n\tlet q = e.order;\n\tif q.0 > 200 { return stop(z); }\n\tif let What::Worked { .. } = e.what {\n\t\tlet b = Batch { of: q, test: Some(OrderNo(q.0 + 1)), first: OrderNo(q.0 + 2), second: Some(OrderNo(q.0 + 3)) };\n\t\tlet mut orders = Vec::new();\n\t\torders.push(Order::Check { step: Step(3), of: q });\n\t\torders.push(Order::Review { step: Step(5), role: Role(3), of: q });\n\t\torders.push(Order::Review { step: Step(5), role: Role(3), of: q });\n\t\t#[cfg(verus_only)]\n\t\tproof! {\n\t\t\tlet v = Order::Review { step: Step(5), role: Role(3), of: q };\n\t\t\tassert(orders@ =~= seq![Order::Check { step: Step(3), of: q }, v, v]);\n\t\t}\n\t\tTurn { state: State { phase: Phase::Checking(begin(b)), rounds: z }, orders }\n\t} else { stuck(z, q) }\n}\n\n#[cfg_attr(verus_only, verus_spec(out =>\n\tensures reacts(n, s, e, out)\n))]\npub fn next(n: Needs, s: State, e: Event) -> Turn<State> {\n\tlet z = s.rounds;\n\tlet q = e.order;\n\tif q.0 > 200 || e.issued > 200 { return stop(z); }\n\tlet mut after = Vec::new();\n\tmatch s.phase {\n\t\tPhase::Planning => if let What::Worked { .. } = e.what {\n\t\t\tafter.push(q);\n\t\t\tone(Phase::Building, z, Order::Work { step: Step(2), role: Role(2), after })\n\t\t} else { stuck(z, q) },\n\t\tPhase::Building => inspect(z, e),\n\t\tPhase::Repairing => inspect(z, e),\n\t\tPhase::Checking(g) => {\n\t\t\tlet x = record(g, &e);\n\t\t\tlet b = g.b;\n\t\t\tif !settled(x) {\n\t\t\t\treturn Turn { state: State { phase: Phase::Checking(x), rounds: z }, orders: Vec::new() };\n\t\t\t}\n\t\t\tif !opens(x) {\n\t\t\t\tif let (Some(test), Some(second)) = (b.test, b.second) {\n\t\t\t\t\tafter.push(b.of);\n\t\t\t\t\tafter.push(test);\n\t\t\t\t\tafter.push(b.first);\n\t\t\t\t\tafter.push(second);\n\t\t\t\t\t#[cfg(verus_only)]\n\t\t\t\t\tproof! { assert(after@ =~= findings(ids(), b)); }\n\t\t\t\t\treturn retry(z, b.of, after);\n\t\t\t\t}\n\t\t\t\treturn stop(z);\n\t\t\t}\n\t\t\tif n.values.len() > 1 {\n\t\t\t\tif let Val::Flag(false) = n.values[1] {\n\t\t\t\t\treturn one(Phase::Weighing(b.of), z, Order::Check { step: Step(4), of: b.of });\n\t\t\t\t}\n\t\t\t}\n\t\t\tdecide(z, b.of)\n\t\t},\n\t\tPhase::Weighing(k) => match e.what {\n\t\t\tWhat::Checked { passed: true, .. } => merge(z, k),\n\t\t\t_ => decide(z, k),\n\t\t},\n\t\tPhase::Deciding(k) => match e.what {\n\t\t\tWhat::Decided { choice: 2, .. } => merge(z, k),\n\t\t\t_ => stop(z),\n\t\t},\n\t\tPhase::Merging(_) => if let What::Worked { .. } = e.what {\n\t\t\tlet b = Batch { of: q, test: Some(OrderNo(q.0 + 1)), first: OrderNo(q.0 + 2), second: None };\n\t\t\tone(Phase::Confirming(begin(b)), z, Order::Check { step: Step(9), of: q })\n\t\t} else { stuck(z, q) },\n\t\tPhase::Confirming(g) => {\n\t\t\tlet h = g.b.of;\n\t\t\tafter.push(h);\n\t\t\tmatch e.what {\n\t\t\t\tWhat::Checked { passed: true, .. } => one(Phase::Confirming(record(g, &e)), z,\n\t\t\t\t\tOrder::Review { step: Step(10), role: Role(6), of: h }),\n\t\t\t\tWhat::Checked { passed: false, .. } => {\n\t\t\t\t\tafter.push(q);\n\t\t\t\t\t#[cfg(verus_only)]\n\t\t\t\t\tproof! { assert(after@ =~= seq![h, q]); }\n\t\t\t\t\tretry(z, h, after)\n\t\t\t\t},\n\t\t\t\tWhat::Reviewed { approved: true, .. } => one(Phase::Done, z, Order::End { outcome: Outcome::Done, of: Some(h) }),\n\t\t\t\tWhat::Reviewed { approved: false, .. } => if let Some(k) = g.b.test {\n\t\t\t\t\tafter.push(k);\n\t\t\t\t\tafter.push(q);\n\t\t\t\t\t#[cfg(verus_only)]\n\t\t\t\t\tproof! { assert(after@ =~= seq![h, k, q]); }\n\t\t\t\t\tretry(z, h, after)\n\t\t\t\t} else { stop(z) },\n\t\t\t\t_ => stuck(z, h),\n\t\t\t}\n\t\t},\n\t\t_ => stop(z),\n\t}\n}\n"
+  },
+  "published_by": {
+    "type": "system"
+  },
+  "published_at": "2026-12-31T17:18:41.069238Z"
+}

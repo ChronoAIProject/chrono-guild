@@ -621,7 +621,11 @@ fn both_phase_sets_prove_the_library_start_order() {
 		assert_eq!(v.outline.states.len(), if code { 9 } else { 7 });
 		assert!(v.proven && v.promises[0].proven);
 		assert_eq!(v.promises[0].id, "outline");
-		assert_eq!(v.promises[1].text, sentence("start_order").unwrap());
+		if code {
+			assert_eq!(v.promises[1].text, sentence("start_order").unwrap());
+		} else {
+			assert!(v.promises[1].text.contains("a first draft exactly once"));
+		}
 		assert_eq!(v.examples[0].graph.nodes.len(), if code { 4 } else { 3 });
 	}
 }
@@ -680,6 +684,30 @@ fn narrow_types_proof_options_and_blocks() {
 		assert_eq!(p.file, PROGRAM);
 		assert_eq!((p.line, p.column), expected, "{to} {p:?}");
 	}
+}
+
+#[test]
+fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
+	let (json, _) = phases(false);
+	let mut text = outline::parse(&json).unwrap();
+	let mut claims =
+		promises("// promise start_order\n// promise person_said_yes\n// promise note My own words.").unwrap();
+	outline::ids(&text, &mut claims).unwrap();
+	assert!(claims[0].text.contains("Every change of phase follows the outline, even on the final turn."));
+	assert_eq!(claims[1].text, "The run asks for a first draft exactly once, at the start.");
+	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("draft"));
+	assert_eq!(claims[3].text, "My own words.");
+
+	// A check disqualifies an outline even without a merge.
+	let mut check = text.steps[0].clone();
+	check.kind = guild_contract::contracts::StepKind::Check;
+	check.role = None;
+	check.run = Some("test".into());
+	check.number = text.steps.len() as u32 + 1;
+	text.steps.push(check);
+	let mut ordinary = promises("// promise start_order").unwrap();
+	outline::ids(&text, &mut ordinary).unwrap();
+	assert_eq!(ordinary[1].text, sentence("start_order").unwrap());
 }
 
 #[test]

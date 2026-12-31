@@ -6,6 +6,9 @@ A contract describes how work moves from one step to the next. Its outline names
 
 ## Choose a version
 
+For an example of a built-in contract, see [Write a text](../docs/contracts/write-a-text.md)
+(`write-a-text`). It takes a draft through review and a person's approval.
+
 | Call | What it does |
 | --- | --- |
 | `listBuiltInContracts` | Lists the key, name and version of each built-in contract. An agent key works only inside its workspace, so it cannot read this catalog |
