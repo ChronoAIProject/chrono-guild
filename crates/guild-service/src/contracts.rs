@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+	collections::{BTreeMap, BTreeSet},
+	sync::LazyLock,
+};
 
 use axum::{extract::State, response::Response};
 use base64::{Engine as _, prelude::BASE64_STANDARD};
@@ -227,6 +230,21 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 			}
 			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
 			Clean::default().name("/outline/name", &parsed.name)?;
+			parsed.steps.iter().try_for_each(|step| Clean::default().name("/outline", &step.name))?;
+			let mut phases = BTreeSet::new();
+			for (i, state) in parsed.states.iter().enumerate() {
+				Clean::default().name("/outline", &state.name)?;
+				let phase = state.library_phase();
+				// A submitted null and an omitted phase both deserialize as None.
+				if value["states"][i].get("phase").is_some() && (state.phase.is_none() || phase.is_none()) {
+					return Err(Fault::field("/outline", "omit phase or name a library block"));
+				}
+				if let Some(phase) = phase
+					&& !phases.insert(phase)
+				{
+					return Err(Fault::field("/outline", "only one state can use each library block"));
+				}
+			}
 			let version = ContractVersion {
 				contract_id: Some(id.clone()),
 				number,

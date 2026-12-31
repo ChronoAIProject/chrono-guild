@@ -3,7 +3,8 @@ mod inputs;
 
 use std::fs;
 
-use guild_contract::contracts::{ExampleKind, NodeKind, NodeOutcome};
+use guild_contract::contracts::{ContractGraph, EdgeKind, ExampleKind, NodeKind, NodeOutcome, NodeState};
+use guild_contract_kit::kit::{Event, Order, OrderNo};
 use tempfile::TempDir;
 use wasmparser::{Operator, Parser, Payload};
 
@@ -170,6 +171,52 @@ fn built(artifact: Artifact) -> (ContractVersion, Vec<u8>) {
 	assert_eq!(artifact.outline_sha256, digest(version.source.as_ref().unwrap().outline.as_bytes()));
 	assert_eq!(artifact.contract_sha256, digest(version.source.as_ref().unwrap().rust.as_bytes()));
 	(version, wasm)
+}
+
+// Check every example against the engine's orders and answers. An answer's
+// issued count is the last order number of the wave it follows.
+pub(super) fn check_graph(graph: &ContractGraph, orders: &[Order], answers: &[Event]) {
+	let mut edges = std::collections::BTreeMap::new();
+	for edge in &graph.edges {
+		let pair = (&edge.from, &edge.to);
+		assert_eq!(edges.insert(pair, edge.kind), None, "duplicate edge {pair:?}");
+	}
+	assert_eq!(graph.nodes.len(), orders.len() + 1);
+	assert_eq!((graph.nodes[0].kind, graph.nodes[0].wave), (NodeKind::Start, 0));
+	for (i, node) in graph.nodes.iter().enumerate() {
+		assert_eq!(node.state, NodeState::Planned);
+		assert_eq!(node.number, i as u32);
+		assert_eq!(node.id, i.to_string());
+		assert!(node.version.is_none());
+		if i == 0 {
+			continue;
+		}
+		assert!(node.outcome.is_some());
+		if node.kind == NodeKind::Decide {
+			assert!(node.evidence.is_none());
+		}
+		let prior = answers.iter().rfind(|a| a.issued < node.number).map_or(0, |a| a.issued);
+		assert_eq!(node.wave, graph.nodes[prior as usize].wave + 1, "wave of order {i}");
+		for from in &graph.nodes[..i] {
+			let q = OrderNo(from.number);
+			let expected = match &orders[i - 1] {
+				Order::Check { of, .. }
+				| Order::Review { of, .. }
+				| Order::Decide { of, .. }
+				| Order::End { of: Some(of), .. }
+					if *of == q =>
+				{
+					EdgeKind::Result
+				}
+				Order::Work { after, .. } if after.contains(&q) => EdgeKind::After,
+				_ if prior == 0 && from.number == 0 => EdgeKind::Order,
+				_ if answers.iter().any(|a| a.issued == prior && a.order == q) => EdgeKind::Order,
+				_ => continue,
+			};
+			assert_eq!(edges.remove(&(&from.id, &node.id)), Some(expected), "{} to {i}", from.number);
+		}
+	}
+	assert!(edges.is_empty(), "unexpected edges {edges:?}");
 }
 
 #[test]

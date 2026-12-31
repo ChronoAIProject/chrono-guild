@@ -223,6 +223,21 @@ pub struct StepOutline {
 
 growing_enum!(StepKind { Work, Check, Review, Decide });
 
+/// Library blocks that a state can select by phase or by name.
+pub const LIBRARY_PHASES: &[&str] = &[
+	"Planning",
+	"Building",
+	"Checking",
+	"Repairing",
+	"Deciding",
+	"Merging",
+	"Asking",
+	"Done",
+	"Stopped",
+	"Weighing",
+	"Confirming",
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StateOutline {
 	#[schemars(range(min = 1))]
@@ -236,6 +251,13 @@ pub struct StateOutline {
 	#[schemars(inner(range(min = 1)))]
 	pub steps: Vec<u32>,
 	pub next: Vec<Follow>,
+}
+
+impl StateOutline {
+	pub fn library_phase(&self) -> Option<&str> {
+		let phase = self.phase.as_deref().unwrap_or(&self.name);
+		LIBRARY_PHASES.contains(&phase).then_some(phase)
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -569,8 +591,7 @@ pub enum Evidence {
 		choice: String,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		by: Option<Party>,
-		#[serde(default, skip_serializing_if = "Option::is_none")]
-		at: Option<Timestamp>,
+		at: Timestamp,
 	},
 	#[serde(other)]
 	#[schemars(skip)]

@@ -160,6 +160,9 @@ pub fn parse(json: &str) -> Result<Outline> {
 	}
 	for (i, s) in o.steps.iter().enumerate() {
 		let keys = &locations.steps[i];
+		if let Some(problem) = name_problem(&s.name) {
+			return Err(at(json, keys["name"], &format!("the step name {problem}")));
+		}
 		if let Some(&offset) = keys.get("gives")
 			&& (s.kind != StepKind::Work || s.gives.len() > 30)
 		{
@@ -216,15 +219,18 @@ pub fn parse(json: &str) -> Result<Outline> {
 	let mut phases = BTreeMap::new();
 	for (i, s) in o.states.iter().enumerate() {
 		let keys = &locations.states[i];
+		if let Some(problem) = name_problem(&s.name) {
+			return Err(at(json, keys["name"], &format!("the state name {problem}")));
+		}
 		if let Some(&offset) = keys.get("phase") {
 			if s.phase.as_deref().is_none_or(|p| p.trim().is_empty()) {
 				return Err(at(json, offset, &format!("the phase of {} cannot be empty", excerpt(&s.name))));
 			}
-			if block(s).is_none() {
+			if s.library_phase().is_none() {
 				return Err(at(json, offset, &format!("use a library phase for {}", excerpt(&s.name))));
 			}
 		}
-		if let Some(block) = block(s)
+		if let Some(block) = s.library_phase()
 			&& let Some(other) = phases.insert(block, &s.name)
 		{
 			return Err(at(
@@ -287,16 +293,8 @@ fn any(cases: Vec<String>) -> String {
 
 // Only the kit's closed set of phase names can carry data. Give every
 // other display name a numeric variant, keeping user text out of Rust.
-const PHASES: &[&str] =
-	&["Planning", "Building", "Checking", "Repairing", "Deciding", "Merging", "Asking", "Done", "Stopped"];
-
-fn block(s: &StateOutline) -> Option<&str> {
-	let name = s.phase.as_deref().unwrap_or(&s.name);
-	(PHASES.contains(&name) || matches!(name, "Weighing" | "Confirming")).then_some(name)
-}
-
 pub fn phase(s: &StateOutline) -> String {
-	block(s).map_or_else(|| format!("State{}", s.number), str::to_owned)
+	s.library_phase().map_or_else(|| format!("State{}", s.number), str::to_owned)
 }
 
 // The history model names steps by their purpose. Bind them by phase and
@@ -331,7 +329,7 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 }
 
 pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<String> {
-	let state = |name: &str| o.states.iter().find(|s| block(s) == Some(name));
+	let state = |name: &str| o.states.iter().find(|s| s.library_phase() == Some(name));
 	let display = |name: &str| state(name).map_or_else(|| name.to_owned(), |s| excerpt(&s.name));
 	let code = state("Planning").is_some() || state("Merging").is_some();
 	let confirm = state("Confirming").is_some();
@@ -533,10 +531,13 @@ pub fn generate(o: &Outline) -> (String, String) {
 	}
 	// Keep the model's vocabulary even for partial outlines. No absent
 	// phase has a wire number or a constructor in the author's language.
-	let declared_phase = |name: &str| o.states.iter().any(|s| block(s) == Some(name));
-	for name in PHASES {
-		if !declared_phase(name) {
-			let ty = match *name {
+	let declared_phase = |name: &str| o.states.iter().any(|s| s.library_phase() == Some(name));
+	let mut missing = false;
+	for &name in LIBRARY_PHASES {
+		// Only confirmation outlines add the two optional variants.
+		if !matches!(name, "Weighing" | "Confirming") && !declared_phase(name) {
+			missing = true;
+			let ty = match name {
 				"Checking" => "(Gate)",
 				"Deciding" | "Merging" => "(OrderNo)",
 				_ => "",
@@ -544,7 +545,7 @@ pub fn generate(o: &Outline) -> (String, String) {
 			variants.push_str(&format!("    {name}{ty},\n"));
 		}
 	}
-	if !PHASES.iter().all(|name| declared_phase(name)) {
+	if missing {
 		numbers.push_str("_ => 0u32,\n");
 		write.push_str("_ => unreachable!(),\n");
 	}

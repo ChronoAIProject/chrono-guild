@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn a_state_needs_a_display_name_even_with_a_phase() {
+	for name in ["", " \u{2003}", "\u{200b}"] {
+		let json = JSON.replace(r#""Building""#, &format!(r#""{name}","phase":"Building""#));
+		let p = outline::parse(&json).unwrap_err();
+		assert_eq!((p.line, p.column), (11, 17));
+		assert!(p.text.contains("name"), "{p:?}");
+	}
+}
+
+#[test]
+fn a_step_needs_a_visible_name() {
+	let mut outline: serde_json::Value = serde_json::from_str(JSON).unwrap();
+	outline["steps"][0]["name"] = "\u{200b}".into();
+	let p = outline::parse(&serde_json::to_string_pretty(&outline).unwrap()).unwrap_err();
+	assert!(p.text.contains("step name"), "{p:?}");
+}
+
+#[test]
 fn invalid_phases_point_to_the_state_field() {
 	for (value, message) in [(r#""""#, "empty"), (r#""Typo""#, "library"), (r#""Building""#, "already")] {
 		let json = JSON.replace(r#""Checking""#, &format!("\"Révision\",\n      \"phase\":{value}"));

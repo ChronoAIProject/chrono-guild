@@ -65,7 +65,7 @@ fn node(number: u32, kind: NodeKind, name: &str, wave: u32) -> GraphNode {
 		name: name.into(),
 		wave,
 		id: number.to_string(),
-		state: NodeState::Done,
+		state: NodeState::Planned,
 		ordered_in: None,
 		outcome: None,
 		role: None,
@@ -172,32 +172,40 @@ struct Script<'a> {
 }
 
 impl Script<'_> {
-	fn edge(&mut self, from: u32, to: u32, kind: EdgeKind) {
-		self.graph.edges.push(GraphEdge { from: from.to_string(), to: to.to_string(), kind });
+	fn edges(&mut self, to: u32, order: &Order, causes: &[u32]) {
+		// A result or work dependency takes precedence over the answer that triggered the wave.
+		let mut incoming: BTreeMap<_, _> = causes.iter().map(|&q| (q, EdgeKind::Order)).collect();
+		match order {
+			Order::Work { after, .. } => incoming.extend(after.iter().map(|q| (q.0, EdgeKind::After))),
+			Order::Review { of, .. }
+			| Order::Check { of, .. }
+			| Order::Decide { of, .. }
+			| Order::End { of: Some(of), .. } => {
+				incoming.insert(of.0, EdgeKind::Result);
+			}
+			Order::End { of: None, .. } => {}
+		}
+		for (from, kind) in incoming {
+			self.graph.edges.push(GraphEdge { from: from.to_string(), to: to.to_string(), kind });
+		}
 	}
 
-	fn order(&mut self, order: &Order, cause: u32, phase: &StateOutline) -> Result<bool> {
+	fn order(&mut self, order: &Order, causes: &[u32], phase: &StateOutline) -> Result<bool> {
 		let number = self.graph.nodes.len() as u32;
-		self.edge(cause, number, EdgeKind::Order);
+		self.edges(number, order, causes);
 		let (id, kind, subject) = match order {
 			Order::End { outcome, of } => {
 				let done = *outcome == Outcome::Done;
 				let mut end = node(number, NodeKind::End, &phase.name, self.wave);
 				end.ordered_in = Some(phase.number);
 				if let Some(OrderNo(of)) = *of {
-					self.edge(of, number, EdgeKind::Result);
 					end.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
 				}
 				end.outcome = Some(if done { NodeOutcome::Done } else { NodeOutcome::Canceled });
 				self.graph.nodes.push(end);
 				return Ok(true);
 			}
-			Order::Work { step, after, .. } => {
-				for q in after {
-					self.edge(q.0, number, EdgeKind::After);
-				}
-				(step, NodeKind::Work, None)
-			}
+			Order::Work { step, .. } => (step, NodeKind::Work, None),
 			Order::Review { step, of, .. } => (step, NodeKind::Review, Some(*of)),
 			Order::Check { step, of } => (step, NodeKind::Check, Some(*of)),
 			Order::Decide { step, of, .. } => (step, NodeKind::Decide, Some(*of)),
@@ -210,7 +218,6 @@ impl Script<'_> {
 		step.role = s.role.clone();
 		step.options = s.options.clone();
 		if let Some(OrderNo(of)) = subject {
-			self.edge(of, number, EdgeKind::Result);
 			step.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
 		}
 		self.pending.push_back((number, answer(s, &mut step, subject.unwrap_or(OrderNo(0)), &mut self.change)));
@@ -221,13 +228,13 @@ impl Script<'_> {
 	fn run(mut self, engine: &Engine, module: &Module, flag: bool) -> Result<Option<Example>> {
 		let (needs, initial) = inputs(self.outline, flag);
 		let mut input = encode_start(&initial).ok_or_else(bad)?;
-		let mut cause = 0;
+		let mut causes = vec![0];
 		let steps = rules(self.outline);
 		let mut issued = vec![];
 		let mut answers = vec![];
 		let mut previous: Option<&StateOutline> = None;
 		loop {
-			let export = if cause == 0 { Export::Start } else { Export::Next };
+			let export = if answers.is_empty() { Export::Start } else { Export::Next };
 			let result = engine.call(module, export, &input, CALL_LIMITS).map_err(|e| {
 				if e != program_engine::Error::Steps {
 					return problem(PROGRAM, 1, 1, format!("example call failed: {e}"));
@@ -264,12 +271,17 @@ impl Script<'_> {
 				return Err(bad());
 			}
 			let mut ended = false;
-			self.wave += 1;
-			for order in &orders {
-				ended = self.order(order, cause, phase)?;
+			if !orders.is_empty() {
+				self.wave += 1;
+				for order in &orders {
+					ended = self.order(order, &causes, phase)?;
+				}
+				causes.clear();
 			}
 			issued.extend(orders);
 			if ended {
+				#[cfg(test)]
+				crate::tests::check_graph(&self.graph, &issued, &answers);
 				return Ok((!self.change).then(|| Example {
 					example: self.graph.example.unwrap(),
 					needs,
@@ -277,7 +289,7 @@ impl Script<'_> {
 				}));
 			}
 			let (order, what) = self.pending.pop_front().ok_or_else(bad)?;
-			cause = order;
+			causes.push(order);
 			let event = Event { order: OrderNo(order), issued: (self.graph.nodes.len() - 1) as u32, what };
 			let facts = evidence(self.outline, &issued, &event);
 			if !check_answer(&issued, &answers, &event, &facts) {

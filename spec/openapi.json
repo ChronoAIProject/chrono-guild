@@ -28143,19 +28143,13 @@
                 ]
               },
               "at": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/Timestamp"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+                "$ref": "#/components/schemas/Timestamp"
               }
             },
             "required": [
               "kind",
-              "choice"
+              "choice",
+              "at"
             ]
           }
         ],

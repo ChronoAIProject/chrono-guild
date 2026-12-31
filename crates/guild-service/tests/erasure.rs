@@ -695,7 +695,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 				{"number":1,"kind":"work","name":text,"role":"role","gives":value(text.into())},
 				{"number":2,"kind":"decide","name":text,"role":"role","options":[text],"release":text}
 			],
-			"states":[{"number":1,"name":text,"phase":text,"steps":[1,2],"next":[{"to":1,"when":text}]}]
+			"states":[{"number":1,"name":text,"phase":"Building","steps":[1,2],"next":[{"to":1,"when":text}]}]
 		})
 		.to_string(),
 		source: text.into(),
@@ -703,6 +703,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let contract = office.person.create_contract(id, &files(THEIRS), &random()).await?;
 	guild.build_contract(id, &contract.id).await?;
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
+	assert_eq!(version.outline.states[0].phase.as_deref(), Some("Building"));
 	let wanted = ApproveContract {
 		hash: version.hash.clone(),
 		roles: [("role".into(), Assignee::Member(office.workspace.escalation_contact.clone()))].into(),
@@ -718,6 +719,8 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"artifacts/sha256",
 		"asks/answer/assignee/role",
 		"asks/spend_reporter",
+		// A phase must name one of the library blocks.
+		"contract_versions/states/phase",
 		"contracts/built_in",
 		"history/change/field",
 		"runs/spend_reporter",
@@ -783,9 +786,11 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let erased = bob.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(erased.hash, version.hash);
 	assert_eq!(erased.state, VersionState::Refused);
+	assert!(erased.outline.states.is_empty());
 	assert!(erased.source.is_none() && erased.approval.is_none() && erased.build.is_none());
 	assert!(!erased.proven && erased.promises.is_empty() && erased.problems.is_empty() && erased.examples.is_empty());
 	let other = bob.get_contract_version(id, &contract.id, next.number).await?;
+	assert_eq!(other.outline.states[0].phase.as_deref(), Some("Building"));
 	assert_eq!(other.source.unwrap().rust, OTHERS);
 	let hers = bob.get_work_item(id, first.as_str()).await?;
 	assert_eq!((hers.title, hers.goal.as_str()), (said(OTHERS, "better title"), "Erased"));
