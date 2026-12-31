@@ -893,6 +893,35 @@ pub struct Guidance {
 	pub created_at: Timestamp,
 }
 
+/// What sending a message did at the time of the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuidanceEffect {
+	/// The time pause ended and the work returned to the queue.
+	Woken,
+	/// A run that accepts guidance has the message pending.
+	Told,
+	/// The active run ended and the work returned to the queue.
+	Restarted,
+	/// Guild saved the message for the next run.
+	NextStart,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// The reply to `sendGuidance`. Only this reply includes the effect.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SentGuidance {
+	#[serde(flatten)]
+	pub guidance: Guidance,
+	/// Treat a missing effect as unknown. Older servers omit it, as does a reply to a requester
+	/// without a run that accepts guidance.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub effect: Option<GuidanceEffect>,
+}
+
 /// Who should read a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

@@ -860,6 +860,30 @@ fn every_core_name_exists() {
 	}
 }
 
+#[test]
+fn only_the_send_reply_has_a_guidance_effect() {
+	let schema = schema_for!(Guidance).to_value();
+	let mut message = sample(&schema, &schema, false);
+	let old: SentGuidance = serde_json::from_value(message.clone()).unwrap();
+	assert_eq!(old.effect, None);
+	assert_eq!(json!(old), message);
+
+	for (effect, name) in [
+		(GuidanceEffect::Woken, "woken"),
+		(GuidanceEffect::Told, "told"),
+		(GuidanceEffect::Restarted, "restarted"),
+		(GuidanceEffect::NextStart, "next_start"),
+	] {
+		message["effect"] = json!(name);
+		assert_eq!(json!(SentGuidance { guidance: old.guidance.clone(), effect: Some(effect) }), message);
+	}
+	message["effect"] = json!("new_in_v1_9");
+	let new: SentGuidance = serde_json::from_value(message.clone()).unwrap();
+	assert_eq!(new.effect, Some(GuidanceEffect::Unknown));
+	let stored: Guidance = serde_json::from_value(message).unwrap();
+	assert_eq!(json!(stored), json!(old));
+}
+
 /// Every list that a client reads is either complete, which the schema says, or read with room for what comes later.
 #[test]
 fn a_value_that_can_grow_reads_as_unknown() {
@@ -876,7 +900,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		BlockerFailed OnFailure
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
-		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
+		FiringOutcome LogKind GuidanceState GuidanceEffect ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
 		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState ExampleKind NeedType Apart StepKind ContractRunState
 		NodeKind NodeState NodeOutcome WaitReason EdgeKind ChainKind VerificationResult;

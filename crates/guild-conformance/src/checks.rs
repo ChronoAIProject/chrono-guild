@@ -101,6 +101,7 @@ checks! {
 	a_creator_hears_of_its_work
 	follow_ups_end
 	messages_while_working
+	a_restart_message_ends_a_time_pause
 	questions
 	questions_end
 	a_person_answers_elsewhere
@@ -1626,7 +1627,7 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 
 	let down = SendGuidance { text: "Mind the gap".into(), to: Recipient::Worker, restart: false };
 	let up = SendGuidance { text: "Which gap?".into(), to: Recipient::Requester, restart: false };
-	let sent = creator.send_guidance(id, &item.id, &down, &key()).await?;
+	let sent = creator.send_guidance(id, &item.id, &down, &key()).await?.guidance;
 	let event = office.desk.event("the message", item.id.as_str(), 15, sent_as(sent.id.clone())).await?;
 	ensure!(event.run_id.as_ref() == Some(&held.run_id), "the event names the run {:?}", event.run_id);
 	ensure!(event.creator_ref.is_none(), "a message to the worker names the creator's place");
@@ -1635,7 +1636,7 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	let taken = worker.take_guidance(id, &item.id, &sent.id).await?;
 	ensure!(taken.taken_by.as_ref() == Some(&held.run_id), "the message was taken by {:?}", taken.taken_by);
 
-	let answer = worker.send_guidance(id, &item.id, &up, &key()).await?;
+	let answer = worker.send_guidance(id, &item.id, &up, &key()).await?.guidance;
 	let event = office.desk.event("the answer", item.id.as_str(), 15, sent_as(answer.id.clone())).await?;
 	ensure!(event.to == Some(office.agent.id.clone()), "the answer is put to {:?}", event.to);
 	let creator_is = Some(Party::Agent(office.agent.id.clone()));
@@ -1658,6 +1659,24 @@ async fn messages_while_working(kit: Arc<Kit>) -> Outcome {
 	office.person().send_guidance(id, &item.id, &down, &key()).await?;
 	let run = worker.heartbeat_run(&held, &Heartbeat::default()).await?;
 	ensure!(run.state == RunState::Active, "the run is {:?} after the messages", run.state);
+	Ok(())
+}
+
+async fn a_restart_message_ends_a_time_pause(kit: Arc<Kit>) -> Outcome {
+	let office = kit.office().await?;
+	let (id, worker, person) = (&office.workspace.id, office.worker(), office.person());
+	let (item, held) = office.start(&office.task()).await?;
+	let until = Timestamp(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1));
+	let pause = Pause { until: WaitFor::Time { until }, continuation: None, usage: None };
+	let paused = worker.pause_run(&held, &pause, &key()).await?;
+	ensure!(paused.status == Status::Waiting, "after a time pause it is {:?}", paused.status);
+	let restart = SendGuidance { text: "Start now".into(), to: Recipient::Worker, restart: true };
+	let sent = person.send_guidance(id, &item.id, &restart, &key()).await?;
+	ensure!(sent.effect == Some(GuidanceEffect::Woken), "the restart reported {:?}", sent.effect);
+	let back = person.get_work_item(id, item.id.as_str()).await?;
+	ensure!(back.status == Status::Queued && back.waiting_for.is_none(), "after restart it is {:?}", back.status);
+	let next = worker.claim_work_item(id, &item.id, &claim(), &key()).await?;
+	ensure!(next.guidance == [sent.guidance], "the next briefing did not carry the restart message");
 	Ok(())
 }
 

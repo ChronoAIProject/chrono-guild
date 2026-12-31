@@ -730,7 +730,7 @@ async fn a_viewer_holding_a_run_can_still_reply_to_the_requester() -> Outcome {
 	let note = SendGuidance { text: "Almost done".into(), to: Recipient::Requester, restart: false };
 	let key = random();
 	let sent = dan.send_guidance(id, &item, &note, &key).await?;
-	assert_eq!(sent.to, Some(agent.id));
+	assert_eq!(sent.guidance.to, Some(agent.id));
 	assert_eq!(dan.send_guidance(id, &item, &note, &key).await?, sent);
 	dan.heartbeat_run(&run, &Heartbeat::default()).await?;
 	setup.done().await

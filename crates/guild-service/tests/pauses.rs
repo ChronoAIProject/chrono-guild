@@ -395,6 +395,27 @@ async fn a_failed_child_ends_one_pause_whatever_the_clocks_say() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_person_resumes_only_the_time_pause_they_read() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 1).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let (_, first) = take(&office, 0, &item).await?;
+	worker.pause_run(&first, &pause(after(3600)), &random()).await?;
+	let wanted = Resume { run_id: paused_run(&office, &item).await?, note: String::new() };
+	assert_eq!(wanted.run_id, Some(first.run_id));
+	let resume = async || office.person.resume_work_item(id, &item.id, &wanted, &random()).await;
+	let back = resume().await?;
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 0, vec![]));
+	let (_, second) = take(&office, 0, &item).await?;
+	worker.pause_run(&second, &pause(after(3600)), &random()).await?;
+	assert_eq!(code(resume().await), Some(ErrorCode::StaleFence));
+	assert_eq!(paused_run(&office, &item).await?, Some(second.run_id));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_product_ends_its_own_authorization() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 1, 9).await?;
