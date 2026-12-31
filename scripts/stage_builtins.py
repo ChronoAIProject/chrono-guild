@@ -11,6 +11,8 @@ OUTPUTS = {"contract.wasm", "version.json"}
 
 
 def check_key(key):
+    if key.startswith("-"):
+        sys.exit(f"built-in key {key!r} cannot start with '-'")
     if not re.fullmatch(r"[a-z0-9_-]{1,64}", key):
         sys.exit("expected a built-in key of 1 to 64 lowercase letters, digits, underscores or hyphens")
 
@@ -22,7 +24,8 @@ def stage(root, key, dest):
         sys.exit("expected a regular built-in directory")
     folders = []
     for folder in sorted(root.iterdir()):
-        if key != "--all" and folder.name != key:
+        # A folder named like an option is an error even when building another key.
+        if key != "--all" and folder.name != key and not folder.name.startswith("-"):
             continue
         mode = folder.lstat().st_mode
         if stat.S_ISREG(mode):

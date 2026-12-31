@@ -55,8 +55,9 @@ when all answers stop the run. Every decision without `release` needs a role wit
 Number states and steps consecutively from 1. Roles, commands and choices also start at 1
 in array order. List the steps each state can issue and its successors. Count the final
 `End` order in the step budget. The [generated outline](../contracts/builder/outline.rs)
-supplies `State { phase, rounds }`. For the library promises, use these exact phase names
-and a distinct step for each purpose. The builder binds `ids()` by phase and step kind.
+supplies `State { phase, rounds }`. Use a distinct step for each purpose. The builder binds
+`ids()` by phase and step kind. A state can have a readable `name` such as `Writing` and
+a library `phase` such as `Building`. Omit `phase` to use the state name to select the block.
 
 | Phase | Step and field of `Ids` |
 | --- | --- |
@@ -248,6 +249,9 @@ unsigned 8-byte big-endian length. Keep whitespace and line endings. The record 
 file's SHA-256 in lowercase hexadecimal. The library field gives the workspace version and one
 SHA-256 over the other logical files, generated tables, checks, adapter, tool versions,
 coverage checker and compiler arguments. A proof-only change can change this field.
+`logic_sha256` hashes only the files sent to Verus (library, generated tables and wrappers, then
+the author's file) with SHA-256 in that order, prefixing each file name and then each file's contents
+with its own unsigned 8-byte big-endian byte count.
 
 Verus runs with `--no-cheating`. The builder checks the parsed function names and runs
 [the coverage check](../scripts/check_proofs.py) on the whole logical crate. Rust compiles
@@ -282,8 +286,9 @@ publication and build times, then compares the module and the whole record byte 
 
 ## Add a built-in contract
 
-1. Create `contracts/built-in/<key>/`. The key must match `^[a-z0-9_-]+$` and be
-   1 to 64 characters long. Use a real folder and regular files. Links are refused.
+1. Create `contracts/built-in/<key>/`. The key must match `^[a-z0-9_][a-z0-9_-]{0,63}$`
+   (1 to 64 characters). Keys cannot start with `-` because `--all` is an option.
+   Use a real folder and regular files. Links are refused.
 2. Write [the two files](#write-the-two-files), [outline.json](../contracts/built-in/write-a-text/outline.json)
    and [contract.rs](../contracts/built-in/write-a-text/contract.rs).
    Prove every promise with a library predicate. The small example above has a

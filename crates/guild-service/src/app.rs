@@ -181,6 +181,7 @@ pub struct Checks {
 	fields: HashMap<&'static str, Value>,
 	bodies: HashMap<&'static str, Validator>,
 	queries: HashMap<&'static str, Validator>,
+	outline: Validator,
 }
 
 impl Checks {
@@ -196,6 +197,7 @@ impl Checks {
 			fields: HashMap::new(),
 			bodies: HashMap::new(),
 			queries: HashMap::new(),
+			outline: compile(document["components"]["schemas"]["Outline"].clone()),
 		};
 		for operation in OPERATIONS {
 			let method = format!("{:?}", operation.method).to_lowercase();
@@ -225,6 +227,11 @@ impl Checks {
 		check(self.bodies.get(operation), body)
 	}
 
+	pub fn valid_outline(&self, value: &Value) -> bool {
+		let schema = &self.document["components"]["schemas"]["Outline"];
+		self.outline.is_valid(value) && self.unknown(&[schema], value, "").is_none()
+	}
+
 	fn target(&self, schema: &Value) -> Option<&Value> {
 		schema["$ref"].as_str().and_then(|path| self.document.pointer(path.trim_start_matches('#')))
 	}
@@ -251,14 +258,18 @@ impl Checks {
 		match value {
 			Value::Object(fields) => {
 				let named: Vec<&Value> = parts.iter().map(|p| &p["properties"]).filter(|p| p.is_object()).collect();
-				let takes_any = |p: &&Value| !matches!(p["additionalProperties"], Value::Null | Value::Bool(false));
-				if named.is_empty() || parts.iter().any(takes_any) {
+				let additional: Vec<_> =
+					parts.iter().map(|p| &p["additionalProperties"]).filter(|p| p.is_object()).collect();
+				if (named.is_empty() && additional.is_empty())
+					|| parts.iter().any(|p| p["additionalProperties"] == true)
+				{
 					return None;
 				}
 				fields.iter().find_map(|(name, value)| {
 					let at = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
 					let inner: Vec<&Value> = named.iter().filter_map(|p| p.get(name)).collect();
-					if inner.is_empty() { Some(at) } else { self.unknown(&inner, value, &at) }
+					let schemas = if inner.is_empty() { &additional } else { &inner };
+					if schemas.is_empty() { Some(at) } else { self.unknown(schemas, value, &at) }
 				})
 			}
 			Value::Array(items) => {

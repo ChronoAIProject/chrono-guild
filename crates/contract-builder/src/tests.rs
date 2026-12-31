@@ -3,7 +3,8 @@ mod inputs;
 
 use std::fs;
 
-use guild_contract::contracts::{ExampleKind, NodeKind, NodeOutcome};
+use guild_contract::contracts::{ContractGraph, EdgeKind, ExampleKind, NodeKind, NodeOutcome, NodeState};
+use guild_contract_kit::kit::{Event, Order, OrderNo};
 use tempfile::TempDir;
 use wasmparser::{Operator, Parser, Payload};
 
@@ -172,12 +173,62 @@ fn built(artifact: Artifact) -> (ContractVersion, Vec<u8>) {
 	(version, wasm)
 }
 
+// Check every example against the engine's orders and answers. An answer's
+// issued count is the last order number of the wave it follows.
+pub(super) fn check_graph(graph: &ContractGraph, orders: &[Order], answers: &[Event]) {
+	let mut edges = std::collections::BTreeMap::new();
+	for edge in &graph.edges {
+		let pair = (&edge.from, &edge.to);
+		assert_eq!(edges.insert(pair, edge.kind), None, "duplicate edge {pair:?}");
+	}
+	assert_eq!(graph.nodes.len(), orders.len() + 1);
+	assert_eq!((graph.nodes[0].kind, graph.nodes[0].wave), (NodeKind::Start, 0));
+	for (i, node) in graph.nodes.iter().enumerate() {
+		assert_eq!(node.state, NodeState::Planned);
+		assert_eq!(node.number, i as u32);
+		assert_eq!(node.id, i.to_string());
+		assert!(node.version.is_none());
+		if i == 0 {
+			continue;
+		}
+		assert!(node.outcome.is_some());
+		if node.kind == NodeKind::Decide {
+			assert!(node.evidence.is_none());
+		}
+		let prior = answers.iter().rfind(|a| a.issued < node.number).map_or(0, |a| a.issued);
+		assert_eq!(node.wave, graph.nodes[prior as usize].wave + 1, "wave of order {i}");
+		for from in &graph.nodes[..i] {
+			let q = OrderNo(from.number);
+			let expected = match &orders[i - 1] {
+				Order::Check { of, .. }
+				| Order::Review { of, .. }
+				| Order::Decide { of, .. }
+				| Order::End { of: Some(of), .. }
+					if *of == q =>
+				{
+					EdgeKind::Result
+				}
+				Order::Work { after, .. } if after.contains(&q) => EdgeKind::After,
+				_ if prior == 0 && from.number == 0 => EdgeKind::Order,
+				_ if answers.iter().any(|a| a.issued == prior && a.order == q) => EdgeKind::Order,
+				_ => continue,
+			};
+			assert_eq!(edges.remove(&(&from.id, &node.id)), Some(expected), "{} to {i}", from.number);
+		}
+	}
+	assert!(edges.is_empty(), "unexpected edges {edges:?}");
+}
+
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
 	assert_eq!(v.hash, "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb");
 	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
+	let logic = v.build.as_ref().unwrap().logic_sha256.as_ref().unwrap();
+	assert_eq!(logic.len(), 64);
+	let edited = changed(&format!("{RUST}\n// author note\n"));
+	assert_ne!(&edited.version.build.unwrap().logic_sha256.unwrap(), logic);
 	inspect(&wasm);
 	let (again, bytes) = built(example().unwrap());
 	assert_eq!(wasm, bytes);
@@ -688,11 +739,23 @@ fn release_is_a_label_from_this_decision() {
 }
 
 #[test]
+fn logic_hash_covers_only_the_ordered_prover_files() {
+	let hash = |wrapper: &str, author: &str, adapter: &str| {
+		tools::identity(&[("kit.rs", "// é\n"), ("outline.rs", wrapper), (PROGRAM, author)], adapter).logic_sha256
+	};
+	let base = hash("fn check() {}", "fn start() {}", "adapter");
+	assert_ne!(base, hash("fn check() {}", "fn start() { }", "adapter"));
+	assert_ne!(base, hash("fn check() { }", "fn start() {}", "adapter"));
+	assert_eq!(base, hash("fn check() {}", "fn start() {}", "changed"));
+	assert_eq!(base, "70413ff021f7915e66176aac5ed96750552e0c235f9224411dbef5534c92e09f");
+}
+
+#[test]
 fn proof_identity_changes_with_a_generated_predicate() {
 	let o = outline::parse(JSON).unwrap();
 	let (model, adapter) = outline::generate(&o);
 	let hash = |logic: &str, wire: &str, adapter: &str| {
-		tools::identity(&[("wire.rs", wire), ("outline.rs", logic), (PROGRAM, RUST)], adapter)
+		tools::identity(&[("wire.rs", wire), ("outline.rs", logic), (PROGRAM, RUST)], adapter).library
 	};
 	let base = hash(&model, WIRE, &adapter);
 	let changed = model.replace("r.0 == 2 && t.0 == 1", "r.0 == 2 && t.0 == 2");

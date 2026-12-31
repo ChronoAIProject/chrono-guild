@@ -32,7 +32,18 @@ fn fixture(root: &Path, key: &str) {
 }
 
 #[test]
-fn built_in_keys_match_the_request_format() {
+fn built_in_keys_cannot_start_with_a_hyphen() {
+	let root = tempfile::tempdir().unwrap();
+	fixture(root.path(), "draft");
+	assert!(stage(root.path(), "-other").unwrap_err().contains("cannot start with '-'"));
+	fixture(root.path(), "-other");
+	for arg in ["draft", "--all"] {
+		assert!(stage(root.path(), arg).unwrap_err().contains("cannot start with '-'"));
+	}
+}
+
+#[test]
+fn built_in_key_characters_and_length() {
 	let root = tempfile::tempdir().unwrap();
 	assert!(stage(root.path(), "").unwrap_err().contains("built-in key"));
 	for key in ["A", "bad.key", &"a".repeat(65)] {
@@ -46,6 +57,53 @@ fn built_in_keys_match_the_request_format() {
 	fixture(root.path(), &"a0_-".repeat(16));
 	assert_eq!(fs::read_dir(stage(root.path(), "--all").unwrap().path()).unwrap().count(), 2);
 	assert_eq!(fs::read_dir(stage(root.path(), "a").unwrap().path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn build_script_treats_all_as_an_option_only() {
+	// Keep the copies under the workspace so the script can run the real builder.
+	let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+	let target = repo.join("target");
+	fs::create_dir_all(&target).unwrap();
+	let temp = tempfile::tempdir_in(target).unwrap();
+	let scripts = temp.path().join("scripts");
+	fs::create_dir(&scripts).unwrap();
+	for name in ["build-builtin.sh", "stage_builtins.py"] {
+		fs::copy(repo.join("scripts").join(name), scripts.join(name)).unwrap();
+	}
+	let root = temp.path().join("contracts/built-in");
+	for key in ["one", "two"] {
+		fs::create_dir_all(root.join(key)).unwrap();
+		for name in ["outline.json", "contract.rs"] {
+			fs::copy(Path::new(BUILT_IN).join("write-a-text").join(name), root.join(key).join(name)).unwrap();
+		}
+	}
+	let run = |arg: &str| Command::new(scripts.join("build-builtin.sh")).arg(arg).output().unwrap();
+	let outputs = ["contract.wasm", "version.json"];
+	for arg in ["--all", "one"] {
+		let result = run(arg);
+		assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+		for key in ["one", "two"] {
+			for name in outputs {
+				let file = root.join(key).join(name);
+				assert_eq!(fs::read(&file).unwrap() != b"old", arg == "--all" || key == arg, "{arg} on {key}/{name}");
+				fs::write(file, b"old").unwrap();
+			}
+		}
+	}
+	fs::rename(root.join("two"), root.join("--all")).unwrap();
+	for arg in ["--all", "one"] {
+		let result = run(arg);
+		assert!(!result.status.success(), "accepted a folder named --all when building {arg}");
+		assert!(String::from_utf8_lossy(&result.stderr).contains("cannot start with '-'"));
+		for key in ["one", "--all"] {
+			for name in outputs {
+				assert_eq!(fs::read(root.join(key).join(name)).unwrap(), b"old");
+			}
+		}
+	}
 }
 
 #[cfg(unix)]

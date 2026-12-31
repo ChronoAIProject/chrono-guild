@@ -26,7 +26,13 @@ type Ids = BTreeMap<&'static str, String>;
 fn body(operation: &str) -> Option<Value> {
 	let task = json!({ "title": WORD, "goal": WORD });
 	Some(match operation {
-		"createContract" | "publishContractVersion" => json!({"built_in":"example"}),
+		"createContract" | "publishContractVersion" => json!({
+			"outline":json!({
+				"name":WORD,"needs":[],"roles":[],"limits":{"steps":1,"at_once":1,"days":1},
+				"steps":[],"states":[],"commands":[]
+			}).to_string(),
+			"source":WORD,
+		}),
 		"approveContract" => json!({"hash":"ab".repeat(32),"roles":{},"checks":{}}),
 		"startContract" => json!({"needs":{}}),
 		"moveContractRun" => json!({"to_version":2}),
@@ -93,7 +99,7 @@ fn body(operation: &str) -> Option<Value> {
 }
 
 fn fill(text: &str, ids: &Ids) -> String {
-	ids.iter().fold(text.to_owned(), |text, (name, id)| text.replace(&format!("{{{name}}}"), id))
+	ids.iter().fold(text.replace("{number}", "1"), |text, (name, id)| text.replace(&format!("{{{name}}}"), id))
 }
 
 struct Caller {
@@ -206,6 +212,8 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 	let here = format!("/v1/workspaces/{}", id(&made));
 	ids.insert("workspace_id", id(&made));
 	ids.insert("member_id", made["escalation_contact"].as_str().unwrap().to_owned());
+	let contract = post(Method::POST, format!("{here}/contracts"), None, body("createContract").unwrap()).await?;
+	ids.insert("contract_id", id(&contract));
 	let wanted = json!({ "name": WORD, "principal": service, "delivery": { "type": "stream" } });
 	let made = post(Method::POST, "/v1/runtimes".into(), None, wanted).await?;
 	let runtime = id(&made["runtime"]);
@@ -273,7 +281,7 @@ async fn full(guild: &Guild, person: &str, service: &str) -> Outcome<Ids> {
 /// The parameters of the path, apart from the workspace, that name something with an id.
 fn named(operation: &Operation) -> BTreeSet<&'static str> {
 	let names = operation.path.split('/').filter_map(|part| part.strip_prefix('{')?.strip_suffix('}'));
-	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id"].contains(name)).collect()
+	names.filter(|name| !["workspace_id", "subject", "external_id", "key_id", "number"].contains(name)).collect()
 }
 
 fn available() -> impl Iterator<Item = &'static Operation> {
@@ -288,10 +296,12 @@ fn in_a_workspace() -> impl Iterator<Item = &'static Operation> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let (theirs, own) = (full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?);
 	let nowhere = missing(&theirs);
-	let before = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
+	let kinds =
+		["work_items", "agents", "members", "connections", "departments", "triggers", "contracts", "contract_versions"];
+	let before = guild.snapshot(kinds).await?;
 
 	let callers = [
 		Caller::new("a person", "dev-person-mallory", None),
@@ -343,8 +353,8 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 	}
 	assert!(wrong.is_empty(), "{} of {checked}:\n{}", wrong.len(), wrong.join("\n"));
 	assert!(checked > 500, "{checked}");
-	let after = guild.snapshot(["work_items", "agents", "members", "connections", "departments", "triggers"]).await?;
-	let of_them = |all: &[Vec<Value>; 6]| -> Vec<String> {
+	let after = guild.snapshot(kinds).await?;
+	let of_them = |all: &[Vec<Value>]| -> Vec<String> {
 		all.iter().flatten().map(Value::to_string).filter(|doc| doc.contains(&theirs["workspace_id"])).collect()
 	};
 	assert_eq!(of_them(&before), of_them(&after));
@@ -353,7 +363,7 @@ async fn nobody_learns_or_changes_anything_in_another_workspace() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	// One of the two has the smaller id, whichever of them asks.
 	let both = [full(&guild, "alice", "svc").await?, full(&guild, "mallory", "stranger").await?];
 	let spec: Value = serde_json::from_str(include_str!("../../../spec/openapi.json"))?;
@@ -405,7 +415,7 @@ async fn a_filter_finds_nothing_of_another_workspace() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
-	let guild = Guild::start(1).await?;
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let ids = full(&guild, "alice", "svc").await?;
 	let root = client(&guild.url, "dev-person-root");
 	let workspace = ids["workspace_id"].clone().try_into()?;
@@ -422,7 +432,18 @@ async fn a_stopped_workspace_takes_only_what_the_contract_says() -> Outcome {
 		(answer.0, &said["code"], &said["conflict"])
 			== (StatusCode::CONFLICT, &json!("invalid_state"), &json!({ "stopped": true }))
 	};
-	let kinds = ["work_items", "agents", "members", "connections", "departments", "asks", "runs", "triggers"];
+	let kinds = [
+		"work_items",
+		"agents",
+		"members",
+		"connections",
+		"departments",
+		"asks",
+		"runs",
+		"triggers",
+		"contracts",
+		"contract_versions",
+	];
 	let before = until("the queue is held", 20, async || {
 		let now = guild.snapshot(kinds).await?;
 		let queued = |doc: &&Value| doc["item"]["status"] == "queued";
@@ -570,6 +591,7 @@ async fn what_needs_a_person_is_refused_to_everything_else() -> Outcome {
 
 	let nyxid = NyxId::start().await?;
 	let mut guild = Guild::serve(&nyxid).await?;
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let ids = with_nyxid(&nyxid, &guild).await?;
 	let credentials = credentials(&nyxid, &ids);
@@ -600,6 +622,7 @@ async fn a_token_for_one_answer_is_refused_everywhere_else() -> Outcome {
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
 	guild.settings.push(("GUILD_NYXID_CONFIRMING_CLIENTS", "chat".into()));
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let mut ids = with_nyxid(&nyxid, &guild).await?;
 	ids.insert("ask_id", "ask_01jgfj0000e8g9q8q8q8q8q8q8".into());
@@ -672,7 +695,6 @@ async fn with_nyxid(nyxid: &NyxId, guild: &Guild) -> Outcome<Ids> {
 		named_anywhere().map(|(name, prefix)| (name, format!("{prefix}_01jgfj0000e8g9q8q8q8q8q8q8"))).collect();
 	ids.extend([
 		("workspace_id", workspace.id.to_string()),
-		("number", "1".into()),
 		("runtime_id", runtime.id.to_string()),
 		("agent_id", agent.id.to_string()),
 		("subject", "alice".into()),
@@ -705,6 +727,7 @@ async fn a_token_for_one_request_is_refused_everywhere_else() -> Outcome {
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.settings.push(("GUILD_NYXID_CLIENTS", "board, runner, chat".into()));
 	guild.settings.push(("GUILD_NYXID_REQUEST_CLIENTS", "chat".into()));
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let ids = with_nyxid(&nyxid, &guild).await?;
 	let entry = json!({

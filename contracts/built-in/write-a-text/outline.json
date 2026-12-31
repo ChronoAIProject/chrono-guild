@@ -24,20 +24,20 @@
      "options":["Stop", "I continue by hand"]}
   ],
   "states": [
-    {"number":1, "name":"Building", "steps":[1], "next":[
+    {"number":1, "name":"Writing", "phase":"Building", "steps":[1], "next":[
       {"to":2, "when":"Draft ready"},
       {"to":7, "when":"Writer could not finish the draft"}]},
-    {"number":2, "name":"Checking", "steps":[2], "next":[
+    {"number":2, "name":"Reviewing", "phase":"Checking", "steps":[2], "next":[
       {"to":3, "when":"First or second review did not pass"},
       {"to":4, "when":"Reader approves"},
       {"to":5, "when":"Third review did not pass"}]},
-    {"number":3, "name":"Repairing", "steps":[3], "next":[
+    {"number":3, "name":"Revising", "phase":"Repairing", "steps":[3], "next":[
       {"to":2, "when":"Revision ready"},
       {"to":7, "when":"Writer could not finish the revision"}]},
-    {"number":4, "name":"Deciding", "steps":[4], "next":[
+    {"number":4, "name":"Awaiting approval", "phase":"Deciding", "steps":[4], "next":[
       {"to":6, "when":"Person approves"},
       {"to":7, "when":"Approval refused or failed"}]},
-    {"number":5, "name":"Asking", "steps":[5], "next":[
+    {"number":5, "name":"Asking what to do", "phase":"Asking", "steps":[5], "next":[
       {"to":7, "when":"Either answer or a failed decision"}]},
     {"number":6, "name":"Done", "steps":[], "next":[]},
     {"number":7, "name":"Stopped", "steps":[], "next":[]}

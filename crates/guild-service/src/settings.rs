@@ -64,7 +64,7 @@ pub struct Shared {
 	/// Enable the work report once every writer records timing. The mock enables it by default.
 	#[arg(long, env = "GUILD_WORK_STATS", num_args = 0..=1, default_missing_value = "true")]
 	work_stats: Option<bool>,
-	/// Enable contracts. In this build all contract calls still return not_found.
+	/// Enable contract storage and approval. Run calls still return not_found.
 	#[arg(long, env = "GUILD_CONTRACTS", num_args = 0..=1, default_missing_value = "true",
 		action = clap::ArgAction::Set, default_value_t = false)]
 	contracts: bool,

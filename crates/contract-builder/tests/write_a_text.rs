@@ -19,6 +19,7 @@ const VERSION: &str = include_str!("../../../contracts/built-in/write-a-text/ver
 fn examples_show_the_reviewed_draft_at_approval_and_at_the_end() {
 	let version: ContractVersion = serde_json::from_str(VERSION).unwrap();
 	assert!(version.proven && version.promises.len() == 10);
+	assert!(version.build.as_ref().unwrap().logic_sha256.as_ref().is_some_and(|hash| hash.len() == 64));
 	assert_eq!(version.outline, serde_json::from_str::<Outline>(OUTLINE).unwrap());
 	assert_eq!(version.examples.len(), 2);
 	for (example, (kind, draft)) in
@@ -27,7 +28,17 @@ fn examples_show_the_reviewed_draft_at_approval_and_at_the_end() {
 		assert_eq!(example.example, kind);
 		let nodes = &example.graph.nodes;
 		assert_eq!(nodes.len(), draft + 4);
-		assert!(nodes.iter().enumerate().all(|(i, node)| node.wave as usize == i));
+		let steps: &[u32] = if draft == 1 { &[1, 2, 4] } else { &[1, 2, 3, 2, 4] };
+		for (i, node) in nodes.iter().enumerate() {
+			assert_eq!((node.number, node.wave), (i as u32, i as u32));
+			assert_eq!(node.version, None);
+			let step = i.checked_sub(1).and_then(|j| steps.get(j)).copied();
+			assert_eq!(node.step, step);
+			if let Some(step) = step {
+				let state = &version.outline.states[node.ordered_in.unwrap() as usize - 1];
+				assert!(state.steps.contains(&step));
+			}
+		}
 		assert_eq!(nodes[0].name, "Start");
 		assert_eq!(nodes[1].name, "Write a draft");
 		if draft == 3 {
@@ -243,19 +254,20 @@ impl Run {
 		assert!(call.steps <= 50_000, "{export:?} used {} fuel", call.steps);
 		let Turn { state, orders } = decode_turn(&call.value).unwrap();
 		let (id, rounds, payload) = decode_state(&state).unwrap();
-		let phase = &self.outline.states[id as usize - 1];
-		assert_eq!(phase.number, id);
+		let entry = &self.outline.states[id as usize - 1];
+		let phase = entry.phase.as_deref().unwrap_or(&entry.name);
+		assert_eq!(entry.number, id);
 		let limits = TurnLimits { steps: self.outline.limits.steps, at_once: self.outline.limits.at_once };
-		assert!(check_turn(STEPS, &phase.steps, limits, &self.orders, &self.events, &orders));
+		assert!(check_turn(STEPS, &entry.steps, limits, &self.orders, &self.events, &orders));
 		if let Some((old, _, _)) = decode_state(&self.state) {
 			let next = &self.outline.states[old as usize - 1].next;
 			let edge = next.iter().find(|f| f.to == id).expect("unlisted state change");
 			assert!(edge.when.as_ref().is_some_and(|label| !label.trim().is_empty()));
 		} else {
-			assert_eq!(phase.name, "Building");
+			assert_eq!(phase, "Building");
 		}
 		assert_eq!(orders.len(), 1);
-		let expected = match (phase.name.as_str(), &orders[0]) {
+		let expected = match (phase, &orders[0]) {
 			("Checking", Order::Review { of, .. }) => Payload::Checking(begin(Batch {
 				of: *of,
 				test: None,
@@ -266,14 +278,14 @@ impl Run {
 			("Building" | "Repairing", Order::Work { .. })
 			| ("Asking", Order::Decide { .. })
 			| ("Done" | "Stopped", Order::End { .. }) => Payload::Plain,
-			_ => panic!("unexpected order in {}", phase.name),
+			_ => panic!("unexpected order in {}", entry.name),
 		};
-		assert_eq!(payload, expected, "wrong state payload in {}", phase.name);
+		assert_eq!(payload, expected, "wrong state payload in {}", entry.name);
 		if matches!(orders[0], Order::Decide { .. }) {
 			assert_eq!(self.orders.len(), self.events.len());
 		}
 		if let Order::End { outcome, .. } = &orders[0] {
-			assert_eq!(phase.name, if *outcome == Outcome::Done { "Done" } else { "Stopped" });
+			assert_eq!(phase, if *outcome == Outcome::Done { "Done" } else { "Stopped" });
 		}
 		self.orders.extend(orders);
 		self.state = state;

@@ -3,9 +3,9 @@
 With `write-a-text`, a writer prepares a draft, a reader checks it and a person
 decides whether to approve that version.
 
-**Availability.** The [contract calls](../../spec/contracts.md) return
-`404 not_found` until a deployment supports them and switches them on.
-This build returns that answer even with `GUILD_CONTRACTS=true`.
+**Availability.** This build includes the [files and examples](../../contracts/built-in/write-a-text/).
+With `GUILD_CONTRACTS=true`, the server can [store contracts](../../spec/contracts.md).
+Its built-in catalog is still empty and the run calls return `404 not_found`.
 
 ## Before you start
 

@@ -1436,7 +1436,7 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/contracts",
 		CONTRACTS,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Create a contract",
 	)
@@ -1469,7 +1469,7 @@ pub const OPERATIONS: &[Operation] = &[
 		Post,
 		"/v1/workspaces/{workspace_id}/contracts/{contract_id}/versions",
 		CONTRACTS,
-		A::Member,
+		A::Worker,
 		R::Key,
 		"Publish a version of a contract",
 	)
