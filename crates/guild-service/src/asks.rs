@@ -105,9 +105,19 @@ impl Cx<'_> {
 			Some(id) => Some(self.item(id).await?),
 			None => None,
 		};
+		// A long queue can still contain a decision when its member
+		// leaves. It cannot be answered by a substitute.
+		if matches!(ask.ask.body, AskBody::Question { closed: true, .. })
+			&& let Some(item) = &doc
+			&& item.item.step.is_some()
+		{
+			return crate::boxed::boxed(|| self.take_away(item.clone(), "The decision maker can no longer work here."))
+				.await;
+		}
 		if let Some(item) = &mut doc
 			&& item.item.step.is_some()
 			&& matches!(ask.ask.body, AskBody::Routing { .. })
+			&& !self.works_here(&to).await?
 		{
 			self.cancel(Some(item), &mut ask).await?;
 			item.route_ask = None;

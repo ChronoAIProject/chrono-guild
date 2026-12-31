@@ -5,7 +5,7 @@ use guild_contract::{
 	contracts::*,
 	ids::MemberId,
 	lifecycle::Status,
-	runtime::AgentState,
+	runtime::{Agent, AgentState},
 	values::{ExpectedValue, ValueType, commit_id, requires_values},
 	work::{CreateWorkItem, Submission},
 };
@@ -26,6 +26,8 @@ use crate::{
 	texts::Clean,
 	work,
 };
+
+mod goal;
 
 pub(super) fn step_of<'a>(outline: &'a Outline, order: &Order) -> Result<&'a StepOutline, Fault> {
 	let step = match order {
@@ -66,37 +68,62 @@ fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&
 
 // A new result may name another branch or keep the branch it received.
 fn describe(
-	wanted: &mut CreateWorkItem,
+	details: &mut String,
 	input: &mut Value,
 	target: &ItemDoc,
 	subject: &NodeSubject,
+	kind: StepKind,
 ) -> Result<(), Fault> {
 	input["subject"] = json!(subject);
-	let Some(commit) = &subject.commit else { return Ok(()) };
-	let source: Value = target
-		.item
-		.input
-		.as_ref()
-		.map(|v| serde_json::from_str(v.get()))
-		.transpose()
-		.map_err(Fault::internal)?
-		.unwrap_or_default();
-	let branch = target
-		.item
-		.result
-		.as_ref()
-		.and_then(|r| r.output.as_ref())
-		.and_then(|v| v["values"]["branch"].as_str())
-		.or_else(|| source["branch"].as_str())
-		.or_else(|| source["needs"]["branch"].as_str());
-	if let Some(branch) = branch {
-		input["branch"] = json!(branch);
-		wanted.goal.push_str(&format!("\n\nBranch {}", input["branch"]));
+	let item = &target.item;
+	let values = item.result.as_ref().and_then(|r| r.output.as_ref()).and_then(|v| v.get("values"));
+	if kind != StepKind::Work {
+		let name = &item.step.as_ref().ok_or_else(invalid)?.name;
+		details.push_str(&format!("\n\nAbout the result of order {}, {name}.", subject.of));
+		if let Some(failure) = &item.failure {
+			details.push_str(&format!("\n\n{name} failed: {}", failure.message));
+		}
 	}
-	input["commit"] = json!(commit);
-	wanted.goal.push_str(&format!("\n\nCommit {commit}"));
-	if wanted.goal.chars().count() > 20_000 {
-		return Err(invalid());
+	if let Some(commit) = &subject.commit {
+		let source: Value = item
+			.input
+			.as_ref()
+			.map(|v| serde_json::from_str(v.get()))
+			.transpose()
+			.map_err(Fault::internal)?
+			.unwrap_or_default();
+		let branch = values
+			.and_then(|v| v["branch"].as_str())
+			.or_else(|| source["branch"].as_str())
+			.or_else(|| source["needs"]["branch"].as_str());
+		if let Some(branch) = branch {
+			input["branch"] = json!(branch);
+			let label = input["branch"].to_string();
+			// A branch can itself be a long text supplied as a run input.
+			// Avoid displaying it twice at the expense of the commit.
+			if label.chars().count() > 8_000 {
+				details.push_str(if input["branch"] == input["needs"]["branch"] {
+					"\n\nBranch (see input.needs.branch)"
+				} else {
+					"\n\nBranch (see input.branch)"
+				});
+			} else {
+				details.push_str(&format!("\n\nBranch {label}"));
+			}
+		}
+		input["commit"] = json!(commit);
+		details.push_str(&format!("\n\nCommit {commit}"));
+	}
+	if kind != StepKind::Work
+		&& let Some(values) = values
+	{
+		for field in &item.expected_values {
+			if field.kind == ValueType::Url
+				&& let Some(link) = values[&field.name].as_str()
+			{
+				details.push_str(&format!("\n\n{}: {link}", field.name));
+			}
+		}
 	}
 	Ok(())
 }
@@ -111,12 +138,31 @@ pub(super) async fn available(
 	values: bool,
 	command: Option<&str>,
 ) -> Result<(), Fault> {
+	if let Some(agent) = eligible(cx, who, originator, assignee, field, values, command).await?
+		&& (!agent.enabled || agent.state != AgentState::Active)
+	{
+		return Err(Fault::field(field, "choose an active agent that can take work here"));
+	}
+	Ok(())
+}
+
+// Approval and start require an active agent. During a run the queue
+// holds work for an eligible agent that is paused or switched off.
+async fn eligible(
+	cx: &mut Cx<'_>,
+	who: &Who,
+	originator: &MemberId,
+	assignee: &Assignee,
+	field: &str,
+	values: bool,
+	command: Option<&str>,
+) -> Result<Option<Agent>, Fault> {
 	if let Assignee::Department { id, role } = assignee {
 		cx.open_department(id, field).await?;
 		if let Some(role) = role {
 			cx.role_is_there(id, role, field).await?;
 		}
-		return Ok(());
+		return Ok(None);
 	}
 	cx.check_party(who, originator, assignee, field).await.map_err(|e| match e {
 		Fault::Refused(r) if r.code == guild_contract::error::ErrorCode::Forbidden => {
@@ -124,11 +170,10 @@ pub(super) async fn available(
 		}
 		other => other,
 	})?;
-	let Assignee::Agent(id) = assignee else { return Ok(()) };
+	let Assignee::Agent(id) = assignee else { return Ok(None) };
 	let agent = cx.agent(id).await?.agent;
 	if (agent.calls_by_itself && agent.key_ids.is_empty())
-		|| !agent.enabled
-		|| agent.state != AgentState::Active
+		|| !matches!(agent.state, AgentState::Active | AgentState::Paused)
 		|| cx.working_connection(&agent).await?.is_none()
 	{
 		return Err(Fault::field(field, "choose an active agent that can take work here"));
@@ -144,7 +189,7 @@ pub(super) async fn available(
 	{
 		return Err(Fault::field(field, format!("choose an agent that offers the command {name}")));
 	}
-	Ok(())
+	Ok(Some(agent))
 }
 
 impl ContractRunDoc {
@@ -171,6 +216,7 @@ impl ContractRunDoc {
 		&self,
 		cx: &mut Cx<'_>,
 		after: &[OrderNo],
+		details: &mut String,
 		wanted: &mut CreateWorkItem,
 		input: &mut Value,
 	) -> Result<Option<(ItemDoc, NodeSubject)>, Fault> {
@@ -181,8 +227,12 @@ impl ContractRunDoc {
 			let saved = self.steps.get(q.0.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
 			let prior = cx.item(&saved.item).await?;
 			let status = prior.item.status;
-			refs.push(json!({"order":q.0,"work_item_id":saved.item,"status":status}));
-			if prior.item.step.as_ref().ok_or_else(invalid)?.kind == StepKind::Work {
+			let step = prior.item.step.as_ref().ok_or_else(invalid)?;
+			let state = word(status);
+			details.push_str(if refs.is_empty() { "\n\n" } else { "\n" });
+			details.push_str(&format!("Builds on order {}, {}: {state}.", q.0, step.name));
+			refs.push(json!({"order":q.0,"work_item_id":saved.item,"status":state}));
+			if step.kind == StepKind::Work {
 				if status == Status::Completed {
 					results.insert(q.0);
 				}
@@ -212,9 +262,12 @@ impl ContractRunDoc {
 		who: &Who,
 		root: &ItemDoc,
 		outline: &'a Outline,
-		order: &Order,
+		turn: &[Order],
+		index: usize,
 	) -> Result<Child<'a>, Fault> {
+		let order = &turn[index];
 		let step = step_of(outline, order)?;
+		let mut details = String::new();
 		let mut wanted = item(&step.name);
 		wanted.parent_id = Some(root.item.id.clone());
 		wanted.project_id = root.item.project_id.clone();
@@ -246,11 +299,11 @@ impl ContractRunDoc {
 				}
 				Some((target, subject))
 			}
-			Order::Work { after, .. } => self.dependencies(cx, after, &mut wanted, &mut input).await?,
+			Order::Work { after, .. } => self.dependencies(cx, after, &mut details, &mut wanted, &mut input).await?,
 			Order::End { .. } => return Err(invalid()),
 		};
 		let subject = if let Some((target, subject)) = target {
-			describe(&mut wanted, &mut input, &target, &subject)?;
+			describe(&mut details, &mut input, &target, &subject, step.kind)?;
 			Some(subject)
 		} else {
 			None
@@ -278,8 +331,15 @@ impl ContractRunDoc {
 				expected("output_sha256", ValueType::Text),
 			],
 			StepKind::Review => vec![
-				expected("approved", ValueType::Boolean),
-				ExpectedValue { required: false, ..expected("findings", ValueType::Text) },
+				ExpectedValue {
+					description: "True if the work can go on as it is. False if something has to change first.".into(),
+					..expected("approved", ValueType::Boolean)
+				},
+				ExpectedValue {
+					required: false,
+					description: "What has to change, one point after the other, so that the next worker can act on it without asking.".into(),
+					..expected("findings", ValueType::Text)
+				},
 			],
 			StepKind::Decide if matches!(assignee, Assignee::Member(_)) => vec![],
 			_ => return Err(invalid()),
@@ -289,6 +349,15 @@ impl ContractRunDoc {
 		{
 			wanted.expected_values.push(expected("commit", ValueType::Commit));
 		}
+		wanted.goal = goal::compose(outline, step, turn, index, &input["needs"], &details);
+		// Never reject a valid run input just because copying a branch
+		// from needs a second time would exceed the item's JSON limit.
+		if input.get("branch").is_some_and(|b| b == &input["needs"]["branch"])
+			&& work::small("input", Some(&input)).is_err()
+			&& let Some(fields) = input.as_object_mut()
+		{
+			fields.remove("branch");
+		}
 		wanted.input = Some(input);
 		wanted.assignee = Some(assignee.clone());
 		cx.check_parts(&mut wanted, &Clean::default()).await?;
@@ -297,7 +366,7 @@ impl ContractRunDoc {
 			None => format!("/roles/{}", step.role.as_ref().ok_or_else(invalid)?),
 		};
 		if !self.events.is_empty() {
-			available(
+			eligible(
 				cx,
 				who,
 				&root.item.originator,
@@ -343,7 +412,8 @@ impl ContractRunDoc {
 		});
 		let ask = if step.kind == StepKind::Decide {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
-			let body = AskBody::Question { text: step.name.clone(), choices: step.options.clone(), closed: true };
+			let body =
+				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
 			Some(cx.put_ask(&mut created, Party::Member(id), body, None).await?.id)
 		} else {
 			None
@@ -386,12 +456,12 @@ impl ContractRunDoc {
 		let tree = Query::default().is("root", root.item.id.as_str());
 		let below = cx.tx.keys_of::<ItemDoc>(tree).await?.len().saturating_sub(1);
 		let mut children = vec![];
-		for (i, order) in turn.new.iter().enumerate() {
+		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
 			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
 				return self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None).await;
 			}
-			let child = boxed(|| self.prepare(cx, who, root, outline, order)).await;
+			let child = boxed(|| self.prepare(cx, who, root, outline, &turn.new, i)).await;
 			match child {
 				Ok(child) => children.push(child),
 				Err(Fault::Refused(r)) if r.code.status() < 429 => {

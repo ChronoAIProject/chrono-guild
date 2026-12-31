@@ -43,6 +43,8 @@ Only a `built` version can have approval. Approving another version replaces the
 
 A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later. An exclusion applies in both directions, with the `apart` rule of the role that declared it. It covers fixed assignments from the start. In a department it covers the person or agent who holds or has answered the other role's order. Canceling someone else's step does not count as working on it.
 
+A fixed reviewer or check agent cannot hold **any** work role in this version, even if `never` names fewer roles.
+
 Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
 
 ## Run the work
@@ -51,21 +53,27 @@ Workspace members and connections with `workspace_read` see `contract.changed`. 
 
 A connected application can start work with the rights of the signed-in member. An agent can start a run with its own key or through its runtime. It needs both `work_perform` and `work_create`. A runtime with `work_create` can also start a run without an agent. It names itself in `Acting-As` and the member in `originator_subject`. A self-calling agent loses authority when its last key is removed. Reading the resulting run follows the work item's visibility rules even without `workspace_read`. Guild checks the starter's authority again before applying later turns. If the starter loses that authority, the current result stays in the history. The run ends with `reason` set to `"access_lost"`. Its `detail` says whether the starter lost membership or the right to give work.
 
-Approval checks all assignments for the person approving them. Starting checks every assignment again for the starter, including roles needed only in later turns. A fixed worker cannot also review or check their own work. Assign a decision to a named person. A named agent must be active and able to take work from the starter and the originator under its current `access`. An agent that must return values needs `expected_values` in `supports`. A check also needs `commands` there and the exact capability `command:<name>`. An agent that is temporarily silent keeps its assignment until it can take the work. Guild checks the assignment again before issuing each later order. If an assignment fails then, the run ends with `reason` set to `"order_refused"`. The history names the role or check, and no order from that turn goes out.
+Approval checks all assignments for the person approving them. Starting checks every assignment again for the starter, including roles needed only in later turns. Assign a decision to a named person. A named agent must be active and able to take work from the starter and the originator under its current `access`. An agent that must return values needs `expected_values` in `supports`. A check also needs `commands` there and the exact capability `command:<name>`. Guild checks the assignment again before issuing each later order. If a fixed agent is now paused or switched off, Guild issues the step and holds it with `capacity` until the agent is back. A temporarily silent agent also keeps its assignment. If the agent has been archived or has left, or the assignment no longer qualifies, the run ends with `reason` set to `"order_refused"`. The history names the role or check, and no order from that turn goes out.
 
 The root and every child have the same `originator`, the member who started the run or on whose behalf it was started. Each answer records its own authenticated actor. Guild refuses to start if the stored module is missing or its digest differs from `build.module_sha256`.
 
+Each step's `goal` gives its name, role and instructions, its position among orders of the same step in this turn, and the supplied inputs. It lists earlier orders it builds on and their status. Checks, reviews and decisions identify the result and its links. A decision question repeats the goal, including the failure message if the order failed. To fit 16,000 characters, Guild shortens the longest inputs first and points to the full values in `input.needs`. The briefing carries the earlier results.
+
 A decision stands alone. Finish every open order before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. In the outline, a `decide` step can name in `release` the one option that lets work go on, exactly as it appears in `options`. For every other answer the program must end the run as stopped. Without `release`, every answer requires that end. A signed-in person answers the question. To cancel the question, close its step instead of declining it. A failed decision also requires the program to stop. If it tries to continue or report success, the turn is invalid. A successful end adopts the latest successful work in answer order.
 
-A worker returns the declared values in `result.output.values`. A review or check names the exact result in `input.subject`. When a result gives a commit, the goal and `input.commit` give its full id. They also give the branch in the goal and `input.branch` if the worker returned `branch` or received one. Work that depends on a single such result gets the same details, even when the dependency names a decision or review of that result.
+A worker returns the declared values in `result.output.values`. A review or check names the exact result in `input.subject`. When a result gives a commit, the goal and `input.commit` give its full id. They also give the branch in the goal and `input.branch` if the worker returned `branch` or received one. If repeating a long branch would exceed the input limit, read it in full in `input.needs.branch`. Work that depends on a single such result gets the same details, even when the dependency names a decision or review of that result.
 
 A review lists a required boolean `approved` and optional text `findings` in `expected_values`. Return `true` for approval and `false` to request changes. A check goes to the agent approved for `input.check.run`. The agent returns `command`, `exit_code`, `duration_ms` and `output_sha256`. A timeout or nonzero exit never counts as a pass.
 
 For a review or check ordered for a commit, `commit` is also a required expected value. Guild refuses a different id even on a negative verdict. The order stays open for a corrected answer. For a check, `input.check.commit` also contains the requested id.
 
-A result above a spend limit waits for a decision. Accepting it delivers the original worker's answer. If a fixed assignee leaves, the step fails with `assignee_gone`. Guild cancels an unanswered decision question and stops the run without answering on behalf of the person. For other steps the program receives the failure. When a worker chosen from a department leaves or declines, the step returns to that department.
+A result above a spend limit waits for a decision. Accepting it delivers the original worker's answer. If a fixed assignee leaves or becomes a viewer, the step fails with `assignee_gone`. Guild cancels an unanswered decision question and stops the run without answering on behalf of the person. For other steps the program receives the failure. When a worker chosen from a department leaves or declines, the step returns to that department.
 
-The outline's step limit sets the run item's limit on children. Explicit workspace and department ceilings still apply. The count in `steps.ordered` includes End. Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
+For a department step, the [ordinary routing rules](coordination.md#assign) apply. If the leader is unavailable, lacks access, passes or misses the question, the escalation contact can choose a worker within the approved department and role. Only this routing choice passes to the contact. A review or decision stays with its approved assignee. To ask the same leader again, the contact sends `assignWorkItem` without an assignee. If nobody can be asked, Guild sends the usual `work_item.unrouted` notice.
+
+The outline's step limit counts only the orders the contract gives, including End. The steps are direct children of the run item. Parts a worker creates below a step keep the ordinary limits on children, descendants and depth. The run item's default descendant limit adds the outline's step limit to the ordinary allowance so parts leave room for later orders. Explicit workspace, department and item limits still apply.
+
+Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
 
 An example can show the assumed `choice` without a decision time (`at`).
 
@@ -284,7 +292,7 @@ The service also records delivery `facts` on each event.
 | Kind | Fields of the body |
 | --- | --- |
 | `started` | `version`, `module_sha256`, `logic_sha256` when the builder supplies it, `approval` as in `getContractVersion`, `needs`, `engine`, `limits` and `format` |
-| `event` | `order`, the number of the order that it answers, `event` and the delivery `facts`, with `reason` set to `assignee_gone` if a fixed assignee left |
+| `event` | `order`, the number of the order that it answers, `event` and the delivery `facts`, with `reason` set to `assignee_gone` if a fixed assignee left or became a viewer |
 | `turn` | `state`, `orders` and `fuel` |
 | `moved` | `from_version`, `to_version`, `by`, and for the new version `state`, `module_sha256`, `approval`, `engine`, `limits` and `format` |
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
@@ -296,7 +304,7 @@ The `reason` in an `ended` entry tells you why the run ended.
 | --- | --- |
 | `"contract"` | The program ordered a successful end or a stop. |
 | `"closed"` | The run item was closed. |
-| `"assignee_gone"` | The person assigned to an open decision left. |
+| `"assignee_gone"` | The person assigned to an open decision left or became a viewer. |
 | `"access_lost"` | The starter lost membership or permission to give work. |
 | `"order_refused"` | A later order could no longer be issued. |
 | `"invalid_turn"` | The program failed to return an allowed turn within its limits. |

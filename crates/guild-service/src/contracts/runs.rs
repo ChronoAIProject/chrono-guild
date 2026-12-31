@@ -122,6 +122,20 @@ impl Start {
 	}
 }
 
+// This part belongs to the author and can stay when the starter's
+// inputs or a worker's results are erased.
+pub(crate) fn instructions(name: &str, role: Option<&str>, outline: &Outline) -> String {
+	let mut goal = name.to_owned();
+	if let Some(role) = outline.roles.iter().find(|r| Some(r.name.as_str()) == role) {
+		goal.push_str(&format!("\n\nYour role: {}.", role.name));
+		if !role.about.is_empty() {
+			goal.push(' ');
+			goal.push_str(&role.about);
+		}
+	}
+	goal
+}
+
 pub(super) fn item(name: &str) -> CreateWorkItem {
 	CreateWorkItem {
 		title: name.into(),
@@ -432,7 +446,7 @@ impl ContractRunDoc {
 					ContractRunState::Stopped,
 					"assignee_gone",
 					None,
-					Some("The person assigned to this decision left the workspace."),
+					Some("The person assigned to this decision can no longer work here."),
 				)
 				.await;
 		}

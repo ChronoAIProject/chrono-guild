@@ -131,8 +131,21 @@ impl Cx<'_> {
 	/// Asks who should do the work. Settling calls this when nothing else holds it.
 	pub async fn ask_for_worker(&mut self, doc: &mut ItemDoc, router: Router) -> Result<(), Fault> {
 		// A replica that does not know this field yet may have dropped it.
+		let mut passed = None;
 		let open = |AskDoc { ask, .. }: AskDoc| {
-			(ask.state == AskState::Open && matches!(ask.body, AskBody::Routing { .. })).then_some(ask.id)
+			if !matches!(ask.body, AskBody::Routing { .. }) {
+				return None;
+			}
+			// A worker chosen by the contact may decline too. Keep that
+			// choice with the contact until they return it to the department.
+			if doc.item.step.is_some() {
+				passed = match (ask.state, ask.to) {
+					(AskState::Answered, Party::Member(_)) => ask.escalated_from.zip(ask.pass_reason),
+					(AskState::Canceled, agent @ Party::Agent(_)) => Some(agent).zip(ask.pass_reason),
+					_ => None,
+				};
+			}
+			(ask.state == AskState::Open).then_some(ask.id)
 		};
 		let asks = self.tx.sift(Query::default().is("item", doc.item.id.as_str()), open).await?;
 		if let Some(ask) = asks.into_iter().next() {
@@ -143,14 +156,20 @@ impl Cx<'_> {
 			Router::Department(id) => self.department(&id).await?.leader().cloned(),
 			Router::Coordinator(id) => Some(id),
 		};
-		let why = match &leader {
-			Some(id) => self.why_not_lead(doc, id).await?,
-			None => None,
+		let why = match (&leader, passed) {
+			(Some(id), Some((Party::Agent(was), why))) if id == &was => Some(why),
+			(Some(id), _) => self.why_not_lead(doc, id).await?,
+			_ => None,
 		};
 		let (to, instead_of) = match leader.map(Party::Agent) {
 			Some(leader) if why.is_none() => (leader, None),
-			_ if doc.item.step.is_some() => return Ok(()),
-			leader => (Party::Member(self.workspace().workspace.escalation_contact.clone()), leader.zip(why)),
+			leader => {
+				let contact = self.workspace().workspace.escalation_contact.clone();
+				if doc.item.step.is_some() && !self.works_here(&contact).await? {
+					return Ok(());
+				}
+				(Party::Member(contact), leader.zip(why))
+			}
 		};
 		let Back { declined_reason, unclaimed } = doc.back.clone().unwrap_or_default();
 		let ask = self.put_ask(doc, to, AskBody::Routing { declined_reason, unclaimed }, instead_of).await?;
@@ -166,6 +185,20 @@ impl Cx<'_> {
 			self.cancel(Some(doc), &mut ask).await?;
 		}
 		Ok(())
+	}
+
+	/// An assignment without a worker returns the routing choice to
+	/// the approved department. Only the person holding it may do so.
+	pub async fn can_return_step(&mut self, who: &Who, doc: &ItemDoc) -> Result<bool, Fault> {
+		let (Who::Member(person), Some(id)) = (who, &doc.route_ask) else { return Ok(false) };
+		if !self.app.contracts || doc.item.step.is_none() || doc.item.status != Status::Queued {
+			return Ok(false);
+		}
+		let ask = self.ask(id).await?.ask;
+		Ok(ask.state == AskState::Open
+			&& matches!(ask.body, AskBody::Routing { .. })
+			&& ask.to == Party::Member(person.id.clone())
+			&& self.step_department(&doc.item).await?.is_some_and(|dept| doc.item.assignee.as_ref() == Some(&dept)))
 	}
 
 	// A leader can name one member of a department. The approval still

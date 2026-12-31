@@ -895,7 +895,8 @@ impl Own {
 		if let Some(step) = &item.step
 			&& item.goal.starts_with(&step.name)
 		{
-			item.goal.clone_from(&step.name);
+			item.goal =
+				crate::contracts::runs::instructions(&step.name, step.role.as_deref(), &version.version.outline);
 		}
 		if author || self.did(&doc.run.started_by) {
 			item.input = None;
@@ -918,20 +919,27 @@ impl Own {
 			if let Some(link) = &mut item.step {
 				link.name = GONE.into();
 				link.role = None;
-				let ask =
-					link.number.checked_sub(1).and_then(|i| doc.steps.get(i as usize)).and_then(|s| s.ask.as_ref());
-				if let Some(id) = ask {
-					let mut ask = cx.ask(id).await?;
-					if let AskBody::Question { text, choices, .. } = &mut ask.ask.body {
-						*text = GONE.into();
+			}
+		}
+		// A decision repeats the goal, including the starter's inputs and
+		// possibly another worker's failure. Keep both copies in sync.
+		if let Some(link) = &item.step
+			&& let Some(id) =
+				link.number.checked_sub(1).and_then(|i| doc.steps.get(i as usize)).and_then(|s| s.ask.as_ref())
+		{
+			let question = cx.ask(id).await?;
+			change(cx, question, |doc| {
+				if let AskBody::Question { text, choices, .. } = &mut doc.ask.body {
+					text.clone_from(&item.goal);
+					if author {
 						choices.clear();
 					}
-					if let Some(Answer::Question { text }) = &mut ask.ask.answer {
-						*text = GONE.into();
-					}
-					cx.tx.put(&ask).await?;
 				}
-			}
+				if author && let Some(Answer::Question { text }) = &mut doc.ask.answer {
+					*text = GONE.into();
+				}
+			})
+			.await?;
 		}
 		let n = item.step.as_ref().map(|s| s.number).or(doc.adopted);
 		if let Some(step) = n.and_then(|n| n.checked_sub(1)).and_then(|n| doc.steps.get(n as usize))
@@ -1017,6 +1025,12 @@ impl Own {
 			self.forget_entry(cx, entry, &traces, &mut wrote).await?;
 		}
 		for ask in asks {
+			// The item pass may already have removed text from a decision.
+			let ask = if matches!(ask.ask.body, AskBody::Question { closed: true, .. }) {
+				cx.ask(&ask.ask.id).await?
+			} else {
+				ask
+			};
 			self.forget_ask(cx, ask, &traces).await?;
 		}
 		for comment in comments {

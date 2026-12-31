@@ -96,6 +96,8 @@ async fn unavailable_contract_calls_leave_no_work_history_audit_or_replay() -> O
 			calls.clear();
 		}
 		calls.extend([(Method::POST, format!("{run}/move"), Some(json!({"to_version":2})))]);
+		let detail =
+			if enabled { "Moving a contract run is not available yet." } else { "Contracts are switched off." };
 		for (method, url, body) in calls {
 			let mut request = http.request(method.clone(), &url).bearer_auth(token);
 			if method == Method::POST {
@@ -108,9 +110,7 @@ async fn unavailable_contract_calls_leave_no_work_history_audit_or_replay() -> O
 			assert_eq!(response.status(), 404, "{method} {url}");
 			let problem: Problem = serde_json::from_slice(&response.bytes().await?)?;
 			assert_eq!(problem.code, ErrorCode::NotFound);
-			assert!(!problem.detail.contains("Guild"));
-			assert!(problem.detail.starts_with("Contracts "), "{method} {url}");
-			assert_eq!(problem.detail.contains("switched off"), !enabled, "{method} {url}");
+			assert_eq!(problem.detail, detail, "{method} {url}");
 		}
 		assert_eq!(guild.snapshot(records).await?, before);
 		let created = owner.create_work_item(id, &task, &key).await?;

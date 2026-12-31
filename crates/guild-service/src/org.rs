@@ -455,6 +455,25 @@ impl Cx<'_> {
 			self.change_workspace().workspace.escalation_contact = successor;
 			workspace_changed(self, &["escalation_contact"]).await?;
 		}
+		if self.app.contracts {
+			// Close assigned steps before passing on questions. Nobody else
+			// can answer a decision in the approved member's place.
+			let id = person.id.as_str();
+			let why = "The person assigned to this step can no longer work here.";
+			let assigned = Query::default().is("assignee", id).is("open", 1);
+			let steps = self
+				.tx
+				.sift(assigned, |doc: ItemDoc| doc.item.step.is_some().then(|| crate::store::Doc::key(&doc)))
+				.await?;
+			self.take_away_all(steps, why).await?;
+			// A claim on an open department offer keeps the department as assignee.
+			for run in self.tx.find::<RunDoc>(Query::default().is("active_holder", id)).await? {
+				let item = self.item(&run.run.work_item_id).await?;
+				if item.item.step.is_some() {
+					self.interrupt(item, why).await?;
+				}
+			}
+		}
 		self.pass_on_asks_to(vec![person.id.to_string()], PassReason::Gone).await?;
 		let agents: Vec<AgentDoc> = self.tx.find(Query::default().is("owner", person.id.as_str())).await?;
 		let ids = agents.into_iter().map(|doc| doc.agent.id.to_string()).collect();

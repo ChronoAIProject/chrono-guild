@@ -669,9 +669,12 @@ impl Cx<'_> {
 		let due = doc.wake_ms.is_some_and(|wake| wake <= now);
 		let unclaimed_after = i64::from(self.limits(&doc.item).await?.max_unclaimed_seconds.unwrap_or(u32::MAX)) * 1000;
 		let runs_out = agents_only && !candidates.is_empty() || switched_off && holds == [Hold::Capacity];
-		// Without a coordinator nobody is asked, so whoever wants the work has to hear that it waits. People in a
-		// department are not asked one by one either. An agent that is only busy still takes the work later.
-		let unrouted = holds == [Hold::Unrouted] && led.is_none() && doc.route_ask.is_none();
+		let waits = holds.iter().any(|hold| matches!(hold, Hold::Blocked | Hold::NotBefore | Hold::Limit));
+		if let Some(router) = led.filter(|_| !waits && doc.route_ask.is_none()) {
+			self.ask_for_worker(doc, router).await?;
+		}
+		// If nobody could be asked, tell the originator after the usual wait.
+		let unrouted = holds == [Hold::Unrouted] && doc.route_ask.is_none();
 		let to_people = open_to_people(&doc.item, &candidates) && !busy;
 		let mut unheard = unrouted && !doc.unrouted_told || to_people && !doc.unclaimed_told;
 		// Agents get their whole time, also if only people were asked before them.
@@ -722,10 +725,6 @@ impl Cx<'_> {
 			let again = if offer { look_again } else { doc.wake_ms.unwrap_or(look_again) };
 			Some(if runs_out && unclaimed_until > now { unclaimed_until.min(again) } else { again })
 		};
-		let waits = holds.iter().any(|hold| matches!(hold, Hold::Blocked | Hold::NotBefore | Hold::Limit));
-		if let Some(router) = led.filter(|_| !waits && doc.route_ask.is_none()) {
-			self.ask_for_worker(doc, router).await?;
-		}
 		if !changed && wake == doc.wake_ms {
 			return Ok(());
 		}
@@ -893,16 +892,27 @@ impl Cx<'_> {
 	/// Each of these, and who has it. The one of the workspace is the first.
 	pub async fn all_limits(&mut self, item: &StoredItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
-		// The outline supplies the default size of its tree. Keep any explicit ceilings.
-		if item.contract.is_some() {
-			limits.max_children = limits.max_children.or(item.limits.max_children);
-			limits.max_descendants = limits.max_descendants.or(item.limits.max_children);
+		// Only the contract can add direct children here. Reserve room for
+		// its orders in addition to the ordinary budget for the whole tree.
+		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
+		if item.contract.is_some()
+			&& let Some(steps) = item.limits.max_children
+		{
+			limits.max_children.get_or_insert(steps);
+			limits.max_descendants =
+				limits.max_descendants.or_else(|| defaults.max_descendants.map(|n| n.saturating_add(steps)));
 		}
-		fill(&mut limits, &WorkspaceLimits::DEFAULTS.ceilings);
+		fill(&mut limits, &defaults);
 		let mut all = vec![(LimitOf::Workspace, limits)];
+		let here = &item.id;
 		let mut at = Some(item.clone());
 		while let Some(item) = at {
-			all.push((LimitOf::WorkItem(item.id.clone()), item.limits.clone()));
+			let mut own = item.limits;
+			if item.contract.is_some() && &item.id != here {
+				// A worker splitting a step keeps the ordinary per-parent limit.
+				own.max_children = None;
+			}
+			all.push((LimitOf::WorkItem(item.id.clone()), own));
 			if let Some(id) = &item.department_id {
 				all.push((LimitOf::Department(id.clone()), self.department(id).await?.department.limits));
 			}
@@ -2008,6 +2018,13 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let wanted: Assign = cx.body()?;
 	let mut doc = cx.visible_item(&who).await?;
+	if wanted.assignee.is_none() && cx.can_return_step(&who, &doc).await? {
+		// Keep the approved role and the original giver's access restrictions.
+		cx.need_person()?;
+		doc.back = None;
+		cx.go(&mut doc, Cause::Reassign, Some(wanted.note)).await?;
+		return cx.item_reply(200, &who, &doc.item.id).await;
+	}
 	cx.may_plan(&who, &doc).await?;
 	if doc.item.contract.is_some() || doc.item.step.is_some() {
 		return Err(refuse(ErrorCode::InvalidState, "A contract controls this assignment."));

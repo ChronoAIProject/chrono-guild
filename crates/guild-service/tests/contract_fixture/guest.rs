@@ -21,10 +21,18 @@ fn issue(phase: u64, orders: Vec<Order>) -> u64 {
 	((bytes.len() as u64) << 32) | u64::from(input())
 }
 
+fn mode(needs: &Needs) -> i64 {
+	match needs.values[0] {
+		Val::Number(number) => number,
+		Val::Flag(_) => 3,
+		_ => unreachable!(),
+	}
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn start(bytes: u32) -> u64 {
 	let needs = decode_start(&read(bytes)).unwrap();
-	let Val::Number(mut number) = needs.values[0] else { unreachable!() };
+	let mut number = mode(&needs);
 	if number == -1 {
 		loop {
 			std::hint::spin_loop()
@@ -39,7 +47,7 @@ pub extern "C" fn start(bytes: u32) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn next(bytes: u32) -> u64 {
 	let (needs, state, event) = decode_next(&read(bytes)).unwrap();
-	let Val::Number(mode) = needs.values[0] else { unreachable!() };
+	let mode = mode(&needs);
 	let done = |q| issue(4, vec![Order::End { outcome: Outcome::Done, of: Some(OrderNo(q)) }]);
 	let stop = || issue(4, vec![Order::End { outcome: Outcome::Stopped, of: None }]);
 	let ask = |q| issue(3, vec![Order::Decide { step: Step(4), role: Role(3), of: OrderNo(q) }]);
@@ -55,6 +63,10 @@ pub extern "C" fn next(bytes: u32) -> u64 {
 		2 if mode == 9 => done(event.order.0),
 		1 if mode == 4 || mode == 5 || mode == 7 => ask(event.order.0),
 		1 if event.order.0 > 1 => ask(event.order.0),
+		1 if mode == 10 => {
+			let review = || Order::Review { step: Step(3), role: Role(2), of: event.order };
+			issue(2, vec![review(), review()])
+		}
 		1 | 7 => issue(
 			if mode == 5 { 10 } else { 2 },
 			vec![
@@ -69,7 +81,11 @@ pub extern "C" fn next(bytes: u32) -> u64 {
 		5 if matches!(event.what, What::Checked { passed: true, .. } | What::Reviewed { approved: true, .. }) => ask(1),
 		5 | 6 => issue(
 			1,
-			vec![Order::Work { step: Step(1), role: Role(1), after: vec![OrderNo(1), OrderNo(2), OrderNo(3)] }],
+			vec![Order::Work {
+				step: Step(if mode == 10 { 2 } else { 1 }),
+				role: Role(1),
+				after: vec![OrderNo(1), OrderNo(2), OrderNo(3)],
+			}],
 		),
 		3 if mode == 7 && matches!(event.what, What::Failed) => done(1),
 		3 if mode == 5 && matches!(event.what, What::Decided { choice: 1, .. }) => {

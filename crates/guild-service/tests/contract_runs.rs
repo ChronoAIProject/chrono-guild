@@ -493,7 +493,18 @@ async fn reviews_of_text_need_only_a_verdict() -> Outcome {
 	assert_eq!(items[2].expected_values[1].name, "findings");
 	assert!(!items[2].expected_values[1].required);
 	assert_eq!(items[2].expected_values[0].name, "approved");
-	assert_eq!(items[2].goal, "Review");
+	assert_eq!(
+		items[2].goal,
+		"Review\n\nYour role: reader. Review\n\nWhat this run is for:\npart: 1\ntopic: A private subject\n\nAbout the result of order 1, Draft."
+	);
+	assert_eq!(
+		items[2].expected_values[0].description,
+		"True if the work can go on as it is. False if something has to change first."
+	);
+	assert_eq!(
+		items[2].expected_values[1].description,
+		"What has to change, one point after the other, so that the next worker can act on it without asking."
+	);
 	let reader = office.worker(1);
 	let review = take(&reader, &items[2]).await?;
 	reader.submit_run(&review, &submit(json!({"approved":true})), &random()).await?;
