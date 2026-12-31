@@ -654,19 +654,22 @@ async fn on_failure_end_keeps_the_report_when_a_limit_ends_the_run() -> Outcome 
 				worker.heartbeat_run(&run, &Heartbeat { usage, ..Default::default() }).await?;
 			}
 			RunState::Released => {
-				let release = Release { reason: String::new(), counts: false, continuation: None, usage };
+				let release = Release { reason: "Stopping".into(), counts: false, continuation: None, usage };
 				worker.release_run(&run, &release, &random()).await?;
 			}
 			RunState::Failed => {
 				let failure = Failure { code: "lost".into(), message: "No result".into() };
-				worker.fail_run(&run, &Fail { failure, retryable: true, usage }, &random()).await?;
+				let fail = Fail { failure: failure.clone(), retryable: true, usage };
+				assert_eq!(worker.fail_run(&run, &fail, &random()).await?.failure, Some(failure));
 			}
 			_ => unreachable!(),
 		}
 		failed_for_good(&office, &child, &run, state).await?;
-		if state != RunState::Failed {
-			let history = person.list_work_item_history(id, &child.id, &PageQuery::default()).await?;
-			assert!(history.items.last().unwrap().note.as_deref().unwrap().contains("spend_per_root"));
+		let history = person.list_work_item_history(id, &child.id, &PageQuery::default()).await?;
+		let note = history.items.last().unwrap().note.as_deref().unwrap_or_default();
+		assert!(note.contains("spend_per_root"), "{state:?} stopped without the limit in history");
+		if state == RunState::Released {
+			assert!(note.contains("Stopping"));
 		}
 		assert_eq!(person.get_run(id, &run.run_id).await?.usage.spend_micros, Some(100));
 		assert_eq!(person.get_work_item(id, root.id.as_str()).await?.holds, [Hold::Limit], "{state:?}");
