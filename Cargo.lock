@@ -1160,6 +1160,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "guild-contract-kit"
+version = "0.1.0"
+
+[[package]]
 name = "guild-examples"
 version = "0.1.0"
 dependencies = [

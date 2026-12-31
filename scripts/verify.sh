@@ -1,5 +1,5 @@
 #!/bin/sh
-# Check the same library that guild-service builds. Verus supplies its own vstd and Z3.
+# Verus supplies its own vstd and Z3.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -30,9 +30,15 @@ if [ "${1:-}" = "--install-verus" ]; then
     exit 0
 fi
 
-"$work/verus-$platform/verus" --crate-type lib --crate-name guild_rules --edition 2024 \
-	--no-cheating --output-json crates/guild-rules/src/lib.rs >"$work/results.json"
-python3 scripts/check_proofs.py "$work/results.json"
+for crate in guild-rules guild-contract-kit; do
+	echo "$crate"
+	"$work/verus-$platform/verus" --crate-type lib --crate-name "$(echo "$crate" | tr - _)" --edition 2024 \
+		--no-cheating --output-json "crates/$crate/src/lib.rs" >"$work/results.json"
+	python3 scripts/check_proofs.py "$crate" "$work/results.json"
+done
+
+rustup target add wasm32-unknown-unknown
+cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
 
 # Use the very same verifier and checksum for the generated logical crate.
 if [ "${1:-}" = "--contracts" ]; then
