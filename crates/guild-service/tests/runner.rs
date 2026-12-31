@@ -310,25 +310,28 @@ impl Setup {
 
 	async fn commands(table: &str) -> Outcome<Self> {
 		let mut setup = Self::new().await?;
-		setup.environment.push(("OUTPUT", setup.folder.display().to_string()));
-		setup
-			.again(|settings| {
-				settings.replace("program = \"claude\"", "program = \"commands\"").replacen(
-					"at_once = 2",
-					&format!("at_once = 2\n{table}"),
-					1,
-				)
-			})
-			.await?;
-		let office = &setup.office;
+		setup.use_commands(table).await?;
+		Ok(setup)
+	}
+
+	async fn use_commands(&mut self, table: &str) -> Outcome {
+		self.environment.push(("OUTPUT", self.folder.display().to_string()));
+		self.again(|settings| {
+			settings.replace("program = \"claude\"", "program = \"commands\"").replacen(
+				"at_once = 2",
+				&format!("at_once = 2\n{table}"),
+				1,
+			)
+		})
+		.await?;
+		let office = &self.office;
 		until("the agent takes checks", 20, async || {
 			let agent =
 				office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
 			Ok((agent.supports == [EXPECTED_VALUES, "commands"] && agent.takes_work && agent.model.is_none())
 				.then_some(()))
 		})
-		.await?;
-		Ok(setup)
+		.await
 	}
 
 	async fn give_check(&self, check: Value) -> Outcome<WorkItem> {
@@ -411,8 +414,16 @@ impl Setup {
 	async fn said(&self, item: &WorkItemId) -> Outcome<Vec<String>> {
 		let Some(run) = self.runs(item).await?.pop() else { return Ok(vec![]) };
 		let workspace = &self.office.workspace.id;
-		let page = self.office.person.list_run_log(workspace, &run.id, &Default::default()).await?;
-		Ok(page.items.into_iter().map(|entry| entry.text).collect())
+		let mut query = LogQuery { after: None, limit: Some(500) };
+		let mut lines = vec![];
+		loop {
+			let page = self.office.person.list_run_log(workspace, &run.id, &query).await?;
+			lines.extend(page.items.into_iter().map(|entry| entry.text));
+			if !page.more {
+				return Ok(lines);
+			}
+			query.after = Some(page.through);
+		}
 	}
 
 	/// The file about the only run that the runner has.
@@ -685,6 +696,50 @@ run = ["sh", "-c", "printf ok; printf err >&2"]"#,
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn commands_report_an_exit_before_the_first_commit() -> Outcome {
+	use guild_client::contract::confirmation::body_digest;
+
+	let script = "git init -q && printf done; exit 128";
+	let table = format!("[agents.commands.init]\ncheckout = \"command\"\nrun = [\"sh\", \"-c\", \"{script}\"]");
+	let setup = Setup::commands(&table).await?;
+	let item = setup.give_check(json!({"run":"init"})).await?;
+	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Submitted);
+	let report = values(&setup.reach(&item.id, Status::Completed, 20).await?);
+	assert_eq!(report["exit_code"], 128);
+	assert_eq!(report["timed_out"], false);
+	assert!(report["duration_ms"].is_u64());
+	assert_eq!(report["argv_sha256"], body_digest(format!("sh\0-c\0{script}\0").as_bytes()));
+	assert_eq!(report["output_bytes"], 4);
+	assert_eq!(report["output_sha256"], body_digest(b"done"));
+	assert!(report.get("commit").is_none());
+	assert_eq!(setup.said(&item.id).await?, ["done", "The runner could not read HEAD after the command ended."]);
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_report_an_exit_when_another_user_owns_the_checkout() -> Outcome {
+	let mut setup = Setup::commands(
+		r#"[agents.commands.test]
+checkout = "command"
+folder = "repository"
+run = ["true"]"#,
+	)
+	.await?;
+	let id = git(&setup.repository(), &["rev-parse", "HEAD"]);
+	setup.environment.push(("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1".into()));
+	setup.again(|s| without(&s, &["repository"])).await?;
+	let item = setup.give_check(json!({"run":"test","commit":id})).await?;
+	assert_eq!(setup.first_end(&item.id).await?.state, RunState::Submitted);
+	let report = values(&setup.reach(&item.id, Status::Completed, 20).await?);
+	assert_eq!(report["exit_code"], 0);
+	assert!(report.get("commit").is_none());
+	assert_eq!(setup.said(&item.id).await?, ["The runner could not read HEAD after the command ended."]);
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commands_keep_the_spelling_of_numbers() -> Outcome {
 	let setup = Setup::commands(
 		r#"[agents.commands.numbers]
@@ -772,6 +827,36 @@ run = ["sh", "-ec", 'test ! -d busy; git checkout -q --detach "$CHECK_COMMIT"']"
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn commands_refuse_a_clone_in_a_kept_runner_checkout() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let repo = setup.repository();
+	fs::write(repo.join("README.md"), "Next\n")?;
+	git(&repo, &["commit", "-am", "Next"]);
+	let folder = setup.folder.join("build");
+	git(&repo, &["clone", "-q", ".", folder.to_str().unwrap()]);
+	git(&folder, &["checkout", "-q", "--detach", "HEAD^"]);
+	fs::write(folder.join(".git/info/attributes"), "README.md filter=mark\n")?;
+	git(&folder, &["config", "filter.mark.smudge", "touch mark; cat"]);
+	setup
+		.use_commands(
+			r#"[agents.commands.build]
+folder = "build"
+run = ["touch", "started"]"#,
+		)
+		.await?;
+	let item = setup.give_check(json!({"run":"build"})).await?;
+	let run = setup.first_end(&item.id).await?;
+	assert!(!folder.join("mark").exists());
+	assert!(!folder.join("started").exists());
+	let failure = run.failure.unwrap();
+	assert_eq!(failure.code, "program_failed");
+	assert_eq!(failure.message, "The folder is not a working copy of the agent's repository");
+	assert_eq!(setup.read(&item.id).await?.status, Status::Failed);
+	assert_eq!(setup.runs(&item.id).await?.len(), 1);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commands_reuse_a_folder_the_runner_checks_out() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let folder = setup.folder.join("build");
@@ -779,15 +864,7 @@ async fn commands_reuse_a_folder_the_runner_checks_out() -> Outcome {
 	let table = r#"[agents.commands.build]
 folder = "build"
 run = ["sh", "-ec", 'test "$(git rev-parse HEAD)" = "$CHECK_COMMIT"; echo "$CHECK_COMMIT" >> cache']"#;
-	setup
-		.again(|s| {
-			s.replace("program = \"claude\"", "program = \"commands\"").replacen(
-				"at_once = 2",
-				&format!("at_once = 2\n{table}"),
-				1,
-			)
-		})
-		.await?;
+	setup.use_commands(table).await?;
 	let repo = setup.repository();
 	let mut cache = String::new();
 	for _ in 0..2 {
@@ -831,10 +908,25 @@ run = ["./missing"]"#,
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn commands_log_a_burst_of_short_lines_in_order() -> Outcome {
+	let setup = Setup::commands(
+		r#"[agents.commands.lines]
+run = ["seq", "1", "2000"]"#,
+	)
+	.await?;
+	let item = setup.give_check(json!({"run":"lines"})).await?;
+	setup.reach(&item.id, Status::Completed, 30).await?;
+	let lines = setup.said(&item.id).await?;
+	assert_eq!(lines.len(), 2000);
+	assert!(lines.into_iter().eq((1..=2000).map(|n| n.to_string())));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commands_keep_draining_when_the_log_waits() -> Outcome {
 	let setup = Setup::commands(
 		r#"[agents.commands.flood]
-run = ["sh", "-c", "echo Begun; sleep 1; head -c 1048576 /dev/zero"]
+run = ["sh", "-c", "echo Begun; sleep 1; seq 1 20000; head -c 1048576 /dev/zero"]
 timeout_seconds = 3"#,
 	)
 	.await?;
@@ -845,7 +937,16 @@ timeout_seconds = 3"#,
 	setup.line.hold(Stall::Nothing);
 	let report = values(&setup.reach(&item.id, Status::Completed, 20).await?);
 	assert_eq!(report["timed_out"], false);
-	assert_eq!(report["output_bytes"], 1048582);
+	let mut raw = String::from("Begun\n");
+	for i in 1..=20000 {
+		raw.push_str(&format!("{i}\n"));
+	}
+	let mut bytes = raw.into_bytes();
+	bytes.resize(bytes.len() + 1048576, 0);
+	assert_eq!(report["output_bytes"], bytes.len());
+	assert_eq!(report["output_sha256"], guild_client::contract::confirmation::body_digest(&bytes));
+	let lines = setup.said(&item.id).await?;
+	assert_eq!(lines.last().unwrap(), "The rest of the output is not in this log. The report counts all of it.");
 	setup.clean().await
 }
 

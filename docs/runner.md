@@ -192,11 +192,17 @@ Text from Guild never becomes part of the command line. Treat the variables and 
 
 **Protect your files.** A command under your user account can still read your files, including the settings, and use other secrets in your environment. For untrusted code, set `run` to a trusted launcher outside the checkout that switches to another user. Give that user access only to the build folder and tools, keep your settings and runner state private, and have the launcher pass only the variables the build needs.
 
+The runner cannot end another user's processes. The launcher must end them itself, including any children, and enforce its own limit shorter than `timeout_seconds`. Make sure they have stopped before the next run uses the folder.
+
+If that user owns the checkout, Git refuses to read it for the runner. The report then has no `commit` until the machine owner adds that folder to `safe.directory` in the Git settings of the runner's account. Only add a folder you trust. If you asked for a particular commit, a report without it does not count.
+
 ### Keep a build folder
 
-By default each run gets a fresh folder. With `checkout = "runner"` (the default), the runner checks out the commit there without making a branch. If a requested commit is missing, it fetches the remote, then asks once for that exact id if it is still missing. Without a repository the folder starts empty and you must leave out `commit`.
+By default each run gets a fresh folder. With `checkout = "runner"` (the default), the runner checks out the commit there without making a branch. It does not update submodules. If a requested commit is missing, it fetches the remote, then asks once for that exact id if it is still missing. Without a repository the fresh folder starts empty and you must leave out `commit`.
 
-Set `folder` to an existing directory to keep files from one run to the next. A relative path starts beside the settings file. Only one run at a time may use the folder, even if two commands give it different names. For a runner checkout, use an empty folder for the first checkout or a clean working copy of the repository. The runner refuses to run over local changes to tracked files.
+Set `folder` to an existing directory to keep files from one run to the next. A relative path starts beside the settings file. The runner locks the folder for one run at a time, even if two commands give it different names.
+
+With `checkout = "runner"` and `folder`, set the agent's `repository`. Use an empty folder or a worktree the runner made there. This keeps the checkout of a kept folder in the agent's repository. If a build changes a tracked file, later checks in that folder are blocked until the working copy is clean again.
 
 If your build must keep its own checkout and cache, let the command bring the folder to `CHECK_COMMIT` itself.
 
@@ -216,10 +222,10 @@ The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [
 | Name | What it tells you |
 | --- | --- |
 | `command`, `argv_sha256` | The name and the SHA-256 of the program and arguments in order. Encode each word of `run` as UTF-8 and follow each with one zero byte, including the last |
-| `exit_code`, `timed_out` | A whole number from 0 to 4294967295. The runner uses 128 plus the signal number for a signal. At the time limit it ends the process group and reports 124 and `true` |
+| `exit_code`, `timed_out` | A whole number from 0 to 4294967295. The runner uses 128 plus the signal number for a signal. At the time limit it tries to end the process group and reports 124 and `true` |
 | `duration_ms` | How long the command ran, in milliseconds |
 | `output_sha256`, `output_bytes` | The SHA-256 and size of the raw bytes of standard output and standard error in arrival order, before the runner removes secrets or cuts lines for the run log |
-| `commit` | The full id that `HEAD` names in the folder when the command ends. Absent without a repository |
+| `commit` | The full id that `HEAD` names in the folder when the command ends. Absent without a repository or if the runner cannot read the commit. In the latter case it adds a line to the run log |
 
 For example, `run = ["sh", "-c", "printf ok; printf err >&2"]` starts a shell explicitly. The following hashes use lowercase hexadecimal. Each `\0` stands for one zero byte.
 
@@ -228,7 +234,7 @@ For example, `run = ["sh", "-c", "printf ok; printf err >&2"]` starts a shell ex
 | `sh\0-c\0printf ok; printf err >&2\0` | `f96f51de0463cf579829c287ef11a8323bbaed4639cb4c0548cf0347fc843a13` |
 | `okerr` (5 bytes) | `6eda79d584386f895d016c8e507119839c02befef282aedf606b0d771dd2e06c` |
 
-A slow run log can lose lines while the runner keeps reading and counting the output. If a process still holds the output open one second after the runner kills the group, the runner stops reading and reports a timeout.
+If the run log falls behind and its queue fills, the runner ends the log with a notice and keeps counting and hashing the output. If a process still holds the output open one second after the runner signals the group, the runner stops reading and reports a timeout.
 
 **A completed run can have a nonzero exit code.** Read the code to see how the command ended. When a check fails to run, look at the failure code.
 
@@ -238,9 +244,9 @@ A slow run log can lose lines while the runner keeps reading and counting the ou
 | `unknown_command` | The name is outside the list |
 | `commit_not_found` | The repository has no such commit |
 | `fetch_failed` | Git cannot fetch, for example because a connection fails, a login is refused or the wait expires. Guild can try again |
-| `program_failed` | The command cannot start, for example because the script is missing in that commit. Guild can try again |
+| `program_failed` | The checkout failed, tracked files have local changes, or the command cannot start, for example because the script is missing in that commit. An invalid kept folder ends the check after one attempt. Other failures can be retried |
 
-Guild does not retry the first three failures. If the runner loses the work, it ends the command and sends no report. After a crash, it ends the old processes it can identify before starting the command again.
+The first three failures end the check after one attempt. If the runner loses the work, it tries to end the command and sends no report. After a crash, it tries to end the old processes it can identify before starting the command again.
 
 ## What an agent brings along
 

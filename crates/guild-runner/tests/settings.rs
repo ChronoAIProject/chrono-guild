@@ -97,9 +97,14 @@ fn the_check_says_what_personal_settings_bring_in() {
 	assert!(said.contains("Codex finds no sign-in in ") && said.contains("codex/auth.json"), "{said}");
 }
 
+fn command_settings() -> String {
+	let (agent, _) = GOOD.split_once("program = ").unwrap();
+	format!("{agent}program = \"commands\"\n")
+}
+
 #[test]
 fn commands_belong_to_one_agent_and_take_no_model_settings() {
-	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let settings = command_settings();
 	let table = r#"
 [agents.commands.full-tests]
 run = ["echo", "all"]
@@ -141,7 +146,7 @@ timeout_seconds = 86400
 
 #[test]
 fn a_commands_agent_needs_a_command() {
-	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let settings = command_settings();
 	for args in [&["--check"][..], &[]] {
 		let (works, said) = start("empty", &settings, args);
 		assert!(!works && said.contains("at least one command"), "{said}");
@@ -149,8 +154,20 @@ fn a_commands_agent_needs_a_command() {
 }
 
 #[test]
+fn a_kept_runner_checkout_needs_a_repository() {
+	let settings = command_settings();
+	let table = "[agents.commands.test]\nrun = [\"echo\"]\nfolder = \".\"\n";
+	for checkout in ["checkout = \"runner\"", ""] {
+		for args in [&["--check"][..], &[]] {
+			let (works, said) = start("needs-repository", &format!("{settings}{table}{checkout}"), args);
+			assert!(!works && said.contains("Set `repository`") && said.contains("test"), "{said}");
+		}
+	}
+}
+
+#[test]
 fn a_check_looks_for_a_relative_program_in_the_command_folder() {
-	let settings = GOOD.replace("\"codex\"", "\"commands\"");
+	let settings = command_settings();
 	let table = "[agents.commands.test]\nrun = [\"../../scripts/check.sh\"]\ntimeout_seconds = 28800\n";
 	let (works, said) = check("empty-folder", &format!("{settings}{table}"));
 	assert!(works && said.contains("not an executable file"), "{said}");
@@ -158,8 +175,9 @@ fn a_check_looks_for_a_relative_program_in_the_command_folder() {
 		"[agents.commands.test]\nrun = [\"./check.sh\"]\nfolder = \"{}/../../scripts\"\ntimeout_seconds = 28800",
 		env!("CARGO_MANIFEST_DIR")
 	);
-	for checkout in ["runner", "command"] {
-		let (works, said) = check("kept-folder", &format!("{settings}{table}\ncheckout = \"{checkout}\""));
+	let repository = format!("repository = \"{}/../..\"\n", env!("CARGO_MANIFEST_DIR"));
+	for (checkout, repo) in [("runner", repository.as_str()), ("command", "")] {
+		let (works, said) = check("kept-folder", &format!("{settings}{repo}{table}\ncheckout = \"{checkout}\""));
 		assert!(works && said.contains("runs `./check.sh`"), "{said}");
 	}
 	let (works, _) = check("unknown-checkout", &format!("{settings}{table}\ncheckout = \"other\""));

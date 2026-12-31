@@ -21,14 +21,16 @@ use tokio::{
 	time::Instant,
 };
 
-use super::{End, LONGEST_TEXT, Sent, Working, over, stop};
+use super::{End, LONGEST_TEXT, MOST_LINES, Sent, Working, over, stop};
 use crate::{
 	guild::random,
 	process::{COMMAND_TAG, Mark},
 	program::without_guild,
 	settings::{Checkout, Failure, command_name},
-	worktree::{FetchFailed, Worktree},
+	worktree::{FetchFailed, Worktree, WrongFolder},
 };
+
+const READ_SIZE: usize = 16 * 1024;
 
 struct Check {
 	name: String,
@@ -170,8 +172,11 @@ impl Working<'_> {
 		};
 		let path = command.folder.as_ref().unwrap_or(&self.worktree.path);
 		let own_checkout = command.checkout == Checkout::Command;
-		let repository =
-			self.agent.repository.as_deref().or_else(|| path.join(".git").exists().then_some(path.as_path()));
+		let repository = self
+			.agent
+			.repository
+			.as_deref()
+			.or_else(|| (own_checkout && path.join(".git").exists()).then_some(path.as_path()));
 		if !own_checkout && check.commit.is_some() && repository.is_none() {
 			return self.fail_check("not_a_check", "A commit needs a repository.", false).await;
 		}
@@ -195,13 +200,21 @@ impl Working<'_> {
 		if check.commit.is_some() && target.is_none() {
 			return self.fail_check("commit_not_found", "The repository has no such commit.", false).await;
 		}
-		if !own_checkout {
-			tree.checkout(target.as_deref()).await?;
-		} else if command.folder.is_none() {
-			// The command owns any Git metadata it creates in this temporary folder.
-			self.worktree = Worktree::new(tree.path.clone(), None, self.item.id.as_str());
-			tokio::fs::create_dir_all(&tree.path).await?;
-		}
+		let copy = if own_checkout {
+			if command.folder.is_none() {
+				// The command owns any Git metadata it creates in this temporary folder.
+				self.worktree = Worktree::new(tree.path.clone(), None, self.item.id.as_str());
+				tokio::fs::create_dir_all(&tree.path).await?;
+			}
+			None
+		} else {
+			match tree.checkout(target.as_deref(), command.folder.is_some()).await {
+				Err(error) if error.is::<WrongFolder>() => {
+					return self.fail_check("program_failed", &error.to_string(), false).await;
+				}
+				result => result?,
+			}
+		};
 		tokio::select! {
 			biased;
 			end = &mut lost => return Ok(end),
@@ -224,7 +237,8 @@ impl Working<'_> {
 				let _ = kill_process_group(group, Signal::KILL);
 			}
 		};
-		let (lines, mut pending) = mpsc::channel(256);
+		// Even a buffer of nothing but newlines fits before the sender gets a turn.
+		let (lines, mut pending) = mpsc::channel(READ_SIZE);
 		let mut captured = Output::default();
 		let execute = async {
 			self.lease.program(mark.clone()).await?;
@@ -251,6 +265,10 @@ impl Working<'_> {
 				() = self.log_lines(&mut pending) => unreachable!(),
 			};
 			while let Ok(line) = pending.try_recv() {
+				if self.lines.len() == MOST_LINES {
+					captured.truncated = true;
+					break;
+				}
 				self.line(LogKind::Notice, &line, None);
 			}
 			Ok::<_, Failure>(result)
@@ -276,8 +294,15 @@ impl Working<'_> {
 			Ok(result) => result?,
 		};
 		let ((status, duration), drained) = result;
-		let commit = tree.head().await?;
+		let commit = tree.head(copy.as_ref()).await.unwrap_or_else(|_| {
+			self.queue(LogKind::Notice, "The runner could not read HEAD after the command ended.".into(), None);
+			None
+		});
 		drop(lock);
+		if captured.truncated {
+			let notice = "The rest of the output is not in this log. The report counts all of it.";
+			self.queue(LogKind::Notice, notice.into(), None);
+		}
 		let code = captured.complete(&mut output, status.filter(|_| drained), duration, commit);
 		let finish = async {
 			self.send_lines().await;
@@ -305,7 +330,7 @@ impl Working<'_> {
 		loop {
 			tokio::select! {
 				_ = flush.tick(), if !self.lines.is_empty() => self.send_lines().await,
-				Some(line) = pending.recv() => self.line(LogKind::Notice, &line, None),
+				Some(line) = pending.recv(), if self.lines.len() < MOST_LINES => self.line(LogKind::Notice, &line, None),
 				else => std::future::pending().await,
 			}
 		}
@@ -316,6 +341,7 @@ impl Working<'_> {
 struct Output {
 	hash: Sha256,
 	bytes: u64,
+	truncated: bool,
 }
 
 impl Output {
@@ -342,13 +368,12 @@ impl Output {
 		lines: mpsc::Sender<String>,
 		killed: oneshot::Receiver<()>,
 	) -> io::Result<bool> {
-		let mut buffer = [0; 16384];
+		let mut buffer = [0; READ_SIZE];
 		let mut line = Vec::new();
-		let mut logging = true;
-		let send = |line: &[u8], logging: &mut bool| {
+		let send = |line: &[u8], truncated: &mut bool| {
 			// A gap might hide the beginning of a private key. Stop logging after the first dropped line.
-			if *logging && !line.is_empty() {
-				*logging = lines.try_send(String::from_utf8_lossy(line).into_owned()).is_ok();
+			if !*truncated && !line.is_empty() {
+				*truncated = lines.try_send(String::from_utf8_lossy(line).into_owned()).is_err();
 			}
 		};
 		let close = async {
@@ -363,21 +388,22 @@ impl Output {
 				n = read.read(&mut buffer) => n?,
 			};
 			if n == 0 {
-				send(&line, &mut logging);
+				send(&line, &mut self.truncated);
 				return Ok(true);
 			}
 			self.hash.update(&buffer[..n]);
 			self.bytes += n as u64;
-			if logging {
+			if !self.truncated {
 				for piece in buffer[..n].split_inclusive(|c| *c == b'\n') {
 					let rest = (4 * LONGEST_TEXT).saturating_sub(line.len());
 					line.extend_from_slice(&piece[..piece.len().min(rest)]);
 					if piece.ends_with(b"\n") {
-						send(&line, &mut logging);
+						send(&line, &mut self.truncated);
 						line.clear();
 					}
 				}
 			}
+			tokio::task::yield_now().await;
 		}
 	}
 }
@@ -398,6 +424,7 @@ mod tests {
 		drop(write);
 		let mut captured = Output::default();
 		assert!(captured.read(read, lines, killed).await.unwrap());
+		assert!(captured.truncated);
 		assert_eq!(pending.recv().await.unwrap(), "first\n");
 		assert!(pending.recv().await.is_none());
 		let mut output = json!({"values":{}});
