@@ -546,6 +546,11 @@ impl ItemDoc {
 		self.paused_run.as_ref().filter(|_| paused)
 	}
 
+	pub fn has_continuation(&self) -> bool {
+		let holder = self.item.assignee.as_ref().map(assignee_id);
+		holder.and_then(|id| self.continuations.get(id)).is_some_and(|saved| !saved.is_empty())
+	}
+
 	/// Whose queue it is in. A department also limits work that it gave to one agent. Work for a role is also in the
 	/// queue of the workspace, which says that there is some.
 	pub fn queued_for(&self) -> BTreeSet<&str> {

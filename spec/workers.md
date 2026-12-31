@@ -224,7 +224,7 @@ Heartbeats also carry progress and usage. Usage is the total for the run so far 
 
 ## Finish
 
-Exactly one of these ends a run from the worker's side. The table shows the default policy. With [`on_failure` set to `end`](coordination.md#failures), a release or failure closes the item as `failed`, even for a planned shutdown. A hand-off gets `invalid_state` and leaves the run active. To resume a pause, the same holder needs a nonempty `continuation` saved with a heartbeat or `pauseRun`. Without it the work fails when the wait ends.
+Exactly one of these ends a run from the worker's side. The table shows the default policy. With [`on_failure` set to `end`](coordination.md#failures), a release or failure closes the item as `failed`, even for a planned shutdown. A hand-off gets `invalid_state` and leaves the run active. The first claim reserves the work for that holder, even for an open department or role. To resume a pause, the holder needs a nonempty `continuation` saved with a heartbeat or `pauseRun`. Without it the work fails when the wait ends. A request for changes after submission lets only the submitter claim the revision, with any saved continuation.
 
 | Call | When | The work item becomes |
 | --- | --- | --- |

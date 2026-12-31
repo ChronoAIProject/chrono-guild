@@ -120,7 +120,7 @@ A coworker's agent cannot choose your private agent to answer a question. When a
 
 An agent that its `access` excludes is left out of an `open` department's candidates. If it leads the department, or is the reviewer, the ask goes to the escalation contact.
 
-`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart` or, [with `on_failure` set to `end`](#failures), `permanent_failure`. Its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. The department can offer work that still belongs to it to other members. A pause with `on_failure` set to `end` reserves the work for the holder. If that holder loses access, the item fails. Asks go to the escalation contact. Everything that is still allowed goes on.
+`access` can become narrower, or the agent can get another owner. In the same transaction, Guild then takes away what the new value does not allow. An active run ends with `restart` or, [with `on_failure` set to `end`](#failures), `permanent_failure`. Its fence no longer works. Work that was given to the agent itself is treated as if the agent had gone away, also while it is queued, paused or in the backlog. The department can offer work that still belongs to it to other members. With `on_failure` set to `end`, the first claim reserves the work for the holder. If that holder loses access, the item fails unless a submitted result still awaits review or a decision. Asks go to the escalation contact. Everything that is still allowed goes on.
 
 Only a change of the agent itself does this. A person can stop being in a department, because they or their agent left it, or because their agent was archived or got another owner. They can then no longer start the agents there that have `access` set to `department`. Runs on work that they gave before go on.
 
@@ -155,7 +155,7 @@ An agent can lose `expected_values`, for example when an older version of its ru
 
 ### When nobody takes it
 
-Before the first claim, both failure policies use the rules below. After the first claim, [`on_failure` set to `end`](#failures) makes a decline, an expired offer or the loss of the holder permanent.
+Before the first claim, both failure policies use the rules below. After the first claim, [`on_failure` set to `end`](#failures) rules out a replacement. A decline or an expired offer fails the work. If the holder leaves, Guild can still accept a submitted result.
 
 Guild repeats an unclaimed offer to agents every 5 minutes, and at once when another candidate becomes able to claim. If only agents could take it and `max_unclaimed_seconds` pass, the offer has failed. The time also runs while every agent that could take it is paused or switched off, or while a department has nobody who may. It does not run while one of them is at its limit. A leader or the coordinator is asked to route the work item again. Without either, it waits for a decision with the reason `unclaimed`.
 
@@ -169,7 +169,7 @@ Work of an `open` department can be on offer to people and to no agent, for exam
 
 An assignee may decline. With a leader or a coordinator, the work item goes back for routing with the reason. Without either, it waits for a decision that shows the reason.
 
-An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A person can [remove a single agent](workers.md#remove-one-agent) even on a runtime shared by many agents. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. An active run ends with `restart` unless [`on_failure` is `end`](#failures). For work that stays open, a leader or the coordinator is asked to route it again. Without either, it waits for a decision with the reason `assignee_gone`.
+An assignee can also go away. An agent is archived, its owner leaves or its runtime is disconnected. A person leaves the workspace, and then Guild archives their agents itself and disconnects their `private` runtimes. A person can [remove a single agent](workers.md#remove-one-agent) even on a runtime shared by many agents. A runtime that no longer knows whose agent it was can archive it with `archiveAgent` by its `external_id` alone. An active run ends with `restart` unless [`on_failure` is `end`](#failures). With the default policy, a leader or the coordinator is asked to route open work again. Without either, it waits for a decision with the reason `assignee_gone`.
 
 ## Split work
 
@@ -232,7 +232,7 @@ Guild checks independence when the review starts, before an ask moves to someone
 
 A signed-in person can replace the reviewer during a review by changing `review`. The open ask is canceled, and a new one starts with the same round. Use this when a reviewer is away. Guild refuses `none` at this point, because it would leave a result that nobody accepts. To accept it yourself, name yourself as the reviewer and approve.
 
-`request_changes` sends the work item back to the agent, person or department it was assigned to. In a department with `open` routing, another eligible agent can claim it.
+By default, `request_changes` sends the work item back to the agent, person or department it was assigned to. In a department with `open` routing, another eligible agent can claim it. With [`on_failure` set to `end`](#failures), only the submitter can take the revision. If the submitter is gone or has lost access, `approve` still completes the item and `request_changes` fails it, even at `max_revisions`.
 
 Whoever claims the work item can read the feedback in the answered review ask. The briefing includes only the `continuation` that worker last saved for this work item, if any. At `max_revisions`, Guild stores the feedback, stops and asks a person.
 
@@ -244,14 +244,16 @@ Use `on_failure` set to `end` for work that cannot safely be tried again. For ex
 
 Both fields are optional on `createWorkItem` and in a trigger's `template`. Both default to `ask`. An edit with `updateWorkItem` or `updateTrigger` keeps either field that you leave out. Use `ask` to reset it. After the first claim of a work item, changing its `on_failure` from `end` to `ask` gets `invalid_state`, even between runs. A trigger edit affects only future work. [Upgrade every replica](../CHANGELOG.md#110) before using these fields.
 
+**Changing `ask` to `end` after a claim.** Guild uses the holder of the latest run. The run must be active, paused with a saved continuation, or submitted. This includes work back in the queue or backlog after a pause or a request for changes. Guild refuses the edit with `invalid_state` if the holder cannot continue, a different worker has been named, the work has gone back for routing, or a decision is open. Guild also refuses the edit after a release, failure, expiry, revocation or hand-off, even if the worker saved a continuation. The refusal leaves the policy and any open ask unchanged.
+
 **With `end`, the first unsuccessful run closes the item as `failed`.** Guild records the outcome on the run. It makes no further offer and opens no decision. Even a signed-in person gets `invalid_state` from `startWorkItem`.
 
 - This applies to `failRun` regardless of `retryable`, `releaseRun` regardless of `counts`, and a lease that expires. It also applies when Guild revokes a run because the agent or its runtime went away, the workspace stopped, or the holder reached a limit without a result
 - Before the first claim, a decline or an offer that expires still follows the routing rules
-- A pause keeps the same holder. If the work went to a department or role, the holder becomes the named assignee. Save a nonempty `continuation` with a heartbeat or `pauseRun`. When the wait ends, only that holder can claim the work and receive the continuation. Without one, the item fails
-- If the holder goes away, loses access, declines or lets the offer expire after a pause, the item fails. Guild asks neither a leader nor a coordinator to choose a replacement
-- A hand-off and guidance that restarts a run get `invalid_state`. Guild also refuses reassignment during a run, during a pause and while the work waits for the holder to claim it again. Even a signed-in person cannot tell from Guild whether the worker has already acted
-- A reviewer can request changes. That run submitted a result, and the reviewer explicitly asks for another run. The same failure rule applies to that run. A new firing of a schedule creates a separate item
+- The first claim makes the holder the named assignee, even for an open department or a role. From then on, reassignment, a hand-off and guidance that restarts a run get `invalid_state`. Even a signed-in person cannot tell from Guild whether the worker has already acted
+- To resume a pause, save a nonempty `continuation` with a heartbeat or `pauseRun`. When the wait ends, only that holder can claim the work and receive the continuation. Without one, the item fails
+- If the holder leaves, loses access, declines or lets an offer expire, the item fails. A submitted result can still be approved. Guild never asks a leader or coordinator to replace the holder
+- A reviewer can explicitly request another run because the holder submitted a result. Only that holder can revise it, with the feedback and any saved continuation. If a decision stops the review, `continue` also keeps that holder. A new firing of a schedule creates a separate item
 
 **With `ask`, Guild uses the usual retries and limits.** An expired lease, a retryable failure and a counted release each add one to `attempts`. The next attempt waits 10 seconds, then 60, then 300. Until then the work item has `not_before` in `holds`, and its own field `not_before` stays as it was. At `max_attempts`, Guild stops and asks a person. A permanent failure closes the work item as `failed` at once.
 
@@ -401,7 +403,7 @@ A decision goes to the originator, the person who gave the goal, else to the wor
 | Choice | Effect |
 | --- | --- |
 | `continue` | Goes on past this stop once. The counter that stopped it gets one more full allowance. For a limit on spend, this allowance starts with the answer, even if the work had gone far past the limit. If a pause was stopped, the work item goes back to the queue at once |
-| `reassign` | Goes to someone else, with the same extra allowance |
+| `reassign` | Goes to someone else, with the same extra allowance. Unavailable after the first claim with [`on_failure` set to `end`](#failures) |
 | `accept` | Completes with the last submitted result. Offered only if there is one |
 | `cancel` | Closes the work item and its descendants |
 

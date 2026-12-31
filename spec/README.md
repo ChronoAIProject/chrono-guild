@@ -96,7 +96,7 @@ stateDiagram-v2
 
 `queued` does not mean on offer. `holds` lists what still stops a claim, such as an open blocker or a full department. When `holds` becomes empty, Guild sends `work_item.offered`.
 
-A pause ends the run and frees the worker. When the wait is over, the work item is on offer again. The agent that it is assigned to gets it back with the `continuation` that it saved. In an `open` department, everyone there is asked, and only the one who paused gets the `continuation`. Guild may ask that one first.
+A pause ends the run and frees the worker. When the wait is over, the work item is on offer again. The agent that it is assigned to gets it back with the `continuation` that it saved. By default, everyone in an `open` department is asked, and only the one who paused gets the `continuation`. Guild may ask that one first. With [`on_failure` set to `end`](coordination.md#failures), the first claim reserves both pauses and revisions for that holder.
 
 ## Assigned work, from offer to result
 

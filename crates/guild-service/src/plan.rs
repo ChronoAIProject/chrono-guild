@@ -12,7 +12,7 @@ use crate::{
 	store::Query,
 	teams::take,
 	texts::Clean,
-	work::{at_limit, open_decision, passes, raises},
+	work::{at_limit, must_keep_holder, open_decision, passes, raises},
 };
 
 const MAX_BLOCKERS: usize = 50;
@@ -58,7 +58,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		cx.open_project(id, "/project_id").await?;
 	}
 	let old = &doc.item;
-	if old.fence.is_some() && old.on_failure == OnFailure::End && wanted.on_failure == Some(OnFailure::Ask) {
+	if must_keep_holder(old) && wanted.on_failure == Some(OnFailure::Ask) {
 		let why = "After the first claim, `on_failure` cannot change from `end` to `ask`.";
 		return Err(refuse(ErrorCode::InvalidState, why).is(old.status));
 	}
@@ -72,20 +72,35 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let old = doc.item.limits.clone();
 	let item = &mut doc.item;
 	let mut fields = take!(wanted into item, title goal acceptance_criteria expected_values priority labels project_id due_at not_before resources limits review blocker_failed on_failure extensions);
-	if fields.contains(&"on_failure")
-		&& crate::work::must_keep_holder(item)
-		&& let Some(id) = &doc.paused_run
-	{
-		let paused = cx.run(id).await?.run;
-		let holder = Some(assignee_of(&paused.holder));
-		if item.fence == Some(paused.fence) && item.assignee != holder {
-			item.assignee = holder;
-			fields.push("assignee");
-		}
-	}
 	fits(&item.extensions)?;
 	if raises(&old, &item.limits) {
 		cx.need_member(&who)?;
+	}
+	if fields.contains(&"on_failure") && must_keep_holder(item) {
+		if open_decision(item).is_some() || doc.route_ask.is_some() || doc.back.is_some() {
+			let why = "After a claim, `on_failure` cannot change while a decision or routing is pending.";
+			return Err(refuse(ErrorCode::InvalidState, why).is(item.status));
+		}
+		let latest = Query::default().is("item", item.id.as_str()).newest(1);
+		let run = cx.tx.find::<RunDoc>(latest).await?.pop().map(|doc| doc.run);
+		let cannot = || refuse(ErrorCode::InvalidState, "The latest run has no holder who can continue.");
+		let run = run.filter(|run| Some(run.fence) == item.fence).ok_or_else(cannot)?;
+		let holder = Some(assignee_of(&run.holder));
+		if item.assignee != holder {
+			if !matches!(item.assignee, Some(Assignee::Department { .. })) {
+				return Err(cannot().is(item.status));
+			}
+			item.assignee = holder;
+			fields.push("assignee");
+		}
+		let resumable = match run.state {
+			RunState::Active | RunState::Submitted => true,
+			RunState::Paused => doc.paused_run.as_ref() == Some(&run.id) && doc.has_continuation(),
+			_ => false,
+		};
+		if !resumable || !cx.holder_can_return(&doc).await? {
+			return Err(cannot().is(doc.item.status));
+		}
 	}
 	if fields.contains(&"labels") {
 		mark_labels(&mut cx.tx, &mut doc).await?;

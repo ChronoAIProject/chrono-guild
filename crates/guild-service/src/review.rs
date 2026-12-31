@@ -10,7 +10,7 @@ use crate::{
 	fault::{Fault, refuse},
 	leaders::is_up,
 	store::Query,
-	work::passes,
+	work::{must_keep_holder, passes},
 };
 
 /// A client that only knows the leader policy can send it back without the role.
@@ -331,7 +331,9 @@ impl Cx<'_> {
 				doc.ready_ms = 0;
 				let most = self.limits(&doc.item).await?.max_revisions;
 				let allowed = 1 + passes(doc, StopReason::Revisions);
-				if most.is_some_and(|most| doc.item.revisions_requested >= most.saturating_mul(allowed)) {
+				if most.is_some_and(|most| doc.item.revisions_requested >= most.saturating_mul(allowed))
+					&& (!must_keep_holder(&doc.item) || self.holder_can_return(doc).await?)
+				{
 					self.stop(doc, Cause::LimitReached, StopReason::Revisions, None).await?;
 				} else {
 					self.go(doc, Cause::RequestChanges, None).await?;

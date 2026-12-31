@@ -354,9 +354,21 @@ impl Cx<'_> {
 		if holds != next_work.held || (holds && run.as_ref().is_some_and(|run| run.fence.0 != next_work.fence)) {
 			return Err(Fault::Internal("the run does not fit the next step of its work item".into()));
 		}
+		// Named workers already count before they claim, and a run keeps them on the list after completion.
+		let changed = match &doc.item.assignee {
+			Some(Assignee::Department { .. }) => cause == Cause::Claim,
+			Some(who) => {
+				from.is_terminal() != to.is_terminal()
+					&& run.as_ref().is_none_or(|r| party_id(&r.holder) != assignee_id(who))
+			}
+			None => false,
+		};
 		let closed_at = self.time_in_order();
 		if let Some(run) = &run {
 			doc.note_run(&run.holder, run.started_at, run.state);
+			if cause == Cause::Claim && doc.item.on_failure == OnFailure::End {
+				doc.item.assignee = Some(assignee_of(&run.holder));
+			}
 		}
 		let item = &mut doc.item;
 		item.status = to;
@@ -404,15 +416,6 @@ impl Cx<'_> {
 		}
 		self.tx.put(doc).await?;
 		self.recheck.insert(crate::store::Doc::key(doc));
-		// Named workers already count before they claim, and a run keeps them on the list after completion.
-		let changed = match &doc.item.assignee {
-			Some(Assignee::Department { .. }) => cause == Cause::Claim,
-			Some(who) => {
-				from.is_terminal() != to.is_terminal()
-					&& run.as_ref().is_none_or(|r| party_id(&r.holder) != assignee_id(who))
-			}
-			None => false,
-		};
 		if changed {
 			self.workers_changed(doc).await?;
 		}
@@ -540,13 +543,31 @@ impl Cx<'_> {
 		doc.item.status == Status::Waiting && doc.wake_ms.is_some_and(|wake| wake <= self.now_ms())
 	}
 
+	pub async fn holder_can_return(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
+		match &doc.item.assignee {
+			Some(Assignee::Member(id)) => self.works_here(id).await,
+			Some(Assignee::Agent(id)) => {
+				let agent = self.agent(id).await?.agent;
+				Ok(agent.state != AgentState::Archived
+					&& agent.takes_work
+					&& self.has_runtime(&agent).await?
+					&& self.owner_works(&agent).await?
+					&& self.may_do(&agent, doc).await?)
+			}
+			_ => Ok(false),
+		}
+	}
+
 	async fn settle(&mut self, doc: &mut ItemDoc, round: &mut Round) -> Result<(), Fault> {
 		if self.is_stopped() {
 			return self.hold_for_stop(doc).await;
 		}
-		if must_keep_holder(&doc.item) && doc.paused_run.is_some() {
-			let holder = doc.item.assignee.as_ref().map(assignee_id);
-			if holder.and_then(|id| doc.continuations.get(id)).is_none_or(String::is_empty) {
+		if must_keep_holder(&doc.item) {
+			if !self.holder_can_return(doc).await? {
+				let why = "The holder can no longer take this work.";
+				return boxed(|| self.go(doc, Cause::PermanentFailure, Some(why.into()))).await;
+			}
+			if doc.paused_run.is_some() && !doc.has_continuation() {
 				let why = "The holder did not save a continuation.";
 				return boxed(|| self.go(doc, Cause::PermanentFailure, Some(why.into()))).await;
 			}
@@ -647,13 +668,6 @@ impl Cx<'_> {
 			Some(Assignee::Member(id)) => candidates.push(Party::Member(id.clone())),
 			Some(Assignee::Agent(id)) => {
 				let agent = self.agent(id).await?.agent;
-				if must_keep_holder(&doc.item)
-					&& (agent.state == AgentState::Archived
-						|| !self.has_runtime(&agent).await?
-						|| !self.may_do(&agent, doc).await?)
-				{
-					return boxed(|| self.stop(doc, Cause::AssigneeGone, StopReason::AssigneeGone, None)).await;
-				}
 				switched_off = !self.is_on(&agent).await?;
 				if !full && (switched_off || agent.active_runs >= agent.max_concurrent_runs) {
 					holds.push(Hold::Capacity);
@@ -766,7 +780,9 @@ impl Cx<'_> {
 		reason: StopReason,
 		detail: Option<String>,
 	) -> Result<(), Fault> {
-		if must_keep_holder(&doc.item)
+		let keep = must_keep_holder(&doc.item);
+		if keep
+			&& doc.item.status != Status::InReview
 			&& !matches!(&doc.item.run_id, Some(id) if self.run(id).await?.run.state == RunState::Submitted)
 		{
 			if reason == StopReason::SpendPerRoot {
@@ -780,7 +796,10 @@ impl Cx<'_> {
 		}
 		let person = self.member(&doc.item.originator).await?.filter(|m| m.active && m.role >= Role::Member);
 		let to = person.map_or_else(|| self.workspace().workspace.escalation_contact.clone(), |m| m.id);
-		let mut options = vec![Choice::Reassign, Choice::Cancel];
+		let mut options = vec![Choice::Cancel];
+		if !keep {
+			options.insert(0, Choice::Reassign);
+		}
 		if reason != StopReason::AssigneeGone {
 			options.insert(0, Choice::Continue);
 		}
@@ -1436,10 +1455,7 @@ pub fn open_decision(item: &WorkItem) -> Option<&AskId> {
 }
 
 pub fn must_keep_holder(item: &WorkItem) -> bool {
-	item.on_failure == OnFailure::End
-		&& item.fence.is_some()
-		&& item.status != Status::InReview
-		&& open_decision(item).is_none()
+	item.on_failure == OnFailure::End && item.fence.is_some()
 }
 
 pub fn may_replace_run(item: &WorkItem) -> Result<(), Fault> {
@@ -1984,6 +2000,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let decision = open_decision(&doc.item).cloned();
 	if decision.is_some() {
 		cx.need_member(&who)?;
+		may_replace_run(&doc.item)?;
 	}
 	if let Some(assignee) = &wanted.assignee {
 		cx.may_give(&who, &doc, assignee).await?;

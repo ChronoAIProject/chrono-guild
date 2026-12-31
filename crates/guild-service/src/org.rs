@@ -10,7 +10,7 @@ use guild_contract::{
 	event::*,
 	ids::*,
 	inbox::{Me, Membership, OwnerChange},
-	lifecycle::Cause,
+	lifecycle::{Cause, Status},
 	org::*,
 	runtime::*,
 	work::*,
@@ -33,6 +33,7 @@ use crate::{
 	switches::{Offs, agent_of},
 	teams::{frozen, take},
 	texts::Clean,
+	work::{must_keep_holder, open_decision},
 };
 
 /// More than any person looks through.
@@ -384,10 +385,15 @@ impl Cx<'_> {
 		if item.item.status.is_terminal() {
 			return Ok(());
 		}
-		if crate::work::must_keep_holder(&item.item) {
-			return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
-		}
-		let router = self.router_for(&item.item).await?;
+		let router = if must_keep_holder(&item.item) {
+			if item.item.status != Status::InReview && open_decision(&item.item).is_none() {
+				return crate::boxed::boxed(|| self.close(item, Cause::PermanentFailure, Some(why.to_owned()))).await;
+			}
+			// The submitted result can still be accepted without its holder.
+			None
+		} else {
+			self.router_for(&item.item).await?
+		};
 		self.workers_changed(&item).await?;
 		item.item.assignee = router.as_ref().and_then(|router| router.assignee());
 		if router.is_some() {
