@@ -279,12 +279,12 @@ impl JsonSchema for CreateContract {
 	fn json_schema(_: &mut SchemaGenerator) -> Schema {
 		json_schema!({
 			"type": "object",
-			"description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+			"description": "Send `built_in` alone or `outline` and `source` together. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
 			"additionalProperties": false,
 			"properties": {
 				"built_in": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9_-]+$" },
-				"outline": { "type": "string", "maxLength": 32_768 },
-				"source": { "type": "string", "maxLength": 98_304 }
+				"outline": { "type": "string" },
+				"source": { "type": "string" }
 			}
 		})
 	}

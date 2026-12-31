@@ -262,6 +262,9 @@ async fn assignments(cx: &mut Cx<'_>, outline: &Outline, wanted: &ApproveContrac
 	let mut owners = BTreeMap::new();
 	for role in &outline.roles {
 		let field = format!("/roles/{}", role.name);
+		if role.apart == Some(Apart::Unknown) {
+			return Err(Fault::field(field, "has an unknown independence rule"));
+		}
 		let assignee = wanted.roles.get(&role.name).ok_or_else(|| Fault::field(&field, "needs an assignee"))?;
 		if role.person && !matches!(assignee, Assignee::Member(_)) {
 			return Err(Fault::field(field, "needs a person"));
@@ -286,7 +289,7 @@ async fn assignments(cx: &mut Cx<'_>, outline: &Outline, wanted: &ApproveContrac
 				continue;
 			}
 		};
-		owners.insert(&role.name, owner);
+		owners.insert(&role.name, cx.effective_owner(owner).await?);
 	}
 	for role in &outline.roles {
 		let Some(owner) = owners.get(&role.name) else { continue };
@@ -336,6 +339,7 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if version.state != VersionState::Built {
 		return Err(refuse(ErrorCode::InvalidState, "Only a built version can be approved."));
 	}
+	assignments(cx, &version.outline, &wanted).await?;
 	version.source = None;
 	if version
 		.approval
@@ -344,7 +348,6 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	{
 		return Reply::json(200, &version);
 	}
-	assignments(cx, &version.outline, &wanted).await?;
 	let replacing = doc.contract.approved_version == Some(version.number);
 	doc.contract.approved_version = Some(version.number);
 	doc.approval = Some(Approval {

@@ -16,11 +16,13 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB.
+Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. A runtime can do this only for an agent. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB.
 
 For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256 digest of the original UTF-8 bytes of the outline JSON followed by the Rust source, with each file prefixed by its own byte count as an unsigned 8-byte big-endian integer and no normalization of either file.
 
 A version from files starts as `submitted`. This server never builds it. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. A version has `proven` set to true only if it has at least one promise and every promise has a proof. Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+
+[Erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
@@ -33,7 +35,7 @@ A workspace admin signs in as a person to approve a version, revoke approval or 
 
 Only a `built` version can have approval. Approving another version replaces the current approval. Publishing a version leaves it in place. Revoking a different version leaves it in place too.
 
-A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. Approval checks the workers known then. A department can choose its worker later.
+A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later.
 
 Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
 

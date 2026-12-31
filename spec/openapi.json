@@ -12332,7 +12332,7 @@
           "Contracts"
         ],
         "summary": "Create a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -12625,7 +12625,7 @@
           "Contracts"
         ],
         "summary": "Publish a version of a contract",
-        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above, and connected runtimes for an agent or for themselves.",
+        "description": "Choose a built-in contract or send the outline and source together. Requires permission to create work. Workspace members and above for themselves, and connected runtimes for an agent.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -28261,7 +28261,7 @@
       },
       "CreateContract": {
         "type": "object",
-        "description": "Send `built_in` alone or `outline` and `source` together. The outline takes at most 32 KiB, the two files together at most 96 KiB.",
+        "description": "Send `built_in` alone or `outline` and `source` together. The UTF-8 outline takes at most 32,768 bytes and the two files together at most 98,304 bytes.",
         "additionalProperties": false,
         "properties": {
           "built_in": {
@@ -28271,12 +28271,10 @@
             "pattern": "^[a-z0-9_-]+$"
           },
           "outline": {
-            "type": "string",
-            "maxLength": 32768
+            "type": "string"
           },
           "source": {
-            "type": "string",
-            "maxLength": 98304
+            "type": "string"
           }
         }
       },
