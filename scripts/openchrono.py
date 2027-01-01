@@ -61,8 +61,15 @@ def execute(command, **kwargs):
         return output
 
 
+stopping = False
+
+
 def interrupted(signum, frame):
-    sys.exit(128 + signum)
+    global stopping
+    # A second signal must not interrupt the clean-up.
+    if not stopping:
+        stopping = True
+        sys.exit(128 + signum)
 
 
 def run(name, check):

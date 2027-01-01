@@ -236,6 +236,21 @@ fi""")
                 self.refuse(source="src/state.rs", function="optional_order", find="if n == 0 { None }",
                             replace="if n == 0 " + name + "! { None }")
 
+    def test_edit_cannot_change_a_promise_or_skip_a_proof(self):
+        find = "(g.b.test.is_none() || !matches!(g.t, Mark::Pending))"
+        for path, source, function, find, replace in (
+            (RULES, "src/rates.rs", "find", "let from = match full_us {",
+             "pub const MOST_US: u64 = 0; let from = match full_us {"),
+            (KIT, "src/kit.rs", "settled", find, "use crate::kit::ready as complete;\n" + find),
+            (RULES, "src/switches.rs", "register", "Reason::Owner) } else { to };\n",
+             "Reason::Owner) } else { to }; return to;\n"),
+        ):
+            with self.subTest(function=function):
+                self.refuse(path, source=source, function=function, find=find, replace=replace)
+        for token in ("'", "static", "type", "mod", "struct", "enum", "union", "trait", "impl", "extern", "break", "continue"):
+            with self.subTest(token=token):
+                self.refuse(replace="=> x.0 == y.0, " + token)
+
     def test_no_change_or_ambiguous_match(self):
         self.refuse(replace="=> x.0 != y.0,")
         path = self.root / KIT.parent / "src/kit.rs"
@@ -354,7 +369,11 @@ fi""")
                     with self.subTest(name=name, shell=shell, sig=sig, group=group):
                         self.interrupt(name, sig, group)
 
-    def interrupt(self, name, sig, group):
+    def test_two_signals(self):
+        for _ in range(5):
+            self.interrupt("rules", signal.SIGTERM, False, then=signal.SIGHUP)
+
+    def interrupt(self, name, sig, group, then=None):
         ready = self.bin / "ready"
         if ready.exists():
             shutil.rmtree(ready)
@@ -370,7 +389,9 @@ fi""")
                     time.sleep(0.02)
                 self.assertTrue(any(ready.iterdir()))
                 (os.killpg if group else os.kill)(child.pid, sig)
-                self.assertEqual(child.wait(timeout=5), 128 + sig)
+                if then:
+                    os.kill(child.pid, then)
+                self.assertIn(child.wait(timeout=5), [128 + s for s in (sig, then) if s])
                 self.assertEqual([p.name for p in target.iterdir()], [])
                 self.assertNotIn("status=passed", child.communicate(timeout=5)[0])
             finally:

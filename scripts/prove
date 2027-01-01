@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sys
+from collections import Counter
 from pathlib import Path
 
 from openchrono import execute, run
@@ -11,6 +12,10 @@ from openchrono import execute, run
 CRATES = ("guild-rules", "guild-contract-kit")
 FIELDS = {"id", "source", "root", "function", "find", "replace", "expect_output", "extra_args"}
 FORBIDDEN = re.compile(rb'#|//|/\*|\*/|"|\b(?:fn|macro_rules)\b')
+# A new name can give a promise another meaning, and an early exit can skip a proof.
+ADDED = re.compile(
+    rb"'|\b(?:const|static|type|use|mod|struct|enum|union|trait|impl|extern|return|break|continue)\b"
+)
 COMMENT = re.compile(rb"//[^\n]*|/\*")
 BLOCK_COMMENT = re.compile(rb"/\*|\*/")
 PROTECTED = re.compile(
@@ -93,6 +98,8 @@ def validate(control, root, ids):
         raise ValueError("find must match exactly once")
     if find == replace or FORBIDDEN.search(find) or FORBIDDEN.search(replace):
         raise ValueError("change executable code only")
+    if Counter(ADDED.findall(replace)) - Counter(ADDED.findall(find)):
+        raise ValueError("add no item, early exit, character or lifetime")
     if any(find.count(char) != replace.count(char) for char in b"{}()[]"):
         raise ValueError("keep the count of each delimiter")
     before = protected_parts(original, start, start + len(find))
