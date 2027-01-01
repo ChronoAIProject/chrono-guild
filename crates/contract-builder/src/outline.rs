@@ -487,6 +487,9 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 			if kind == Check && !commands.insert(&step.run) {
 				return Err(at(json, keys["run"], &format!("{phase} step {id} needs a distinct command")));
 			}
+			if phase == "RiskChecks" && !step.report {
+				return Err(at(json, keys["run"], &format!("{phase} step {id} needs a report")));
+			}
 			if kind == Decide {
 				let r = role(o, step.role.as_ref().unwrap());
 				if !o.roles[r as usize - 1].person {

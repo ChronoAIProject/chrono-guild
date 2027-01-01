@@ -39,7 +39,7 @@ With contracts enabled, [`GUILD_REVIEWED_CONTRACTS`](../docs/deployment.md) cont
 
 Set `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}` to select the [reviewed plan](../docs/contract-builder.md) blocks. The input must be a required yes/no question. Only this profile recognizes the phases `Challenging`, `Reviewing`, `Trying` and `Draining`. Omit `reviewed` or set it to `null` for earlier outlines.
 
-Set `reviewed.plan_input`, `reviewed.delegate_input` and `reviewed.replan_choice` together for `PlanDecision`, `RiskChecks` and `Judging`. The two inputs and `vote_input` must name three different required yes/no questions. The return choice names an option of the plan decision distinct from its release. The independent judge may approve only the reviewed result, with delegation on, mandatory voting off, a data pass and a safety nonpass. Any uncertainty about deletion requires the person’s vote.
+Set `reviewed.plan_input`, `reviewed.delegate_input` and `reviewed.replan_choice` together for `PlanDecision`, `RiskChecks` and `Judging`. The two inputs and `vote_input` must name three different required yes/no questions. The return choice names an option of the plan decision distinct from its release. The builder requires `"report": true` on both steps of `RiskChecks`. The independent judge may approve only the reviewed result, with delegation on, mandatory voting off, a data pass and a safety nonpass. Any uncertainty about deletion requires the person’s vote.
 
 When the builder reports `build.logic_sha256`, it covers exactly the files the prover checked, including the library, generated tables and wrappers, and the author's file. A change to a wrapper can change this hash even if both source files stay the same.
 
