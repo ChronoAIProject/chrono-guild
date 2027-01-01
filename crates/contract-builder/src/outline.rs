@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use guild_contract::{common::name_problem, contracts::*, values::ValueType};
 
-use crate::{Result, excerpt, limits, problem, source::OUTLINE};
+use crate::{
+	Result, excerpt, limits, problem,
+	source::{OUTLINE, PROGRAM},
+};
 
 // Wire readers tolerate future fields. For source files we also need the
 // exact input keys, including empty lists that serialization would omit.
@@ -328,32 +331,42 @@ pub fn release(step: &StepOutline) -> u32 {
 	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
 }
 
-// Describe the same library predicates for a draft with one review.
-// The proof of a revision covers its references to the draft and review.
-fn draft_sentences(promises: &mut [Promise]) {
+fn review_sentences(promises: &mut [Promise], planned: bool) {
 	for p in promises {
 		let description = match p.id.as_str() {
-			"start_order" => "The run asks for a first draft exactly once, at the start.",
-			"fresh_gate" => "Every finished draft gets its own review. Earlier approvals do not carry over.",
-			"repairs" => "Each revision links the draft and its review answer. The run allows at most two revisions.",
+			"start_order" if planned => {
+				"The run orders a plan exactly once, alone on the first turn. It orders the first result if \
+				and only if the plan succeeds, alone on the next turn and based solely on that plan."
+			}
+			"start_order" => "The run asks for the first result exactly once, at the start.",
+			"fresh_gate" => {
+				"Every completed result or revision gets its own review. Earlier approvals do not carry over."
+			}
+			"repairs" => {
+				"Each revision links the result and its unsuccessful review. The run allows at most two revisions."
+			}
 			"on_red" => {
-				"An approval requests a vote. A negative or failed review requests a revision \
+				"A positive review requests a vote. A negative or failed review requests a revision \
 				or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run \
 				without a result."
 			}
 			"independent_reviews" => {
-				"A successful run needs approval from a reader who did not write or revise any draft."
+				"A successful run needs approval from a reviewer who did not produce or revise any result."
 			}
 			"person_said_yes" => {
-				"The last answer before the run returns a draft is a person choosing “{release}” for that draft."
+				"The last answer before the run returns a result is a person choosing “{release}” for that result."
 			}
-			"right_result" => "A successful run returns the latest draft.",
+			"right_result" => "A successful run returns the latest completed result.",
 			"frontier" => {
 				"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts."
 			}
 			"progress" => {
-				"Each answer brings the run closer to its end. There are at most seven answers and eight orders, \
-				including the final order."
+				let (answers, orders) = if planned { ("19", "20") } else { ("seven", "eight") };
+				p.text = format!(
+					"Each answer brings the run closer to its end. There are at most {answers} answers and {orders} \
+					orders, including the final order."
+				);
+				continue;
 			}
 			_ => continue,
 		};
@@ -379,6 +392,81 @@ fn item_offset(json: &str, key: usize, index: usize) -> Result<usize> {
 		take(json, &mut rest, ',')?;
 	}
 	Ok(json.len() - rest.len())
+}
+
+pub fn source_problem(pair: &Source, names: &crate::syntax::Functions, generated: &str, p: &Problem) -> Problem {
+	let line = p.line as usize;
+	let mut rule = "outline";
+	let mut row = "";
+	for text in generated.lines().take(line) {
+		row = text.trim();
+		if let Some((_, signature)) = row.split_once("fn ")
+			&& let Some((name, _)) = signature.split_once('(')
+		{
+			rule = name;
+		} else if row.starts_with("ensures (model().initial)") {
+			rule = "start";
+		} else if row.starts_with("ensures (model().reacts)") {
+			rule = "next";
+		}
+	}
+	let promise = match p.file.as_str() {
+		"outline.rs" => rule.strip_prefix("check_"),
+		"trace.rs" => rule.strip_prefix("claim_"),
+		"reviewed.rs" => rule.strip_prefix("claim_reviewed_"),
+		_ => None,
+	};
+	if let Some(id) = promise {
+		let message = format!("Promise {id} failed. {}", p.text);
+		let marker = crate::promise_lines(&pair.rust).find_map(|(line, name, _)| (name == id).then_some(line));
+		return match marker.or_else(|| names.proofs.get(id).copied()) {
+			Some(line) => problem(PROGRAM, line, 1, message),
+			None => problem(OUTLINE, 1, 1, message),
+		};
+	}
+	if rule == "model"
+		&& let Some((name @ ("initial" | "reacts"), _)) = row.split_once(':')
+	{
+		rule = name;
+	}
+	let message = format!("Rule {rule} failed. {}", p.text);
+	if p.file != "outline.rs" {
+		return problem(PROGRAM, 1, 1, message);
+	}
+	if let Some(line) = names.rules.get(rule).or_else(|| names.specs.get(rule)) {
+		return problem(PROGRAM, *line, 1, message);
+	}
+	let json = &pair.outline;
+	let offset = table_offset(json, rule, row).unwrap_or(0);
+	at(json, offset, &message)
+}
+
+fn table_offset(json: &str, rule: &str, row: &str) -> Option<usize> {
+	let mut loc = Locations::default();
+	let top = fields(json, "outline", &mut json.trim_start(), &mut loc).ok()?;
+	let number = |prefix: &str| {
+		let (_, rest) = row.split_once(prefix)?;
+		rest.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok()
+	};
+	let (section, index) = match rule {
+		"declared" | "output" | "choice" => ("steps", number("s.0 == ")),
+		"release_choice" | "command" => {
+			let n = row.split_once(" => ")?.0.split_whitespace().next_back()?.parse().ok();
+			("steps", n)
+		}
+		"in_state" | "follows" => {
+			let state = loc.states.get(number("p == ")?.checked_sub(1)?)?;
+			return state.get(if rule == "follows" { "next" } else { "steps" }).copied();
+		}
+		"phase_number" => ("states", number("=> ")),
+		"valid" => ("needs", number("n.values@[").map(|i| i + 1)),
+		"owners" | "human" | "excludes" => ("roles", number("r.0 == ")),
+		"limits" => return top.get("limits").copied(),
+		"ids" | "reviewed_ids" => ("steps", number("Step(")),
+		_ => return None,
+	};
+	let key = *top.get(section)?;
+	index.and_then(|n| n.checked_sub(1)).and_then(|i| item_offset(json, key, i).ok()).or(Some(key))
 }
 
 #[cfg(test)]
@@ -672,7 +760,8 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 	}
 	let state = |name: &str| o.states.iter().find(|s| o.library_phase(s) == Some(name));
 	let display = |name: &str| state(name).map_or_else(|| name.to_owned(), |s| excerpt(&s.name));
-	let code = state("Planning").is_some() || state("Merging").is_some();
+	let merging = state("Merging").is_some();
+	let code = state("Planning").is_some() || merging;
 	let confirm = state("Confirming").is_some();
 	let conditional = promises.iter().any(|p| p.id == "person_where_needed");
 	let always = promises.iter().any(|p| p.id == "person_said_yes");
@@ -713,8 +802,8 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 					.replace("{orders}", &(12 + 9 * repairs).to_string());
 			}
 		}
-	} else if !code && !o.steps.iter().any(|s| s.kind == StepKind::Check) {
-		draft_sentences(promises);
+	} else if !merging {
+		review_sentences(promises, code);
 	}
 	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
 		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));

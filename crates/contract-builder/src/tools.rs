@@ -199,7 +199,7 @@ fn check_names(report: &Value, names: &Functions) -> io::Result<()> {
 	if report["verus"]["version"] != VERUS {
 		return Err(io::Error::other(format!("expected a report from Verus {VERUS}")));
 	}
-	for name in names.rules.union(&names.proofs) {
+	for name in names.rules.keys().chain(names.proofs.keys()) {
 		if report["func-details"].get(format!("contract_logic::contract::{name}")).is_none() {
 			return Err(io::Error::other(format!("Verus did not check contract::{}", excerpt(name))));
 		}
@@ -359,7 +359,7 @@ esac"#,
 		let tools = Tools { rustc, verus: verifier(&report.to_string()) };
 		assert_eq!(tools.module(&files, "", &names).unwrap(), b"module\n");
 		// Python sees every name in the files. Only the parsed inventory can catch this one.
-		names.proofs.insert("absent".into());
+		names.proofs.insert("absent".into(), 1);
 		let error = tools.module(&files, "", &names).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("absent")));
 		names.proofs.remove("absent");

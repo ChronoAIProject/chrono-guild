@@ -4,9 +4,47 @@ The builder runs only on sources of this repository. Building other sources need
 without network access, read-only tools, resource limits and a throwaway disk. This command
 has no such isolation. It does not publish, approve or start a contract.
 
-For a complete example, see [Write a text](contracts/write-a-text.md).
-Its [source and build record](../contracts/built-in/write-a-text/) show how a
-review and a person's approval stay tied to the same draft.
+## Adapt a proven workflow
+
+Start with a proven workflow that already puts the work in the right order.
+Take both files from the same version. An agent or runtime needs `workspace_read`
+to read them with [getContractVersion](../spec/contracts.md). Otherwise ask a person
+who can read the version to hand over both files.
+
+For example, [Write a text](contracts/write-a-text.md) prepares a result, sends it
+for review and asks a person to approve it. A supplier invoice can follow the same steps.
+
+1. Copy the [outline](../contracts/built-in/write-a-text/outline.json) and
+   [program](../contracts/built-in/write-a-text/contract.rs) into a new folder.
+   Leave the program alone. Write your own only when the work needs a different order.
+2. In the outline, change the workflow and step names. Describe each role's instructions
+   in `about`. Rename the roles wherever they appear, including `never`.
+   Keep their positions, the step and state numbers, the phases, and the order of choices.
+   The program uses those numbers. The first choice in the approval step must still
+   match `release`.
+3. Replace the inputs with the invoice, purchase order and record of goods received.
+   Name the output of both work steps `record`. Set `limits.days` to five.
+   Compare your file with the [invoice outline](../contracts/examples/supplier-invoice/outline.json).
+4. Build the pair and read the promises and example runs. Check that the approval
+   question refers to the latest record, including after a correction.
+
+Accounts payable prepares the record. A separate checker compares it with the invoice,
+order and goods received. Each correction goes back for review. After two corrections,
+another unsuccessful review asks the finance manager whether to stop or continue by hand.
+Both choices end the run without a result. If review passes, the finance manager chooses
+**Yes** to accept the record or **Stop** to end without one. Guild moves no money.
+
+Read each promise on a built version.
+
+| What the record says | What the builder checked |
+| --- | --- |
+| `proven: true` | The proof establishes the library rule for this workflow. The library supplies the sentence. |
+| `proven: false`, `reason: author_rule` | The author's proof establishes their own rule. Nobody checked that the sentence says the same thing. |
+| `proven: false`, `reason: no_proof` | There is only a sentence. Naming a library rule without its proof also gives this result. |
+
+A failed proof refuses the version. Proven promises, refused versions and older records
+have no `reason`. The proofs cover the order of work. They cannot tell whether the
+invoice is correct.
 
 ## Try the example
 
@@ -61,7 +99,7 @@ a library `phase` such as `Building`. Omit `phase` to use the state name to sele
 
 | Phase | Step and field of `Ids` |
 | --- | --- |
-| Planning | Work, `plan`, code only |
+| Planning | Work, `plan` |
 | Building | Work, `make` |
 | Checking(Gate) | Review, `review`. Code also has a check, `test` |
 | Repairing | Work, `fix` |
@@ -236,7 +274,10 @@ Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 
-For a reviewed property use only its id at column one. This example shows the proof signature.
+Write `// promise` at column one. When reading promises, the builder skips one byte order mark
+at the start of the Rust file and ignores trailing whitespace. The source hash still covers both.
+The builder ignores promise lines inside block comments, including nested comments.
+For a reviewed property supply only its id. This example shows the proof signature.
 See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
 
 ```rust
@@ -253,10 +294,14 @@ pub proof fn start_order(r: Trace, i: int)
 ```
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
-sentence and a predicate. For drafts without checks or a merge, the
-[builder](../crates/contract-builder/src/outline.rs) describes those same predicates
-in terms of writing and reviewing. It inserts the exact release label for either
-vote promise. The whole sentence must fit in 300 characters.
+sentence and a predicate. Without Planning or Merging, the
+[builder](../crates/contract-builder/src/outline.rs) describes results, reviews and revisions.
+With Planning and Building but no Merging, the library can prove `// promise start_order`, `frontier`
+and `progress` in addition to `outline`. These describe the plan and first result, pending
+orders and the limit of 19 answers and 20 orders. The other library promises need a merge step
+when the workflow starts with a plan.
+
+The builder inserts the exact release label for either vote promise. The whole sentence must fit in 300 characters.
 This leaves 166 characters for the release option in `// promise person_where_needed`.
 The usual 200-character option limit fits `// promise person_said_yes`.
 The builder generates a separate proof that calls the matching
@@ -312,6 +357,12 @@ of the attributes in the example. Use ASCII function names without a raw prefix.
 | An incomplete or unsuccessful report, missing names or too few verified functions | Only the report can show these. `tools::check_names` and `Tools::coverage` require a complete result for the whole crate. |
 
 A problem in the Rust file has a line and column even when only the independent checker notices it.
+If a generated promise check fails, the builder points to the `// promise` line,
+then to the matching proof if the line is absent. If neither exists, it points to the
+start of `outline.json`. Errors in the generated model and wrappers point to the corresponding
+`initial`, `reacts`, `start` or `next` function in the program file.
+A table error points into `outline.json`. When there is no exact location, the builder
+names the rule and points to the start of the file.
 Excerpts in diagnostics are escaped and limited to 80 characters. Missing tools, broken reports
 and failures to read or write files are build errors.
 

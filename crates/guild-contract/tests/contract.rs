@@ -448,15 +448,28 @@ fn decision_evidence_requires_a_time() {
 }
 
 #[test]
+fn a_promise_reads_old_and_unfamiliar_reasons() {
+	let mut record = json!({"id":"example","text":"A claim.","proven":false});
+	wire::<Promise>(record.clone());
+	record["reason"] = json!("future_reason");
+	let parsed: Promise = serde_json::from_value(record).unwrap();
+	assert_eq!(json!(parsed)["reason"], "unknown");
+}
+
+#[test]
 fn a_run_links_its_steps_evidence_and_history() {
 	let hash = "ab".repeat(32);
 	let head = json!({"number":3,"hash":hash});
 	let by = json!({"type":"member","id":MEMBER});
 	let run = "run_01kd2yq6v8w3x5z7a9b1c2d3e4";
-	wire::<ContractRun>(json!({
+	let mut record = json!({
 		"work_item_id":ITEM,"contract_id":CONTRACT,"version":1,"hash":hash,"state":"done","head":head,
 		"steps":{"ordered":2,"open":0,"limit":10},"ordered_in":1,"started_by":by,"started_at":AT,"ended_at":AT
-	}));
+	});
+	wire::<ContractRun>(record.clone());
+	record["ended"] = json!({"reason":"future_end","code":"future_code"});
+	let parsed: ContractRun = serde_json::from_value(record).unwrap();
+	assert_eq!(json!(parsed)["ended"], json!({"reason":"unknown","code":"unknown"}));
 	let evidence = json!({"kind":"check","command":"test","exit_code":0,"duration_ms":100,
 		"output_sha256":hash,"commit":"0123456789abcdef0123456789abcdef01234567","passed":true,"run_id":run,"by":by});
 	wire::<ContractGraph>(json!({
@@ -931,7 +944,8 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
-		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState ExampleKind NeedType Apart StepKind ContractRunState
+		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState PromiseReason ExampleKind NeedType Apart StepKind ContractRunState
+		ContractEndReason InvalidTurnCode
 		NodeKind NodeState NodeOutcome WaitReason EdgeKind ChainKind VerificationResult;
 		Evidence WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};

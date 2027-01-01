@@ -861,6 +861,9 @@ impl Own {
 			doc = cx.tx.get(&doc.key()).await?.ok_or_else(not_found)?;
 		}
 		doc.erased = true;
+		if let Some(end) = &mut doc.run.ended {
+			end.detail = None;
+		}
 		doc.approval.roles.clear();
 		doc.approval.checks.clear();
 		doc.needs.clear();

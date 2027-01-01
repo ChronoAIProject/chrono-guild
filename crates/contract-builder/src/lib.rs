@@ -11,7 +11,7 @@ use std::{io, path::Path};
 
 use guild_contract::{
 	common::{Actor, Timestamp},
-	contracts::{BuildRecord, ContractVersion, Problem, Promise, Source, VersionState},
+	contracts::{BuildRecord, ContractVersion, Problem, Promise, PromiseReason, Source, VersionState},
 };
 use program_engine::Engine;
 use serde::Serialize;
@@ -128,35 +128,60 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 	profile_promises(text, false)
 }
 
+fn promise_lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+	let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+	let mut depth = 0;
+	text.lines().enumerate().filter_map(move |(i, line)| {
+		if depth == 0
+			&& let Some(claim) = line.strip_prefix("// promise ")
+		{
+			let claim = claim.trim_end();
+			let (id, supplied) = claim.split_once(' ').unwrap_or((claim, ""));
+			return Some((i + 1, id, supplied));
+		}
+		let mut bytes = line.bytes().peekable();
+		while let Some(c) = bytes.next() {
+			match (c, bytes.peek()) {
+				(b'/', Some(b'/')) if depth == 0 => break,
+				(b'/', Some(b'*')) => depth += 1,
+				(b'*', Some(b'/')) if depth > 0 => depth -= 1,
+				_ => continue,
+			}
+			bytes.next();
+		}
+		None
+	})
+}
+
 fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 	let mut promises = Vec::<Promise>::new();
-	for (i, line) in text.lines().enumerate() {
-		if let Some(claim) = line.strip_prefix("// promise ") {
-			let (id, supplied) = claim.trim_end().split_once(' ').unwrap_or((claim.trim_end(), ""));
-			let description = match profile_sentence(id, reviewed) {
-				Some(text) if supplied.is_empty() => text,
-				Some(_) => return Err(problem(PROGRAM, i + 1, 1, "use only the id for a library promise")),
-				None => supplied,
-			};
-			if !outline::identifier(id)
-				|| promises.iter().any(|p| p.id == id)
-				|| description.trim().is_empty()
-				|| description.chars().count() > 300
-			{
-				return Err(problem(
-					PROGRAM,
-					i + 1,
-					1,
-					"expected a unique library id or a new id with a description of 1–300 characters",
-				));
-			}
-			promises.push(Promise { id: id.into(), text: description.into(), proven: false });
+	for (line, id, supplied) in promise_lines(text) {
+		let description = match profile_sentence(id, reviewed) {
+			Some(text) if supplied.is_empty() => text,
+			Some(_) => return Err(problem(PROGRAM, line, 1, "use only the id for a library promise")),
+			None => supplied,
+		};
+		if !outline::identifier(id)
+			|| promises.iter().any(|p| p.id == id)
+			|| description.trim().is_empty()
+			|| description.chars().count() > 300
+		{
+			return Err(problem(
+				PROGRAM,
+				line,
+				1,
+				"expected a unique library id or a new id with a description of 1–300 characters",
+			));
 		}
+		promises.push(Promise { id: id.into(), text: description.into(), proven: false, reason: None });
 	}
 	if let Some(i) = promises.iter().position(|p| p.id == "outline") {
 		promises[..=i].rotate_right(1);
 	} else {
-		promises.insert(0, Promise { id: "outline".into(), text: sentence("outline").unwrap().into(), proven: false });
+		promises.insert(
+			0,
+			Promise { id: "outline".into(), text: sentence("outline").unwrap().into(), proven: false, reason: None },
+		);
 	}
 	Ok(promises)
 }
@@ -230,6 +255,12 @@ pub proof fn check_{id}(r: Trace, i: int)
 	files.extend([("outline.rs", generated.as_str()), (PROGRAM, pair.rust.as_str())]);
 	let module = tools::Tools::installed()?.module(&files, &adapter, &names).map_err(|mut error| {
 		if let BuildError::Refused(p) = &mut error
+			&& p.file != PROGRAM
+		{
+			let source = files.iter().find(|(name, _)| *name == p.file).map_or("", |(_, text)| *text);
+			*p = outline::source_problem(pair, &names, source, p);
+		}
+		if let BuildError::Refused(p) = &mut error
 			&& p.text.contains("postcondition")
 			&& !reviewed
 			&& v.promises.iter().any(|p| p.id == "on_red")
@@ -266,8 +297,11 @@ pub proof fn check_{id}(r: Trace, i: int)
 		built_at: Timestamp(jiff::Timestamp::now()),
 	});
 	for promise in &mut v.promises {
-		promise.proven = promise.id == "outline"
-			|| profile_sentence(&promise.id, reviewed).is_some() && names.claims.contains_key(&promise.id);
+		let checked = names.claims.contains_key(&promise.id);
+		promise.proven = promise.id == "outline" || checked && profile_sentence(&promise.id, reviewed).is_some();
+		if !promise.proven {
+			promise.reason = Some(if checked { PromiseReason::AuthorRule } else { PromiseReason::NoProof });
+		}
 	}
 	v.proven = !v.promises.is_empty() && v.promises.iter().all(|p| p.proven);
 	v.state = VersionState::Built;

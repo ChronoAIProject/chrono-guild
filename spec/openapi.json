@@ -27832,6 +27832,16 @@
           },
           "proven": {
             "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromiseReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -27839,6 +27849,14 @@
           "text",
           "proven"
         ]
+      },
+      "PromiseReason": {
+        "type": "string",
+        "enum": [
+          "author_rule",
+          "no_proof"
+        ],
+        "description": "This list can grow in v1."
       },
       "BuildRecord": {
         "type": "object",
@@ -28956,6 +28974,16 @@
                 "type": "null"
               }
             ]
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContractEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -29016,6 +29044,56 @@
           "open",
           "limit"
         ]
+      },
+      "ContractEnd": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ContractEndReason"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvalidTurnCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "ContractEndReason": {
+        "type": "string",
+        "enum": [
+          "contract",
+          "closed",
+          "assignee_gone",
+          "access_lost",
+          "order_refused",
+          "invalid_turn",
+          "work_limit",
+          "time_limit"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "InvalidTurnCode": {
+        "type": "string",
+        "enum": [
+          "too_much_computing",
+          "too_much_memory",
+          "step_not_allowed"
+        ],
+        "description": "This list can grow in v1."
       },
       "ChainEntryPage": {
         "type": "object",

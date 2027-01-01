@@ -25,7 +25,16 @@ For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256
 
 In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs. At most one output per step can have type `commit`. A check uses that commit to identify the result. Only a check can set `report`. Omit it when false.
 
-A version from files starts as `submitted`. You can read its files and publish a new version. This server cannot approve or run submitted source. Choose a built-in contract to start a run. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
+A version from files starts as `submitted`. You can read its files and publish a new version. This server cannot approve or run submitted source. Choose a built-in contract to start a run. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation.
+
+The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version.
+
+For an unproven promise on a built version, `reason` tells you what the builder checked.
+
+- `author_rule` means the proof establishes the author's rule. Nobody checked whether the sentence says the same thing.
+- `no_proof` means the author supplied only a sentence or a library id without a proof.
+
+Proven promises, refused versions and older records omit `reason`. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
 For a version from files, [erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
 
@@ -140,7 +149,7 @@ Anyone who can read the run item can make these calls.
 
 | Call | What it shows |
 | --- | --- |
-| `getContractRun` | The version, run state, step counts and latest history entry number and hash |
+| `getContractRun` | The version, run state, step counts, reason for ending and latest history entry number and hash |
 | `getContractGraph` | The steps, how they depend on each other, who does them, what they wait for and the evidence for each result |
 | `listContractHistory` | A page of entries. Each contains the hash of the previous entry. After erasure `erased` is true, the body is absent and its hash remains |
 | `verifyContractRun` | Whether each entry follows the chain, differs or has an erased body |
@@ -152,6 +161,8 @@ Anyone who can read the run item can make these calls.
 - On a step item and a graph node, `number` counts orders from 1 in the order the contract gives them. The same step can run more than once. `step` identifies its number in the outline and `version` identifies the contract version that gave the order. Older replies can omit both fields.
 
 The run has an `ended_at` time exactly when its state is no longer `running`.
+At that point `ended` gives the same `reason` and optional `code` and `detail` as the final history entry.
+Open runs and runs that ended on older servers omit `ended`.
 
 | State | Meaning |
 | --- | --- |
@@ -351,7 +362,7 @@ The service also records delivery `facts` on each event.
 | `turn` | `state`, `orders` and `fuel` |
 | `moved` | `from_version`, `to_version`, `by`, and for the new version `state`, `module_sha256`, `approval`, `engine`, `limits` and `format` |
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
-| `ended` | `outcome`, `reason`, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
+| `ended` | `outcome`, `reason`, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
 The `reason` in an `ended` entry tells you why the run ended.
 
@@ -365,6 +376,21 @@ The `reason` in an `ended` entry tells you why the run ended.
 | `"invalid_turn"` | The program failed to return an allowed turn within its limits. |
 | `"work_limit"` | The next orders would exceed a work tree limit. |
 | `"time_limit"` | The run reached its deadline. |
+
+Verification compares the last turn with the steps the run issued. For `work_limit` and
+`order_refused`, none of that turn's orders went out. A work limit can apply on the first
+turn. A refused order before the first answer leaves no run. For `time_limit` and `closed`,
+all orders from the last turn went out. Only `access_lost`, `order_refused` and
+`assignee_gone` can include `detail`.
+
+For `invalid_turn`, read `code`.
+Verification checks the code against the replay. Older histories can omit it.
+
+| Code | Meaning |
+| --- | --- |
+| `too_much_computing` | The program used up its computation budget. |
+| `too_much_memory` | The program exceeded its memory or call depth limit. |
+| `step_not_allowed` | The program failed in another way, including a forbidden step or an unreadable or oversized answer. |
 
 Store `needs`, `event`, `state` and `orders` as padded base64 of complete
 [format 1 frames](../docs/decisions/0015-contract-kit.md#format-1). Each word is an
@@ -387,7 +413,7 @@ The `facts` on an event record the checks that depend on the workspace. They con
 
 Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
 
-Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies and saved program state. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
+Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version or start a run. Approval and revocation name the state you want and need no key.
 

@@ -8,7 +8,7 @@ use guild_contract::{
 	work::CreateWorkItem,
 };
 use guild_contract_kit::wire::FORMAT_VERSION;
-use program_engine::{BlockingPool, Engine, Export, Limits, Run};
+use program_engine::{BlockingPool, Engine, Export, Limits};
 use serde_json::json;
 use std::sync::LazyLock;
 
@@ -255,6 +255,7 @@ pub async fn begin(cx: &mut Cx<'_>, who: &Who, mut root: ItemDoc, start: Start) 
 			started_by: who.actor(),
 			started_at: cx.time(),
 			ended_at: None,
+			ended: None,
 		},
 		approval,
 		needs: BASE64.encode(&needs),
@@ -274,11 +275,14 @@ pub async fn begin(cx: &mut Cx<'_>, who: &Who, mut root: ItemDoc, start: Start) 
 	}
 	doc.append(cx, ChainKind::Started, started).await?;
 	let result = doc.call(Workload::Live, version.module, Export::Start, needs).await?;
-	let turn = result.and_then(|r| turn::checked(&v.outline, None, &[], &[], &r.value).map(|t| (t, r.steps)));
-	let Some((turn, fuel)) = turn else {
-		return doc.finish(cx, &mut root, ContractRunState::Failed, "invalid_turn", None, None).await;
-	};
-	doc.apply(cx, who, &mut root, &v.outline, turn, fuel).await
+	match turn::check_answer(&v.outline, None, &[], &[], result) {
+		Ok((turn, run)) => doc.apply(cx, who, &mut root, &v.outline, turn, run.steps).await,
+		Err(code) => doc.invalid_turn(cx, &mut root, code).await,
+	}
+}
+
+pub(super) fn end(reason: ContractEndReason, detail: Option<&str>) -> ContractEnd {
+	ContractEnd { reason, code: None, detail: detail.map(str::to_owned) }
 }
 
 impl ContractRunDoc {
@@ -288,7 +292,8 @@ impl ContractRunDoc {
 		module: Option<String>,
 		export: Export,
 		input: Vec<u8>,
-	) -> Result<Option<Run<Vec<u8>>>, Fault> {
+	) -> Result<turn::Answer, Fault> {
+		use program_engine::Error;
 		let wasm = BASE64.decode(module.ok_or_else(invalid)?).map_err(|_| invalid())?;
 		if body_digest(&wasm) != self.module_sha256 {
 			return Err(invalid());
@@ -304,9 +309,11 @@ impl ContractRunDoc {
 			.await
 			.map_err(|_| unavailable("The contract engine is busy."))?;
 		match answer {
-			Ok(run) => Ok(Some(run)),
-			Err(program_engine::Error::HostMemory) => Err(unavailable("The contract engine is unavailable.")),
-			Err(_) => Ok(None),
+			Ok(run) => Ok(Ok(run)),
+			Err(Error::HostMemory) => Err(unavailable("The contract engine is unavailable.")),
+			Err(Error::Steps) => Ok(Err(InvalidTurnCode::TooMuchComputing)),
+			Err(Error::Memory | Error::Depth) => Ok(Err(InvalidTurnCode::TooMuchMemory)),
+			Err(_) => Ok(Err(InvalidTurnCode::StepNotAllowed)),
 		}
 	}
 
@@ -333,29 +340,36 @@ impl ContractRunDoc {
 		if updated && run.ended_at.is_none() { cx.edited(root, &["contract"]).await } else { cx.tx.put(root).await }
 	}
 
+	async fn invalid_turn(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, code: InvalidTurnCode) -> Result<(), Fault> {
+		let ended = ContractEnd { reason: ContractEndReason::InvalidTurn, code: Some(code), detail: None };
+		self.finish(cx, root, ContractRunState::Failed, ended, None).await
+	}
+
 	pub(super) async fn finish(
 		&mut self,
 		cx: &mut Cx<'_>,
 		root: &mut ItemDoc,
 		state: ContractRunState,
-		reason: &str,
+		ended: ContractEnd,
 		result: Option<u32>,
-		detail: Option<&str>,
 	) -> Result<(), Fault> {
 		self.adopted = result;
-		let mut body = json!({"outcome":state,"reason":reason});
-		if let Some(detail) = detail {
-			body["detail"] = json!(detail);
+		let mut body = json!(ended);
+		body["outcome"] = json!(state);
+		if state == ContractRunState::Canceled {
+			body["by"] = json!(cx.actor);
 		}
 		if let Some(n) = result {
 			body["result_of"] = json!(n);
 		}
 		self.append(cx, ChainKind::Ended, body).await?;
+		self.run.ended = Some(ended);
 		self.run.ended_at = Some(cx.time());
 		self.run.state = state;
 		self.run.steps.open = 0;
 		self.save(cx, root).await?;
 		let cause = match state {
+			ContractRunState::Canceled => return Ok(()),
 			ContractRunState::Done => Cause::Submit,
 			ContractRunState::Failed => Cause::PermanentFailure,
 			_ => Cause::Cancel,
@@ -439,7 +453,10 @@ impl ContractRunDoc {
 	) -> Result<(), Fault> {
 		use guild_contract_kit::wire;
 		if root.wake_ms.is_some_and(|at| at <= cx.now_ms()) {
-			return boxed(|| self.finish(cx, root, ContractRunState::Failed, "time_limit", None, None)).await;
+			return boxed(|| {
+				self.finish(cx, root, ContractRunState::Failed, end(ContractEndReason::TimeLimit, None), None)
+			})
+			.await;
 		}
 		if self.engine.abi != engine()?.identity().abi {
 			return Err(unavailable("The contract ABI for this run is unavailable."));
@@ -464,9 +481,11 @@ impl ContractRunDoc {
 					cx,
 					root,
 					ContractRunState::Stopped,
-					"assignee_gone",
+					end(
+						ContractEndReason::AssigneeGone,
+						Some("The person assigned to this decision can no longer work here."),
+					),
 					None,
-					Some("The person assigned to this decision can no longer work here."),
 				)
 				.await;
 		}
@@ -495,11 +514,9 @@ impl ContractRunDoc {
 		let input = turn::input(&self.needs, &state, &event).ok_or_else(invalid)?;
 		events.push(event);
 		let result = self.call(Workload::Live, version.module, Export::Next, input).await?;
-		let turn = result.and_then(|r| {
-			turn::checked(outline, self.run.ordered_in, &orders, &events, &r.value).map(|t| (t, r.steps))
-		});
-		let Some((turn, fuel)) = turn else {
-			return boxed(|| self.finish(cx, root, ContractRunState::Failed, "invalid_turn", None, None)).await;
+		let (turn, run) = match turn::check_answer(outline, self.run.ordered_in, &orders, &events, result) {
+			Ok(answer) => answer,
+			Err(code) => return boxed(|| self.invalid_turn(cx, root, code)).await,
 		};
 		let starter = match boxed(|| self.starter(cx)).await {
 			Ok(Some(who)) => who,
@@ -509,9 +526,8 @@ impl ContractRunDoc {
 						cx,
 						root,
 						ContractRunState::Failed,
-						"access_lost",
+						end(ContractEndReason::AccessLost, Some("The starter lost workspace membership.")),
 						None,
-						Some("The starter lost workspace membership."),
 					)
 					.await;
 			}
@@ -521,15 +537,14 @@ impl ContractRunDoc {
 						cx,
 						root,
 						ContractRunState::Failed,
-						"access_lost",
+						end(ContractEndReason::AccessLost, Some("The starter lost the right to give work here.")),
 						None,
-						Some("The starter lost the right to give work here."),
 					)
 					.await;
 			}
 			Err(error) => return Err(error),
 		};
-		boxed(|| self.apply(cx, &starter, root, outline, turn, fuel)).await
+		boxed(|| self.apply(cx, &starter, root, outline, turn, run.steps)).await
 	}
 }
 
@@ -557,7 +572,7 @@ impl Cx<'_> {
 	pub async fn expire_contract(&mut self, root: &mut ItemDoc) -> Result<(), Fault> {
 		let mut doc: ContractRunDoc =
 			self.tx.get(&within(&self.workspace_id(), &root.item.id)).await?.ok_or_else(invalid)?;
-		doc.finish(self, root, ContractRunState::Failed, "time_limit", None, None).await
+		doc.finish(self, root, ContractRunState::Failed, end(ContractEndReason::TimeLimit, None), None).await
 	}
 
 	pub fn contract_closed<'a>(
@@ -585,13 +600,9 @@ impl Cx<'_> {
 				let mut saved: ContractRunDoc =
 					self.tx.get(&within(&self.workspace_id(), &doc.item.id)).await?.ok_or_else(invalid)?;
 				if saved.run.ended_at.is_none() {
-					saved.run.state = ContractRunState::Canceled;
-					saved.run.ended_at = Some(self.time());
-					saved.run.steps.open = 0;
 					saved
-						.append(self, ChainKind::Ended, json!({"outcome":"canceled","reason":"closed","by":self.actor}))
+						.finish(self, doc, ContractRunState::Canceled, end(ContractEndReason::Closed, None), None)
 						.await?;
-					saved.save(self, doc).await?;
 				}
 			}
 			Ok(())

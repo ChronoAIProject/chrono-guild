@@ -1,6 +1,6 @@
 //! Admit syntax before running any tools. Parse the bodies of proof macros
 //! and attributes too: otherwise they are opaque token streams to Rust.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use guild_contract::contracts::Problem;
 use proc_macro2::{LineColumn, Span};
@@ -301,10 +301,10 @@ fn member(ty: &str, name: &str) -> bool {
 
 #[derive(Default)]
 pub struct Functions {
-	pub rules: BTreeSet<String>,
-	pub proofs: BTreeSet<String>,
+	pub rules: BTreeMap<String, usize>,
+	pub proofs: BTreeMap<String, usize>,
 	pub claims: BTreeMap<String, usize>,
-	pub specs: BTreeSet<String>,
+	pub specs: BTreeMap<String, usize>,
 	phases: Vec<(String, LineColumn)>,
 }
 
@@ -374,7 +374,7 @@ fn parse_file(tokens: proc_macro2::TokenStream, reviewed: bool) -> Result<Functi
 			Item::Use(u) => return Err(at(u.use_token.span, "expected a private contract import")),
 			Item::Fn(f) if matches!(f.sig.mode, FnMode::Default) => {
 				check.function(f)?;
-				fns.rules.insert(f.sig.ident.to_string());
+				fns.rules.insert(f.sig.ident.to_string(), f.sig.fn_token.span.start().line);
 			}
 			Item::Macro(m) if proof_only(&m.attrs) && m.mac.path.is_ident("verus") && m.ident.is_none() => {
 				opening(&m.attrs[0], m.mac.delimiter.span().open(), "verus! {")?;
@@ -390,7 +390,7 @@ fn parse_file(tokens: proc_macro2::TokenStream, reviewed: bool) -> Result<Functi
 						(FnMode::Spec(_), Publish::Open(_) | Publish::Closed(_) | Publish::Default) => &mut fns.specs,
 						_ => return Err(at(f.sig.span(), "expected a specification or proof function")),
 					}
-					.insert(f.sig.ident.to_string());
+					.insert(f.sig.ident.to_string(), f.sig.fn_token.span.start().line);
 					check.function(f)?;
 					if matches!(f.sig.mode, FnMode::Proof(_))
 						&& matches!(f.vis, syn::Visibility::Public(_))
@@ -408,13 +408,13 @@ fn parse_file(tokens: proc_macro2::TokenStream, reviewed: bool) -> Result<Functi
 		}
 	}
 	for (name, span) in check.calls {
-		if !fns.rules.contains(&name) && !fns.proofs.contains(&name) && !fns.specs.contains(&name) {
+		if !fns.rules.contains_key(&name) && !fns.proofs.contains_key(&name) && !fns.specs.contains_key(&name) {
 			return Err(at(span, "call a function of the contract or kit"));
 		}
 	}
 	for (set, names) in [(&fns.rules, ["start", "next"]), (&fns.specs, ["initial", "reacts"])] {
 		for name in names {
-			if !set.contains(name) {
+			if !set.contains_key(name) {
 				return Err(problem(PROGRAM, 1, 1, format!("expected a function named {name}")));
 			}
 		}
