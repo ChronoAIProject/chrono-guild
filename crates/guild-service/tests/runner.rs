@@ -1,6 +1,8 @@
 //! `guild-runner` against a real Guild, with stand-ins for Codex and Claude Code.
 
 mod support;
+#[path = "contract_fixture/workflow.rs"]
+mod workflow;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -5887,5 +5889,88 @@ async fn a_person_removes_one_agent_and_the_runner_restarts() -> Outcome {
 	let back = setup.give(0, json!([["tool", "finish", {"summary":"Back"}]])).await?;
 	setup.reach(&back.id, Status::Completed, 40).await?;
 	assert_eq!(setup.log()?[before..].matches(removed).count(), 2);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_reports_reach_the_review_and_history_even_after_a_lost_reply() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (busy, port) = Busy::before(guild.url.clone()).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+	setup.again_at(&port).await?;
+	let script = r#"test -f "$CHECK_REPORT_FILE" && test ! -s "$CHECK_REPORT_FILE"
+case "$CHECK_REPORT_FILE" in "$PWD"/*) exit 7;; esac
+echo "$CHECK_REPORT_FILE" > "$OUTPUT/path"
+case "$(cat "$OUTPUT/case")" in
+missing) exit 0;;
+blank) printf '  \n' > "$CHECK_REPORT_FILE";;
+long) printf '%02049d' 0 > "$CHECK_REPORT_FILE";;
+invalid) printf '\377' > "$CHECK_REPORT_FILE";;
+fail) printf 'One failed' > "$CHECK_REPORT_FILE"; exit 8;;
+timeout) printf 'Still checking' > "$CHECK_REPORT_FILE"; sleep 30;;
+pass) printf 'Checked two cases\nBoth passed' > "$CHECK_REPORT_FILE";;
+esac"#;
+	setup
+		.use_commands(&format!(
+			"[agents.commands.validate]\ntimeout_seconds = 2\nrun = [\"sh\", \"-ec\", '''{script}''']"
+		))
+		.await?;
+	let o = &setup.office;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, approval) = workflow::reporting(&setup.guild, o).await?;
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	let commit = git(&setup.repository(), &["rev-parse", "HEAD"]);
+	let reader = client(&setup.guild.url, "dev-person-bob");
+	for (case, exit, text) in [
+		("pass", 0, Some("Checked two cases\nBoth passed")),
+		("missing", 0, None),
+		("blank", 0, Some("  \n")),
+		("long", 0, None),
+		("invalid", 0, None),
+		("fail", 8, Some("One failed")),
+		("timeout", 124, Some("Still checking")),
+	] {
+		fs::write(setup.folder.join("case"), case)?;
+		if case == "pass" {
+			*busy.trouble() = Trouble { with: "submit", times: 2, done: true, keys: vec![] };
+		}
+		let (check, review) = workflow::to_check(o, &cid, &commit).await?;
+		let done = setup.reach(&check.id, Status::Completed, 30).await?;
+		assert_eq!(values(&done)["report"], json!(text), "{case}");
+		assert_eq!(values(&done)["exit_code"], exit, "{case}");
+		assert!(!Path::new(fs::read_to_string(setup.folder.join("path"))?.trim()).exists());
+		assert_eq!(setup.runs(&check.id).await?.len(), 1);
+		if case == "pass" {
+			until(
+				"the runner repeats the lost answer",
+				20,
+				async || Ok((busy.trouble().keys.len() == 2).then_some(())),
+			)
+			.await?;
+			let keys = busy.trouble().keys.clone();
+			assert_eq!(keys[0], keys[1]);
+		}
+		let graph = p.get_contract_graph(id, &check.root_id).await?;
+		let evidence = json!(graph.nodes[2].evidence);
+		assert_eq!(evidence["passed"], case == "pass", "{case}");
+		assert_eq!(evidence["timed_out"] == true, case == "timeout");
+		assert_eq!(evidence["report"], json!(text));
+		let entries = p.list_contract_history(id, &check.root_id, &PageQuery::default()).await?.items;
+		assert_eq!(entries.iter().filter(|e| json!(e)["evidence"] == evidence).count(), 1);
+		let briefing = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+		let goal = &briefing.work_item.goal;
+		assert!(
+			goal.contains("Read this note") && goal.contains(if case == "pass" { "passed." } else { "did not pass." }),
+			"{goal}"
+		);
+		if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
+			assert!(goal.contains(&text.replace('\n', "\n> ")));
+			assert!(!setup.said(&check.id).await?.join("\n").contains(text));
+			assert!(entries.iter().all(|entry| !json!(entry.body).to_string().contains(text.lines().next().unwrap())));
+		}
+		assert!(p.verify_contract_run(id, &check.root_id).await?.ok);
+	}
 	setup.clean().await
 }

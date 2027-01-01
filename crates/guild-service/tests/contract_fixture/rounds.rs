@@ -249,3 +249,70 @@ async fn a_failed_deployment_keeps_the_rounds_before_the_merge() -> Outcome {
 async fn another_repair_keeps_the_rounds_before_the_merge() -> Outcome {
 	across_merge(2).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_one_reviews_follow_the_reviewer_across_repairs() -> Outcome {
+	let (guild, o, cid, _) = engineering().await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let input = serde_json::from_value(json!({"needs":{"goal":"Update the note","ask_before_merge":true}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?.id;
+	let plan = latest(&o, &root).await?;
+	let mut proposed = submit(json!({}));
+	proposed.result.summary = "Keep the headings".into();
+	p.submit_run(&take(p, &plan).await?, &proposed, &random()).await?;
+	let first = "1".repeat(40);
+	let second = "2".repeat(40);
+	for (commit, reviewers) in [(&first, [1, 2]), (&second, [2, 1])] {
+		let work = latest(&o, &root).await?;
+		let built = submit(json!({"commit":commit,"link":"https://example.org/change"}));
+		p.submit_run(&take(p, &work).await?, &built, &random()).await?;
+		let items = children(&o, &root).await?;
+		let [check, reviews @ ..] = &items[items.len() - 3..] else { panic!() };
+		let worker = o.worker(0);
+		worker.submit_run(&take(&worker, check).await?, &checked("test", commit, 0), &random()).await?;
+		for (review, n) in reviews.iter().zip(reviewers) {
+			let reviewer = o.worker(n);
+			let briefing = reviewer.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+			let goal = &briefing.work_item.goal;
+			if commit == &second {
+				assert!(goal.contains(&first) && goal.contains(&second), "{goal}");
+				assert!(goal.contains(&format!("Finding {n}")) && !goal.contains(&format!("Finding {}", 3 - n)));
+				assert!(goal.contains("Keep the headings") && goal.contains("Confirm the difference"));
+			}
+			let result =
+				submit(json!({"approved":n==2 || commit == &second,"commit":commit,"findings":format!("Finding {n}")}));
+			reviewer.submit_run(&Held::from(&briefing), &result, &random()).await?;
+		}
+	}
+	follows(&o, &root).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outcome {
+	let (guild, o, cid, _) = engineering().await?;
+	let id = &o.workspace.id;
+	let root = planned(&o, &cid, true, "Update the note").await?;
+	let work = latest(&o, &root).await?;
+	let commit = "1".repeat(40);
+	let built = submit(json!({"commit":commit,"link":"https://example.org/change"}));
+	o.person.submit_run(&take(&o.person, &work).await?, &built, &random()).await?;
+	let check = children(&o, &root).await?.remove(2);
+	let worker = o.worker(0);
+	worker.submit_run(&take(&worker, &check).await?, &checked("test", &commit, 0), &random()).await?;
+
+	let entries: Vec<ChainEntry> = serde_json::from_str(include_str!("version-one.json"))?;
+	for entry in &entries {
+		let key = format!("{id}/{root}/{:020}", entry.number);
+		guild.edit("contract_history", &key, |doc| doc["entry"] = json!(entry)).await?;
+	}
+	let last = entries.last().unwrap();
+	guild
+		.edit("contract_runs", &format!("{id}/{root}"), |doc| {
+			doc["approval"] = entries[0].body.as_ref().unwrap()["approval"].clone();
+			doc["run"]["head"]["hash"] = json!(last.hash);
+		})
+		.await?;
+	follows(&o, &root).await?;
+	guild.clean().await
+}

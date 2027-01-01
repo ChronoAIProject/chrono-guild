@@ -1,6 +1,8 @@
 //! An administrator removes a person from a workspace, or a workspace with its last person.
 
 mod support;
+#[path = "contract_fixture/workflow.rs"]
+mod workflow;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -1909,5 +1911,56 @@ async fn someone_in_no_workspace_can_be_erased() -> Outcome {
 	done(&root, &erasure.id).await?;
 	assert_eq!(holding(&guild, THEIRS).await?, Vec::<String>::new());
 	assert_eq!(code(them.get_runtime(&runtime.id).await), Some(ErrorCode::NotFound));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sealed_check_report_disappears_from_the_item_graph_and_history() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let o = open(&guild).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, approval) = workflow::reporting(&guild, &o).await?;
+	let checker = serde_json::from_value(json!({"name":"Checker","owner":{"type":"person","id":"alice"},
+		"supports":["expected_values","commands","check_reports"],"capabilities":["command:validate"]}))?;
+	o.runtime.put_agent(id, &o.runtime_id, "w0", &checker).await?;
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	let commit = "a".repeat(40);
+	let (check, review) = workflow::to_check(&o, &cid, &commit).await?;
+	let worker = o.worker(0);
+	let run = worker.claim_work_item(id, &check.id, &claim(None), &random()).await?;
+	let text = "Only the sealed report contains this sentence";
+	let answer = serde_json::from_value(json!({"result":{"summary":"Done","output":{"values":{
+		"command":"validate","exit_code":1,"duration_ms":2,"output_sha256":"1".repeat(64),"commit":commit,"report":text
+	}}}}))?;
+	worker.submit_run(&Held::from(&run), &answer, &random()).await?;
+	let other = person(&guild, "bob");
+	let briefing = other.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+	assert!(briefing.work_item.goal.contains(text));
+	let read = async |who: &Client, visible: bool| -> Outcome {
+		let item = who.get_work_item(id, check.id.as_str()).await?;
+		let graph = who.get_contract_graph(id, &check.root_id).await?;
+		let history = who.list_contract_history(id, &check.root_id, &PageQuery::default()).await?;
+		for value in [json!(item), json!(graph), json!(history)] {
+			assert_eq!(value.to_string().contains(text), visible);
+		}
+		Ok(())
+	};
+	read(p, true).await?;
+	let data = guild.data().await?;
+	for name in data.list_collection_names().await? {
+		let mut docs = data.collection::<Document>(&name).find(doc! {}).await?;
+		while docs.advance().await? {
+			assert!(!holds(docs.current().as_bytes(), text), "{name}");
+		}
+	}
+	p.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
+	p.put_member(id, "bob", &PutMember::new("Bob", Role::Owner)).await?;
+	other.remove_member(id, "alice").await?;
+	let admin = person(&guild, "root");
+	let job = admin.create_erasure(&CreateErasure { erase_text: true, ..erase(&o, "alice") }, &random()).await?;
+	guild.age_erasure(&job.id).await?;
+	done(&admin, &job.id).await?;
+	read(&other, false).await?;
+	assert!(holding(&guild, text).await?.is_empty());
 	guild.clean().await
 }
