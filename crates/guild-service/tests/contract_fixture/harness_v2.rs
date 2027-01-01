@@ -13,8 +13,8 @@ async fn team(o: &Office, version: &ContractVersion) -> Outcome<ApproveContract>
 	let person = Assignee::Member(o.workspace.escalation_contact.clone());
 	let (work, judge, challenger) = match o.agents.len() {
 		3 => (person.clone(), agent(0), agent(0)),
-		4 => (agent(0), agent(3), agent(1)),
-		_ => panic!("expected three or four agents"),
+		4.. => (agent(0), agent(3), agent(1)),
+		_ => panic!("expected at least three agents"),
 	};
 	let commands = &version.outline.commands;
 	let capabilities = commands.iter().map(|c| format!("command:{c}")).collect::<Vec<_>>();
@@ -73,6 +73,14 @@ fn step(item: &WorkItem) -> u32 {
 	item.step.as_ref().unwrap().step.unwrap()
 }
 
+fn build_result(commit: &str) -> Submit {
+	submit(json!({
+		"link":"https://example.org/change", "commit":commit,
+		"failed_before":"The single-entry test lost its only entry",
+		"evidence":"Length proven, round trip tested, valid input assumed"
+	}))
+}
+
 impl<'a> Run<'a> {
 	async fn start(o: &'a Office, cid: &ContractId, vote: bool) -> Outcome<Self> {
 		Self::with_options(o, cid, false, vote, false).await
@@ -113,12 +121,7 @@ impl<'a> Run<'a> {
 
 	async fn build(&self, number: u32, commit: &str) -> Outcome<[WorkItem; 3]> {
 		let [build] = self.open([number]).await?;
-		let answer = submit(json!({
-			"link":"https://example.org/change", "commit":commit,
-			"failed_before":"The single-entry test lost its only entry",
-			"evidence":"Length proven, round trip tested, valid input assumed"
-		}));
-		self.send(&build, answer).await?;
+		self.send(&build, build_result(commit)).await?;
 		let checks = self.open([4, 5, 6]).await?;
 		for item in &checks {
 			assert_eq!(item.input.as_ref().unwrap()["check"]["commit"], commit);
@@ -242,6 +245,102 @@ async fn conflicting_fixed_roles_are_named_at_approval() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fixed_assignments_and_department_claims_follow_the_same_role_table() -> Outcome {
+	use guild_client::contract::common::Party;
+	let roles = [
+		("judge", &[][..]),
+		("checks", &[]),
+		("approver", &[]),
+		("planner", &["approver"]),
+		("challenger", &["approver", "judge", "checks"]),
+		("builder", &["approver", "planner"]),
+		("reader", &["approver", "challenger", "checks"]),
+		("breaker", &["approver", "challenger", "checks"]),
+		("merger", &["approver", "planner", "builder"]),
+		("tester", &["approver", "challenger", "reader", "breaker", "judge", "checks"]),
+	];
+	let (guild, o) = with_agents(2, roles.len() - 1).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, mut fixed) = create(&o).await?;
+	let mut members = o.agents.iter().map(|a| Party::Agent(a.id.clone())).collect::<Vec<_>>();
+	members.insert(2, Party::Member(o.workspace.escalation_contact.clone()));
+	let pool = serde_json::from_value(json!({
+		"name":"Engineering","leader":leads(&members[0]),"members":members,"routing":"open"
+	}))?;
+	let dept = p.create_department(id, &pool, &random()).await?;
+	let assignee = |i: usize| match &members[i] {
+		Party::Agent(id) => Assignee::Agent(id.clone()),
+		Party::Member(id) => Assignee::Member(id.clone()),
+	};
+	for (i, &(role, _)) in roles.iter().enumerate() {
+		if role != "checks" {
+			fixed.roles.insert(role.into(), assignee(i));
+		}
+	}
+	let mut pooled = fixed.clone();
+	for &(role, _) in &roles[3..] {
+		pooled.roles.insert(role.into(), Assignee::from(dept.id.clone()));
+	}
+	for (i, &(role, allowed)) in roles.iter().enumerate().skip(3) {
+		for (j, &(other, _)) in roles[..i].iter().enumerate() {
+			let mut pair = fixed.clone();
+			pair.roles.insert(role.into(), assignee(j));
+			let result = p.approve_contract(id, &cid, 1, &pair).await;
+			if allowed.contains(&other) {
+				result?;
+			} else {
+				assert_eq!(result.unwrap_err().code(), Some(ErrorCode::NotIndependent), "{role} with {other}");
+			}
+		}
+	}
+	p.approve_contract(id, &cid, 1, &pooled).await?;
+	for (i, &(role, allowed)) in roles.iter().enumerate().skip(3) {
+		for (j, &(other, _)) in roles[..i].iter().enumerate() {
+			let run = Run::with_options(&o, &cid, true, false, true).await?;
+			for (k, &(name, _)) in roles.iter().enumerate().skip(3) {
+				let item = children(&o, &run.root)
+					.await?
+					.into_iter()
+					.find(|item| item.step.as_ref().unwrap().role.as_deref() == Some(name))
+					.unwrap();
+				let worker = match &members[if k == i { j } else { k }] {
+					Party::Member(_) => p.clone(),
+					Party::Agent(id) => o.runtime.as_agent(id),
+				};
+				let result = worker.claim_work_item(id, &item.id, &claim(None), &random()).await;
+				if k == i && !allowed.contains(&other) {
+					assert_eq!(result.unwrap_err().code(), Some(ErrorCode::NotIndependent), "{role} with {other}");
+					break;
+				}
+				let held = Held::from(&result?);
+				let answer = match name {
+					"planner" => submit(reviewed_setup::plan_values()),
+					"challenger" => submit(json!({"approved":true})),
+					"builder" => build_result(&"a".repeat(40)),
+					"merger" => submit(json!({"commit":"b".repeat(40)})),
+					_ => verdict(&item, true),
+				};
+				worker.submit_run(&held, &answer, &random()).await?;
+				match name {
+					"challenger" => choose(&o, &run.open([17]).await?[0], "Build it").await?,
+					"builder" => run.green(&run.open([4, 5, 6]).await?).await?,
+					"breaker" => {
+						let [safe, data] = run.open([10, 19]).await?;
+						run.send(&safe, verdict(&safe, false)).await?;
+						run.green(&[data]).await?;
+						run.green(&run.open([18]).await?).await?;
+					}
+					"merger" => run.green(&run.open([13, 14]).await?).await?,
+					"tester" => assert_eq!(p.get_contract_run(id, &run.root).await?.state, ContractRunState::Done),
+					_ => {}
+				}
+			}
+		}
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn approval_names_missing_assignments_and_start_rechecks_report_support() -> Outcome {
 	let (guild, o) = with_agents(2, 4).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
@@ -309,6 +408,27 @@ async fn a_review_asks_after_two_attempts() -> Outcome {
 	retry(&o, &item, 1, true).await?;
 	retry(&o, &item, 2, false).await?;
 	run.stop().await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_counted_return_names_the_step_and_run_at_the_attempt_limit() -> Outcome {
+	let (guild, o, cid) = ready().await?;
+	let run = Run::start(&o, &cid, false).await?;
+	let item = run.plan().await?;
+	let worker = o.worker(1);
+	let release = Release { counts: true, reason: "Restarting".into(), usage: None, continuation: None };
+	let first = worker.release_run(&take(&worker, &item).await?, &release, &random()).await?;
+	next_check_attempt(&guild, &o, &first).await?;
+	let last = take(&worker, &item).await?;
+	let result = worker.release_run(&last, &release, &random()).await?;
+	assert_eq!(result.status, Status::Waiting);
+	let query = AskQuery { work_item_id: Some(item.id.clone()), ..Default::default() };
+	let ask = o.person.list_asks(&o.workspace.id, &query).await?.items.remove(0);
+	let AskBody::Decision { reason: StopReason::Attempts, detail: Some(detail), .. } = ask.body else { panic!() };
+	for part in [&item.title, "Restarting", "log", last.run_id.as_str()] {
+		assert!(detail.contains(part), "{detail}");
+	}
 	guild.clean().await
 }
 
