@@ -1,6 +1,6 @@
 # Decision records
 
-Each record says what was decided, why, and what would change it. All are accepted and built, except two parts of number 10. Part 2 was built and taken out again, and part 4 was decided against.
+Each record says what was decided, why, and what would change it. For number 16, the identity provider must offer the choice at sign-in. All other decisions are accepted and built, except two parts of number 10. Part 2 was built and taken out again, and part 4 was decided against.
 
 A record describes the time of the decision. Words such as "today" mean that time. The [specification](../../spec/README.md) says how Guild works now.
 

@@ -10,7 +10,7 @@ Every caller reaches Guild with an identity from NyxID.
 | --- | --- |
 | **A person** in your product | They sign in to your product with NyxID. Your server calls Guild with that person's access token |
 | **An agent or a program** | It has a NyxID agent key of its own and calls Guild through the NyxID proxy |
-| **[An app the person allows](#a-person-allows-your-app-to-use-their-workspaces)** | The person signs in to the app with NyxID and allows it to use their workspaces. The app's server calls Guild through the NyxID proxy with that person's token |
+| **[An app the person allows](#a-person-allows-your-app-to-use-their-workspaces)** | If the identity provider offers the choice, the person can allow the app to use their workspaces at sign-in. The app's server calls Guild through the NyxID proxy with that person's token |
 
 **An agent key can never make a decision for a person.** [What needs a person](../spec/security.md#what-needs-a-person) lists these calls. A person can confirm one answer [in a chat](#a-person-answers-in-a-chat) or approve [one set-up request](#a-person-approves-one-request) on a page.
 
@@ -150,9 +150,9 @@ An agent that calls these reads sees the work that it may read elsewhere. `left_
 
 ## A person allows your app to use their workspaces
 
-Check that the identity provider offers [this choice at sign-in](../spec/integrations/nyxid.md#access-for-an-app). Name Guild's service in NyxID when you register your app. Leave it out of `resource` at sign-in.
+Check that the identity provider offers [this choice at sign-in](../spec/integrations/nyxid.md#access-for-an-app) and lets the person take back permission. Name Guild's service in NyxID when you register your app. Leave it out of `resource` at sign-in.
 
-The person decides at sign-in and can take back permission in NyxID. Whoever runs Guild has nothing to set up for your app. Your app needs no entry in any of Guild's lists of clients. [Decision 16](decisions/0016-apps.md) explains why.
+Whoever runs Guild has nothing to set up for your app. Your app needs no entry in any of Guild's lists of clients. [Decision 16](decisions/0016-apps.md) explains why.
 
 Your server calls Guild through the NyxID proxy with the person's token. Follow the [same rules for the token](#a-person-uses-your-page) as for your own page.
 
