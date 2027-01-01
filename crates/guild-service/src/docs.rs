@@ -8,7 +8,7 @@ use std::{
 use guild_contract::{
 	ask::{Ask, AskBody, AskState, StopReason},
 	common::*,
-	contracts::{Approval, ChainEntry, Contract, ContractRun, ContractVersion, NodeSubject},
+	contracts::{Approval, ChainEntry, Contract, ContractRun, ContractVersion, NodeSubject, VersionState},
 	erasure::{Erasure, ErasureState},
 	event::Event,
 	identity::ClearIdentity,
@@ -48,7 +48,7 @@ pub const AGENTS_VERSION: i64 = 1;
 pub const DEPARTMENTS_VERSION: i64 = 1;
 pub const PROJECTS_VERSION: i64 = 1;
 pub const CONTRACTS_VERSION: i64 = 1;
-pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
+pub const CONTRACT_VERSIONS_VERSION: i64 = 2;
 pub const CONTRACT_RUNS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
 pub const ITEMS_VERSION: i64 = 7;
@@ -384,6 +384,55 @@ pub struct ContractVersionDoc {
 	pub version: ContractVersion,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub module: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub image_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub build_status: Option<BuildStatus>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub tries: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub stopped: Option<bool>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct BuildStatus {
+	pub state: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct BuilderDoc {
+	pub withdrawn: BTreeSet<String>,
+	// A withdrawal must preserve claims written by a newer server.
+	#[serde(flatten)]
+	pub other: BTreeMap<String, Value>,
+}
+
+impl BuilderDoc {
+	pub const KEY: &str = "all";
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BuildTurnDoc {
+	pub owner: Owner,
+	pub last_turn: i64,
+	pub workspaces: BTreeMap<WorkspaceId, i64>,
+}
+
+impl BuildTurnDoc {
+	pub fn key_for(owner: &Owner) -> String {
+		crate::erasure::by(&owner_key(owner))
+	}
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ContractGrantDoc {
+	pub workspace_id: WorkspaceId,
+	pub contract_id: ContractId,
+	pub number: u32,
+	pub recipient: String,
+	pub granted_by: MemberId,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -429,10 +478,15 @@ pub struct ContractRunDoc {
 }
 
 impl ContractVersionDoc {
+	fn waiting(&self) -> bool {
+		self.version.state == VersionState::Submitted
+			&& self.version.source.is_some()
+			&& self.version.build.is_none()
+			&& self.stopped != Some(true)
+	}
+
 	pub fn is_catalog_version(&self) -> bool {
-		self.built_in.unwrap_or_else(|| {
-			self.module.is_some() && self.version.state == guild_contract::contracts::VersionState::Built
-		})
+		self.built_in.unwrap_or_else(|| self.module.is_some() && self.version.state == VersionState::Built)
 	}
 	pub fn key_for(workspace: &WorkspaceId, contract: &ContractId, number: u32) -> String {
 		format!("{workspace}/{contract}/{number:010}")
@@ -1417,7 +1471,22 @@ docs! {
 	ContractVersionDoc "contract_versions" together, |d| Self::key_for(&d.workspace_id, &d.contract_id, d.version.number), [
 		"workspace" => [d.workspace_id.as_str()],
 		"contract" => [d.contract_id.as_str()],
+		"waiting" => d.waiting().then_some(d.workspace_id.as_str()),
+		"saved_ms" => [d.version.published_at.0.as_millisecond()],
 		"v" => [CONTRACT_VERSIONS_VERSION]
+	];
+	BuilderDoc "builder" plain, |_d| Self::KEY.to_owned(), [];
+	BuildTurnDoc "build_turns", |d| Self::key_for(&d.owner), [
+		"last_turn" => [d.last_turn],
+		"workspace" => d.workspaces.keys().map(|id| id.as_str())
+	];
+	ContractGrantDoc "contract_grants", |d| {
+		let version = ContractVersionDoc::key_for(&d.workspace_id, &d.contract_id, d.number);
+		format!("{version}/{}", crate::erasure::by(&d.recipient))
+	}, [
+		"workspace" => [d.workspace_id.as_str()],
+		"recipient" => [crate::erasure::by(&d.recipient)],
+		"by" => [d.granted_by.as_str()]
 	];
 	ContractRunDoc "contract_runs" together, |d| within(&d.workspace_id,&d.run.work_item_id), [
 		"workspace" => [d.workspace_id.as_str()],

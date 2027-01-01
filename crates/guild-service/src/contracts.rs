@@ -140,11 +140,12 @@ impl ContractDoc {
 		version
 	}
 
-	async fn version(&self, cx: &mut Cx<'_>) -> Result<ContractVersion, Fault> {
+	async fn stored_version(&self, cx: &mut Cx<'_>) -> Result<ContractVersionDoc, Fault> {
 		let number = cx.segment("number").parse().map_err(|_| not_found())?;
 		let key = ContractVersionDoc::key_for(&self.contract.workspace_id, &self.contract.id, number);
-		let doc: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(not_found)?;
-		Ok(self.with_approval(doc.version))
+		let mut doc: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(not_found)?;
+		doc.version = self.with_approval(doc.version);
+		Ok(doc)
 	}
 
 	pub async fn save(&mut self, cx: &mut Cx<'_>, fields: &[&str]) -> Result<(), Fault> {
@@ -174,6 +175,10 @@ impl ContractDoc {
 			workspace_id: self.contract.workspace_id.clone(),
 			contract_id: self.contract.id.clone(),
 			version: submission.version,
+			image_id: None,
+			build_status: None,
+			tries: None,
+			stopped: None,
 		};
 		cx.tx.put(&doc).await?;
 		doc.version.source = None;
@@ -196,7 +201,7 @@ pub async fn list_versions(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn get_version(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	viewer(cx).await?;
-	Reply::json(200, &contract(cx).await?.version(cx).await?)
+	Reply::json(200, &contract(cx).await?.stored_version(cx).await?.version)
 }
 
 pub async fn author(cx: &mut Cx<'_>) -> Result<Actor, Fault> {
@@ -484,7 +489,8 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.open_workspace()?;
 	let wanted: ApproveContract = cx.body()?;
 	let mut doc = contract(cx).await?;
-	let mut version = doc.version(cx).await?;
+	let stored = doc.stored_version(cx).await?;
+	let version = &stored.version;
 	if version.hash != wanted.hash {
 		return Err(Fault::field("/hash", "does not match this version"));
 	}
@@ -494,7 +500,16 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			"Only built versions can be approved. This server does not run submitted source.",
 		));
 	}
+	if !stored.is_catalog_version() {
+		if !runs::built(version) {
+			return Err(runs::invalid());
+		}
+		let build = version.build.as_ref().ok_or_else(runs::invalid)?;
+		runs::checked_module(stored.module.as_deref(), &build.module_sha256)?;
+		stored.check_image(&mut cx.tx).await?;
+	}
 	assignments(cx, &Who::Member(member.clone()), &member.id, &version.outline, &wanted.roles, &wanted.checks).await?;
+	let mut version = stored.version;
 	version.source = None;
 	if version
 		.approval
@@ -523,7 +538,7 @@ pub async fn revoke(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	cx.enter_as(Role::Admin).await?;
 	cx.open_workspace()?;
 	let mut doc = contract(cx).await?;
-	if doc.version(cx).await?.approval.is_some() {
+	if doc.stored_version(cx).await?.version.approval.is_some() {
 		doc.contract.approved_version = None;
 		doc.approval = None;
 		doc.save(cx, &["approved_version", "approval"]).await?;

@@ -212,6 +212,7 @@ pub async fn start(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !built(v) || v.hash != approval.hash || v.number != number || version.contract_id != contract.contract.id {
 		return Err(invalid());
 	}
+	version.check_image(&mut cx.tx).await?;
 	let needs = turn::needs(&v.outline, &wanted)?;
 	let field = if wanted.version.is_some() { "/version" } else { "" };
 	let input = json!({"needs":wanted.needs});
@@ -285,6 +286,14 @@ pub(super) fn end(reason: ContractEndReason, detail: Option<&str>) -> ContractEn
 	ContractEnd { reason, code: None, detail: detail.map(str::to_owned) }
 }
 
+pub(super) fn checked_module(module: Option<&str>, digest: &str) -> Result<Vec<u8>, Fault> {
+	let wasm = BASE64.decode(module.ok_or_else(invalid)?).map_err(|_| invalid())?;
+	if body_digest(&wasm) != digest {
+		return Err(invalid());
+	}
+	Ok(wasm)
+}
+
 impl ContractRunDoc {
 	pub(super) async fn call(
 		&self,
@@ -294,10 +303,7 @@ impl ContractRunDoc {
 		input: Vec<u8>,
 	) -> Result<turn::Answer, Fault> {
 		use program_engine::Error;
-		let wasm = BASE64.decode(module.ok_or_else(invalid)?).map_err(|_| invalid())?;
-		if body_digest(&wasm) != self.module_sha256 {
-			return Err(invalid());
-		}
+		let wasm = checked_module(module.as_deref(), &self.module_sha256)?;
 		let engine = engine()?;
 		let limits = self.limits;
 		let answer = workload

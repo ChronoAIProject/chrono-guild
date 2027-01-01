@@ -10,11 +10,14 @@ author_association
 authorization_details
 awaiting_review
 board_sessions
+build_turns
 changes_requested
 check_reports
 client_id
 commit_not_found
 connected_slaves
+contract_grants
+contract_versions
 conversation_output_gap
 data_keys
 developer_app_ids

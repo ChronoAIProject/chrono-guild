@@ -45,6 +45,9 @@ enum Command {
 	/// Keep the erasures outside the database, and repeat them on one that was restored from a backup.
 	#[command(subcommand)]
 	Erasures(settings::Erasures),
+	/// Manage withdrawn workflow builder images.
+	#[command(subcommand)]
+	Builder(settings::Builder),
 	/// Serve every operation with development sign-in, for one machine. Without a database, everything is
 	/// lost on exit.
 	#[cfg(feature = "mock")]
@@ -56,7 +59,9 @@ async fn main() -> ExitCode {
 	let command = Args::parse().command;
 	let output = match &command {
 		Command::Serve(_) => BoxMakeWriter::new(std::io::stdout),
-		Command::Keys(_) | Command::Show(_) | Command::Erasures(_) => BoxMakeWriter::new(std::io::stderr),
+		Command::Keys(_) | Command::Show(_) | Command::Erasures(_) | Command::Builder(_) => {
+			BoxMakeWriter::new(std::io::stderr)
+		}
 		// The mock prints its address and the sample's settings for scripts to read.
 		#[cfg(feature = "mock")]
 		Command::Mock(_) => BoxMakeWriter::new(std::io::stderr),
@@ -68,6 +73,7 @@ async fn main() -> ExitCode {
 		Command::Serve(settings) => serve(*settings).await,
 		Command::Show(settings) => settings.run().await.map_err(Into::into),
 		Command::Erasures(settings) => settings.run().await.map_err(Into::into),
+		Command::Builder(settings) => settings.run().await.map_err(Into::into),
 		Command::Keys(settings) => match settings.check().await {
 			Ok(true) => Ok(()),
 			Ok(false) => return ExitCode::FAILURE,

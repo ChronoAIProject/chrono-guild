@@ -844,10 +844,8 @@ impl Guild {
 		.await
 	}
 
-	pub async fn grant(&self, workspace: &Workspace, contract: &ContractId, recipient: &str) -> Outcome {
+	pub async fn grant(&self, id: &WorkspaceId, contract: &ContractId, giver: &MemberId, recipient: &str) -> Outcome {
 		let to = guild_service::erasure::by(recipient);
-		let id = &workspace.id;
-		let giver = &workspace.escalation_contact;
 		let key = format!("{id}/{contract}/0000000001/{to}");
 		let body = json!({"workspace_id":id, "contract_id":contract, "number":1,
 			"recipient":recipient, "granted_by":giver});

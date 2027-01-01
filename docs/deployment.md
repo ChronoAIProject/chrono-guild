@@ -130,6 +130,10 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
 
+Upgrade every replica to a version that reads [workflow build records and offers](../spec/contracts.md) before a later release starts writing them. An older replica can drop these fields when it rewrites a version. Guild rebuilds the search fields for versions saved before or during the upgrade, including saves by an older replica. This release has no build or sharing switch.
+
+To return from a release that writes those records, disable sharing and building first. Finish or cancel runs of authored versions. This release still enforces [image withdrawals](operations.md#withdraw-a-builder-image). Go back further only if no authored builds, build turns or offers remain. Finish or cancel all contract runs and turn off `GUILD_CONTRACTS` on every replica first.
+
 To package a built-in contract, copy the builder’s four files to `contracts/built-in/<key>/{outline.json,contract.rs,contract.wasm,version.json}` and rebuild the service. Use 1 to 64 lowercase ASCII letters, digits, hyphens or underscores for the key. The build checks the files against the record. Keep the same catalog on every replica. A workspace copies the module when it adopts the version, so updating the catalog leaves existing runs on their original module. Each call has a limit of 25 million fuel units.
 
 ### Let people run agents on their own machines

@@ -140,6 +140,12 @@ for writing. Once it exits, the helper makes the file executable and moves it in
 ## WebAssembly contracts
 
 See [Build a contract](contract-builder.md) for source checks and proofs.
+To test rollback with a second server, set `GUILD_TEST_PREVIOUS` to a directory containing the
+`guild` binary with the previous search fields for contract versions. With the test stores running,
+run `cargo test -p guild-service --test contract_runs either_server_can_save -- --ignored`.
+Both servers save versions in one database. The older server rewrites a version before the new
+server starts again and finds all the waiting versions.
+
 The [contract runtime](decisions/0014-program-engine.md) has its own tests. They need no service or database.
 Run these commands at the repository root with the pinned Rust toolchain.
 

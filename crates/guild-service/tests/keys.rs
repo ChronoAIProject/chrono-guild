@@ -374,7 +374,7 @@ async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 		source: "fn draft() {}".into(),
 	};
 	let cid = person.create_contract(&workspace.id, &files, &random()).await?.id;
-	guild.grant(&workspace, &cid, "guest").await?;
+	guild.grant(&workspace.id, &cid, &workspace.escalation_contact, "guest").await?;
 	guild.build_turns("alice", &[&workspace.id]).await?;
 	let version = format!("{first}/{cid}/0000000001");
 	guild

@@ -18,6 +18,13 @@ async fn withdrawal_takes_a_full_commit_and_repeats_safely() -> Outcome {
 	let again = guild.command(&["builder", "withdraw", &image]).await?;
 	assert_eq!(again, (true, format!("{image} was already withdrawn.\n")));
 	assert_eq!(guild.command(&["builder", "list"]).await?, (true, format!("{image}\n")));
+	guild.edit("builder", "all", |doc| doc["claims"] = json!([42])).await?;
+	let (two, three) = ("b".repeat(40), "c".repeat(40));
+	let withdraw = async |id: &str| guild.command(&["builder", "withdraw", id]).await;
+	let (a, b) = tokio::try_join!(withdraw(&two), withdraw(&three))?;
+	assert!(a.0 && b.0);
+	assert_eq!(guild.command(&["builder", "list"]).await?, (true, format!("{image}\n{two}\n{three}\n")));
+	assert_eq!(guild.all("builder").await?[0]["claims"], json!([42]));
 	guild.clean().await
 }
 

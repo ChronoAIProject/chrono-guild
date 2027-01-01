@@ -14,7 +14,7 @@ use guild_service::{
 	app::{App, PushPolicy},
 	auth::Identity,
 	board::{self, Board},
-	erasure,
+	builder, erasure,
 	erasure_list::ErasureList,
 	keys::{Documents, Keys},
 	kms::{GcpKms, KeyProvider, Local},
@@ -233,6 +233,42 @@ impl Show {
 	pub async fn run(self) -> Result<(), String> {
 		let (keys, store) = self.stored.open().await?;
 		println!("{}", guild_service::bodies::show(&store, &keys, &self.kind, &self.key, &self.by).await?);
+		Ok(())
+	}
+}
+
+#[derive(Subcommand)]
+pub enum Builder {
+	/// Prevent approvals and new runs of versions built with this image.
+	Withdraw {
+		/// The full 40-digit hexadecimal commit of the image.
+		image_id: String,
+		#[command(flatten)]
+		stored: Box<Stored>,
+	},
+	/// Print withdrawn image IDs, one per line.
+	List(Box<Stored>),
+}
+
+impl Builder {
+	pub async fn run(self) -> Result<(), String> {
+		match self {
+			Self::Withdraw { image_id, stored } => {
+				let (_, store) = stored.open().await?;
+				let (image, changed) = builder::withdraw(&store, &image_id).await?;
+				if changed {
+					println!("Withdrew {image}.");
+				} else {
+					println!("{image} was already withdrawn.");
+				}
+			}
+			Self::List(stored) => {
+				let (_, store) = stored.open().await?;
+				for image in builder::list(&store).await? {
+					println!("{image}");
+				}
+			}
+		}
 		Ok(())
 	}
 }

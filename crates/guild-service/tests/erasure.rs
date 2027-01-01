@@ -2041,7 +2041,7 @@ async fn erasure_clears_the_plan_note_its_copy_and_open_points() -> Outcome {
 async fn offered(guild: &Guild, office: &Office, recipient: &str) -> Outcome<ContractId> {
 	let files = CreateContract::Source { outline: workflow::outline().to_string(), source: "fn draft() {}".into() };
 	let cid = office.person.create_contract(&office.workspace.id, &files, &random()).await?.id;
-	guild.grant(&office.workspace, &cid, recipient).await?;
+	guild.grant(&office.workspace.id, &cid, &office.workspace.escalation_contact, recipient).await?;
 	Ok(cid)
 }
 
@@ -2050,9 +2050,11 @@ async fn build_records_follow_erasure_after_a_change_of_owner() -> Outcome {
 	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into()), stored_key()]).await?;
 	let office = open(&guild).await?;
 	let (id, root) = (&office.workspace.id, person(&guild, "root"));
-	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let admin = office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;
 	let cid = offered(&guild, &office, THEIRS).await?;
-	guild.build_turns("alice", &[id]).await?;
+	guild.grant(id, &cid, &admin.id, OTHERS).await?;
+	let other = open(&guild).await?;
+	guild.build_turns("alice", &[id, &other.workspace.id]).await?;
 	let table = guild.data().await?.collection::<Document>("contract_versions");
 	let waiting = doc! {"i.waiting": id.as_str()};
 	assert_eq!(table.count_documents(waiting.clone()).await?, 1);
@@ -2064,7 +2066,9 @@ async fn build_records_follow_erasure_after_a_change_of_owner() -> Outcome {
 	assert_eq!(next.get_workspace(id).await?.owner, Owner::Person("bob".into()));
 	assert!(next.get_contract_version(id, &cid, 1).await?.source.is_none());
 	assert_eq!(table.count_documents(waiting).await?, 0);
-	assert!(guild.all("build_turns").await?.is_empty());
+	let turns = guild.all("build_turns").await?;
+	assert_eq!(turns.len(), 1);
+	assert_eq!(turns[0]["workspaces"], json!({other.workspace.id.as_str(): 2}));
 	assert!(guild.all("contract_grants").await?.is_empty());
 	guild.clean().await
 }
@@ -2119,7 +2123,7 @@ async fn build_grants_on_backups_before_and_after_an_outside_recipient_is_erased
 	let mut guild = Guild::with(1, vec![stored_key(), ("GUILD_CONTRACTS", "true".into())]).await?;
 	let office = open(&guild).await?;
 	let cid = offered(&guild, &office, THEIRS).await?;
-	guild.grant(&office.workspace, &cid, OTHERS).await?;
+	guild.grant(&office.workspace.id, &cid, &office.workspace.escalation_contact, OTHERS).await?;
 	let before = backup(&guild).await?;
 	erase_outsider(&guild).await?;
 	let (ok, list) = guild.command(&["erasures", "export"]).await?;

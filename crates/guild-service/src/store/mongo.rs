@@ -63,6 +63,8 @@ const INDEXES: &[(&str, &[&str])] = &[
 	("contract_history", &["workspace", "root"]),
 	("contracts", &["workspace", INDEX_VERSION]),
 	("contract_versions", &["workspace", "contract", INDEX_VERSION]),
+	("build_turns", &["last_turn", "workspace"]),
+	("contract_grants", &["workspace", "recipient", "by"]),
 	("triggers", &["workspace", "originator", "hook", "fire", SEALED]),
 	("meters", &["sweep"]),
 	("queues", &["due"]),
@@ -107,6 +109,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 
 /// For lists with two filters, of which each alone can leave everything that was ever closed.
 const PAIRS: &[(&str, [&str; 2])] = &[
+	("contract_versions", ["waiting", "saved_ms"]),
 	("work_items", ["workspace", "status"]),
 	("work_items", ["workspace", "closed_ms"]),
 	("work_items", ["closed_agent", "closed_ms"]),

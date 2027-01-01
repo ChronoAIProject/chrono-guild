@@ -170,15 +170,26 @@ Each replica looks through its share at its start and then once an hour. When it
 
 A runtime that is connected and does not take its events keeps them for ever. `guild_connections_holding_events` shows how many connections do this with events that are over a year old, and the admins of the workspace get an inbox entry. `removeConnection` ends it. Its audit record names the field `acknowledged` when it let go of such events.
 
+## Withdraw a builder image
+
+If a builder produced faulty modules, use the same database and key settings as for `guild erasures`. Run `guild builder withdraw <image-id>` with the full 40 hexadecimal digits of the commit used to build the image. The command prints the ID and says whether it just withdrew the image or it was already withdrawn. Run `guild builder list` to print the withdrawn IDs, one per line. An empty list prints nothing.
+
+Every replica checks the withdrawal in the transaction that approves or starts a version built from files. A withdrawal that commits first blocks the request. Runs that started earlier can finish. Built-in workflows are unaffected. Withdrawal is permanent. A replacement needs a new build and approval.
+
+Keep the output of `guild builder list` outside the database after every withdrawal. The erasure list does not include withdrawals.
+
 ## Restore a backup
 
 A backup is older than some erasures, so a restored database knows people again who were erased. Keep a list of the erasures outside the database, and apply it before the database serves. The same command gives every workspace [new event numbers](#event-numbers-after-a-restore), so run it after every restore, also if nobody was ever erased.
+
+Back up the whole database. Include `contract_versions` with their build details, `builder` with the withdrawn images, `build_turns` with each owner's last turn and those of their workspaces, and `contract_grants` with one offer per version and recipient. The turn records and offers use the same sealing keys as the versions.
 
 1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest. `guild_erasure_list_age_seconds` says how old it is. Guild knows only that the command wrote it, and not whether it is still where you store it.
 2. **Stop every replica that uses the database which you replace**, and start none before step 6. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
 3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it raises the event numbers of every workspace, repeats each erasure, and ends when all are done. If it stops halfway, run it again. Until every workspace has new numbers and each erasure has at least begun, no replica starts, and the message says what is missing. Running it twice does no harm.
 
    If the backup is newer than every list, as it can be after a restore to a point in time, write a list from the restored database with `guild erasures export` and apply that. Then erase again whoever was erased after the backup, because no list has them.
+   Compare `guild builder list` with the saved list. Run `guild builder withdraw <image-id>` again for each missing ID before any replica serves. Keep any additional withdrawals in the backup.
 4. **Read what it printed.** `workspaces with raised event numbers:` has to be the number of all workspaces. With 0, the database is empty. If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
 5. If you restored into a separate cluster, stop the replicas that still use the old one. Then let Guild use the new one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
 6. Empty Valkey or change `GUILD_ENVIRONMENT`, so that nothing from before the restore stays there. Then start the replicas.
@@ -232,7 +243,7 @@ Start no erasure while an update runs. A replica of an older version knows neith
 
 ## Erase someone who is in no workspace
 
-An erasure always belongs to a workspace. Someone can have records outside every workspace, for example a runtime that they created and never connected. `findPersonRecords` does not list them. To erase such a person, an administrator does this:
+An erasure always belongs to a workspace. Someone can have records outside every workspace, for example a runtime that they created and never connected or an offer to copy a workflow. The step that erases records outside a workspace also removes these offers. `findPersonRecords` does not list them. To erase such a person, an administrator does this:
 
 1. Create a workspace for this purpose, or use an earlier one, with `createWorkspace`.
 2. Add the person with `putMember` and their NyxID subject id. Use a display name that says nothing about them.

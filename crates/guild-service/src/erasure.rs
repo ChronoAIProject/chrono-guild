@@ -501,6 +501,10 @@ impl Job<'_> {
 		let (here, id) = (&self.erasure.workspace_id, self.member);
 		let theirs = Query::default().is("owner", id.as_str());
 		each!(self, Some(here), theirs, AT_ONCE, |cx, doc: AgentDoc| boxed(|| forget_agent(cx, doc)).await?);
+		let grants = Query::default().is("workspace", here.as_str()).is("by", id.as_str());
+		each!(self, Some(here), grants, AT_ONCE, |cx, doc: ContractGrantDoc| {
+			cx.tx.delete::<ContractGrantDoc>(&doc.key());
+		});
 		let runtimes = self.own_runtimes().await?;
 		for runtime in &runtimes {
 			step!(self, Some(here), |cx| disconnect(cx, runtime).await)?;
@@ -508,6 +512,8 @@ impl Job<'_> {
 		if let Some(subject) = self.subject {
 			self.empty_inbox(subject).await?;
 			let records = Query::default().is("workspace", here.as_str());
+			let owner = BuildTurnDoc::key_for(&Owner::Person(subject.into()));
+			self.forget_turns(records.clone().among([owner].into())).await?;
 			each!(self, None, records.clone(), AT_ONCE, |cx, doc: AuditDoc| self.clean_audit(cx, doc, subject).await?);
 			let answers = records.is("by", by(subject));
 			each!(self, None, answers, AT_ONCE, |cx, doc: ReplayDoc| cx.tx.delete::<ReplayDoc>(&doc.key));
@@ -567,6 +573,15 @@ impl Job<'_> {
 		if !active.is_empty() {
 			return Ok(true);
 		}
+		let grants = Query::default().is("recipient", by(subject));
+		each!(self, None, grants, AT_ONCE, |cx, doc: ContractGrantDoc| {
+			cx.tx.delete::<ContractGrantDoc>(&doc.key());
+		});
+		step!(self, None, |cx| {
+			let key = BuildTurnDoc::key_for(&Owner::Person(subject.into()));
+			cx.tx.delete::<BuildTurnDoc>(&key);
+			Ok(())
+		})?;
 		let nobody = marker(self.member);
 		for runtime in self.own_runtimes().await? {
 			let of = Query::default().is("runtime", runtime.as_str());
@@ -618,6 +633,19 @@ impl Job<'_> {
 		Ok(!waits)
 	}
 
+	async fn forget_turns(&self, turns: Query) -> Result<(), Fault> {
+		each!(self, None, turns, AT_ONCE, |cx, doc: BuildTurnDoc| {
+			let mut turns = doc;
+			turns.workspaces.remove(&self.erasure.workspace_id);
+			if turns.workspaces.is_empty() {
+				cx.tx.delete::<BuildTurnDoc>(&turns.key());
+			} else {
+				cx.tx.put(&turns).await?;
+			}
+		});
+		Ok(())
+	}
+
 	async fn whole_workspace(&self) -> Result<(), Fault> {
 		let here = Query::default().is("workspace", self.erasure.workspace_id.as_str());
 		let members: Vec<MemberDoc> = step!(self, None, |cx| cx.tx.find(here.clone()).await)?;
@@ -625,6 +653,7 @@ impl Job<'_> {
 		for subject in members.chain(self.subject.map(str::to_owned)) {
 			self.empty_inbox(&subject).await?;
 		}
+		self.forget_turns(here.clone()).await?;
 		for kind in KINDS {
 			self.delete_all(kind).await?;
 		}
@@ -666,6 +695,10 @@ impl Job<'_> {
 			let version = &mut doc.version;
 			if !builtin && own.did(&version.published_by) && version.source.take().is_some() {
 				doc.module = None;
+				doc.image_id = None;
+				doc.build_status = None;
+				doc.tries = None;
+				doc.stopped = None;
 				let outline = &mut version.outline;
 				outline.name = GONE.into();
 				outline.needs.clear();
@@ -680,6 +713,10 @@ impl Job<'_> {
 				version.proven = false;
 				version.build = None;
 				version.state = guild_contract::contracts::VersionState::Refused;
+				let grants = Query::default().starting(format!("{}/", doc.key()));
+				for key in cx.tx.keys_of::<ContractGrantDoc>(grants).await? {
+					cx.tx.delete::<ContractGrantDoc>(&key);
+				}
 				cx.tx.put(&doc).await?;
 				let mut contract: ContractDoc =
 					cx.tx.get(&within(here, &doc.contract_id)).await?.ok_or_else(not_found)?;

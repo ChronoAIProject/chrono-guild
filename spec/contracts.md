@@ -29,6 +29,8 @@ A version from files starts as `submitted`. You can read its files and publish a
 
 The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version.
 
+Guild saves a version from files with `built_in` set to false. It waits for a build while it is `submitted`, still has its files, has no build record and has not been stopped. Guild can read a builder image ID, build status and reason, attempt count and stop flag on a stored version. Older versions and built-in copies need none of these fields. These details stay in storage. This release neither builds the files nor offers copies outside the workspace.
+
 For an unproven promise on a built version, `reason` tells you what the builder checked.
 
 - `author_rule` means the proof establishes the author's rule. Nobody checked whether the sentence says the same thing.
@@ -60,6 +62,8 @@ A workspace admin signs in as a person to approve a version or revoke approval. 
 - `revokeContractApproval` removes approval for that version. A successful reply has no body.
 
 Only a `built` version can have approval. Approving another version replaces the current approval. Publishing a version leaves it in place. Revoking the approved version blocks new starts. A run already in progress keeps the version and assignments it started with.
+
+For a version built from files, approval and start each check the stored module against the version's `build.module_sha256` and check the builder image that made it. A missing image ID, a [withdrawn image](../docs/operations.md#withdraw-a-builder-image) or a module that does not match gives `invalid_state`. Installing a newer image leaves previous builds valid. Withdrawal leaves runs in progress and their history checks alone. Built-in versions use the module copied from the catalog.
 
 A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later. An exclusion applies in both directions, with the `apart` rule of the role that declared it. It covers fixed assignments from the start. In a department it covers the worker named on the other role's open order and whoever holds or has answered it. When two roles review the same result, their reviewers must differ. Their owners must also differ if either role says `apart: owners`. Canceling someone else's step does not count as working on it.
 
