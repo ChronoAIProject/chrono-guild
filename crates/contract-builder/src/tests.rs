@@ -742,23 +742,55 @@ fn empty_lemma_leaves_the_library_promise_unproven() {
 	assert_eq!(serde_json::json!(v.promises[1])["reason"], "no_proof");
 }
 
-#[test]
-#[ignore = "requires the pinned Verus release and wasm32"]
-fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
+fn weakened_start_order() -> Source {
 	let (outline, rust) = phases(false);
 	let rust = rust
 		.replacen("&&& a.len() == 1", "&&& a.len() <= 1", 1)
 		.replacen("let a = t.orders@;", "if stopped_turn(t) { true } else { let a = t.orders@;", 1)
 		.replacen("after@.len() == 0", "a.len() == 1 && after@.len() == 0 }", 1)
 		.replace("ensures claim_start_order(model(), ids(), r, i),", "ensures r.t[0].orders@.len() <= 1,");
-	let dir = source_dir(&outline, &rust);
-	let v = build(dir.path()).unwrap().version;
+	Source { outline, rust }
+}
+
+fn assert_failed_start_order(v: &ContractVersion, line: u32) {
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(!v.proven && !v.promises[0].proven);
 	let p = &v.problems[0];
-	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 7, 1), "{p:?}");
+	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, line, 1), "{p:?}");
 	assert!(p.text.contains("start_order"), "{p:?}");
-	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
+	assert!(p.text.contains("postcondition"), "{p:?}");
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
+	let source = weakened_start_order();
+	let dir = source_dir(&source.outline, &source.rust);
+	assert_failed_start_order(&build(dir.path()).unwrap().version, 7);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn failed_promise_after_a_byte_order_mark() {
+	let mut source = weakened_start_order();
+	source.rust = source.rust.replace("// promise start_order", "/*\n// promise start_order\n*/");
+	source.rust.insert_str(0, "\u{feff}// promise start_order\n");
+	let dir = source_dir(&source.outline, &source.rust);
+	let v = build(dir.path()).unwrap().version;
+	assert_eq!(v.source.as_ref(), Some(&source));
+	assert_eq!(v.hash, source_hash(&source));
+	source.rust.remove(0);
+	assert_ne!(v.hash, source_hash(&source));
+	assert_failed_start_order(&v, 1);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn failed_promise_with_a_trailing_no_break_space() {
+	let mut source = weakened_start_order();
+	source.rust = source.rust.replace("// promise start_order", "// promise start_order\u{a0}");
+	let dir = source_dir(&source.outline, &source.rust);
+	assert_failed_start_order(&build(dir.path()).unwrap().version, 7);
 }
 
 #[test]
