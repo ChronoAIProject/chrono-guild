@@ -24,7 +24,7 @@ The commands fetch and check the pinned tools themselves. The `openchrono` depen
 On Linux x86-64 or macOS Arm64, run [scripts/prove](../scripts/prove) and [scripts/rules](../scripts/rules).
 In [CI](../.github/workflows/ci.yml), the job `lint` runs `scripts/rules` and the job `proofs` runs `scripts/prove`.
 Both take no arguments. You can call them from any directory. Neither reads `CHECK_WITH_*` settings.
-They check the SHA-256 of the OpenChrono release before use and remove the tools on exit, including on SIGHUP or SIGTERM.
+They check the SHA-256 of the OpenChrono release before use and remove the tools on exit.
 
 - `scripts/prove` runs `scripts/verify.sh --contracts --controls`. It checks the two crates and the generated
   contracts, then reports which proofs caught a planted mistake. In `proved`, each pair counts executable rules
@@ -44,10 +44,15 @@ With a pull request checkout, `HEAD` is the proposed merge commit. Leave `CHECK_
 For a particular revision, set it to the full commit ID. The check then requires that commit and a clean tree
 both before and after the run. Otherwise the report says `tree=clean` or `tree=changed`.
 
-Exit 0 means all required checks passed. A failure gives 1 and no summary. Arguments give 2.
+Exit 0 means all required checks passed. A failed check gives 1 and no summary. Arguments give 2.
 Exit 3 means there is no pinned OpenChrono binary for this platform and nothing was verified.
 You can still run `scripts/check.sh lint`, `scripts/verify.sh` and `scripts/verify.sh --contracts`
 on all four platforms without OpenChrono.
+
+Unless the caller ignores the signal, SIGHUP, SIGINT and SIGTERM stop the check without a summary
+and give exit codes 129, 130 and 143 respectively.
+The programs each command starts run in separate sessions, so if SIGKILL ends the command or its process group,
+those programs keep running until they finish and the temporary folder under `target/` remains.
 
 ## Add a rule
 
@@ -93,7 +98,15 @@ The gate returns a count for each crate. The names in `rejected` come from the c
 
 Give each change a unique ID across both lists. Use only the eight fields in the examples.
 Keep `src/lib.rs` as the root, use the same crate name and edition as the passing run and edit a file under `src/`.
-Each change must match once and alter executable code. Leave Verus attributes, specifications and proofs byte for byte intact.
+Each change must alter executable code. Before running Verus, `scripts/prove` checks both lists on the private copies
+and names the control if it refuses an edit.
+
+- Match `find` exactly once inside one function body, after the opening brace and up to and including the closing brace.
+  Keep the edit clear of line comments, nested block comments, attributes, specifications and proof blocks.
+- Leave every promise and proof byte for byte intact. Neither `find` nor `replace` may contain
+  `#`, `//`, `/*`, `*/`, a double quote or the words `fn` or `macro_rules`.
+- Keep the count of each opening and closing brace, parenthesis and bracket the same in both strings.
+
 Verus must report `postcondition not satisfied` in the named function, even if the edit was in a function it calls.
 Changes to `spend::raise` and `trace::is_pending` failed in those functions.
 The lemmas `spend::a_report_counts_once` and `trace::once` use the specifications and remain unchallenged.

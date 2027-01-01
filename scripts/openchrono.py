@@ -75,7 +75,8 @@ def run(name, check):
             del os.environ[key]
     os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, interrupted)
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, interrupted)
     try:
         release(unsupported=3)
         commit, changed = checkout()

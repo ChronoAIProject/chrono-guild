@@ -10,26 +10,63 @@ from openchrono import execute, run
 
 CRATES = ("guild-rules", "guild-contract-kit")
 FIELDS = {"id", "source", "root", "function", "find", "replace", "expect_output", "extra_args"}
-VERUS = re.compile(
-    rb"#\s*\[\s*cfg\s*\(\s*verus_only\s*\)\s*\]\s*(?:proof|verus)\s*!\s*\{"
-    rb"|#\s*!?\s*\[\s*cfg_attr\s*\(\s*verus_only\b"
+FORBIDDEN = re.compile(rb'#|//|/\*|\*/|"|\b(?:fn|macro_rules)\b')
+COMMENT = re.compile(rb"//[^\n]*|/\*")
+BLOCK_COMMENT = re.compile(rb"/\*|\*/")
+PROTECTED = re.compile(
+    rb"(?:#\s*\[\s*cfg\s*\(\s*verus_only\s*\)\s*\]\s*)?\b(?:proof|verus)\s*!\s*[\[({]"
+    rb"|#\s*!?\s*\["
 )
+FUNCTION = re.compile(rb"\bfn\s+\w+[^{;]*\{")
+CLOSING = dict(zip(b"{[(", b"}])"))
 
 
-def verus_parts(source):
-    code = re.sub(rb"//[^\n]*", lambda match: b" " * len(match[0]), source)
+def comments(source):
+    at = 0
+    while found := COMMENT.search(source, at):
+        at = found.end()
+        if found[0] == b"/*":
+            depth = 1
+            while depth:
+                marker = BLOCK_COMMENT.search(source, at)
+                if not marker:
+                    raise ValueError("unterminated block comment")
+                depth += 1 if marker[0] == b"/*" else -1
+                at = marker.end()
+        yield found.start(), at
+
+
+def block_end(code, opening):
+    left = code[opening]
+    right = CLOSING[left]
+    depth = 1
+    for at in range(opening + 1, len(code)):
+        depth += (code[at] == left) - (code[at] == right)
+        if not depth:
+            return at + 1
+    raise ValueError("unterminated block")
+
+
+def protected_parts(source, start, end):
+    code = bytearray(source)
+
+    def mask(left, right):
+        if left < end and start < right:
+            raise ValueError("control touches a comment, attribute or proof")
+        code[left:right] = b" " * (right - left)
+
+    for left, right in comments(source):
+        mask(left, right)
     parts = []
-    for start in VERUS.finditer(code):
-        left, right = b"{}" if start[0].endswith(b"{") else b"[]"
-        depth = 1
-        for at in range(start.end(), len(code)):
-            depth += (code[at] == left) - (code[at] == right)
-            if not depth:
-                parts.append(source[start.start() : at + 1])
-                break
-        else:
-            raise ValueError("unterminated Verus block")
-    return parts
+    for form in PROTECTED.finditer(code):
+        left = form.start()
+        right = block_end(code, form.end() - 1)
+        mask(left, right)
+        parts.append(source[left:right])
+    for function in FUNCTION.finditer(code):
+        if function.end() <= start and end <= block_end(code, function.end() - 1):
+            return parts
+    raise ValueError("control must stay inside one executable function body")
 
 
 def validate(control, root, ids):
@@ -50,11 +87,18 @@ def validate(control, root, ids):
         raise ValueError("source must stay inside src/")
     original = path.read_bytes()
     find = control["find"].encode()
-    if original.count(find) != 1:
+    replace = control["replace"].encode()
+    start = original.find(find)
+    if not find or start < 0 or original.find(find, start + 1) >= 0:
         raise ValueError("find must match exactly once")
-    changed = original.replace(find, control["replace"].encode())
-    if changed == original or verus_parts(original) != verus_parts(changed):
-        raise ValueError("change executable code only, keeping every Verus promise and proof")
+    if find == replace or FORBIDDEN.search(find) or FORBIDDEN.search(replace):
+        raise ValueError("change executable code only")
+    if any(find.count(char) != replace.count(char) for char in b"{}()[]"):
+        raise ValueError("keep the count of each delimiter")
+    before = protected_parts(original, start, start + len(find))
+    changed = original.replace(find, replace)
+    if protected_parts(changed, start, start + len(replace)) != before:
+        raise ValueError("keep every Verus promise and proof")
 
 
 def snapshot(work):

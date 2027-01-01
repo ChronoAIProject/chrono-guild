@@ -331,12 +331,14 @@ fi""")
             self.interrupt("rules", signal.SIGKILL, False)
         group = int(next((self.bin / "ready").iterdir()).name)
         until = time.monotonic() + 2
-        try:
-            while time.monotonic() < until:
+        while time.monotonic() < until:
+            try:
                 os.killpg(group, 0)
-                time.sleep(0.02)
-        except ProcessLookupError:
-            return
+            except ProcessLookupError:
+                return
+            except PermissionError:
+                pass
+            time.sleep(0.02)
         os.killpg(group, signal.SIGKILL)
         self.fail("the stand-in survived a failed signal test")
 
@@ -372,10 +374,11 @@ fi""")
                 self.assertEqual([p.name for p in target.iterdir()], [])
                 self.assertNotIn("status=passed", child.communicate(timeout=5)[0])
             finally:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                for pgid in [child.pid, *(int(p.name) for p in ready.iterdir())]:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
 
     def test_fixed_name_through_symlink(self):
         for name in ("prove", "rules"):

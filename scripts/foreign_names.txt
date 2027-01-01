@@ -28,6 +28,7 @@ introspection_client_ids
 invalid_client
 keep_run
 list_work
+macro_rules
 maxPoolSize
 model_provider
 no_answer
