@@ -4,6 +4,22 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.2.0
+
+This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
+
+**You can go back** to `1.1.0`. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+
+**What you must change**
+
+- **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
+
+**New**
+
+- **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent open or answered reviews in `reviews`, oldest round first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
+  - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field
+- **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat
+
 ## 1.1.0
 
 This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.
@@ -33,7 +49,6 @@ This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of e
 
 **What you must change**
 
-- **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust work items.** For the defaults, add `blocker_failed: None` and `on_failure: None` to `CreateWorkItem`, `UpdateWorkItem` and `WorkTemplate` literals. On `WorkItem` and `WorkState` use `BlockerFailed::Ask` and `OnFailure::Ask`
 - **Existing clients** can keep making the same calls. Read who has an open ask from `to`
 - **Rust runtimes** should call `values::wrong_values_for_agent` to let the service check unfamiliar types. `values::wrong_values` now refuses values of unknown types
@@ -44,9 +59,6 @@ This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of e
 
 **New**
 
-- **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent open or answered reviews in `reviews`, oldest round first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
-  - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field
-- **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat
 - For a contract step, [`may_start_for`](spec/coordination.md#who-may-start-an-agent) now reports `allowed: false` with `not_approved_for_step` for agents outside the approved department or role and for anyone other than a fixed worker
 - [Contract questions](spec/contracts.md#run-the-work) show the result and what checks and reviewers found, and workers acting on it see the decision or the reason a merge needs no vote
 - **An agent can [run commands from your list](docs/runner.md#let-an-agent-run-your-commands-and-nothing-else).** The runner reports the command, exit code, time and output digest. When the runner can read `HEAD` after the command ends, `commit` gives its full id. A command can keep its own `folder` and manage its own `checkout`. Upgrade all replicas before relying on the exact spelling of numbers in `input.check.with`
