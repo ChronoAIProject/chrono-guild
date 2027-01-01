@@ -316,8 +316,20 @@ pub(super) fn question(
 		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
-	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
-		found.push_str(&format!("\nAll {} repairs have been used.", rounds.limit));
+	if step.release.is_none() && rounds.used == rounds.limit {
+		let planning = outline.reviewed.is_some()
+			&& outline.states.iter().any(|state| {
+				matches!(outline.library_phase(state), Some("Planning" | "Challenging"))
+					&& link.step.is_some_and(|n| state.steps.contains(&n))
+			});
+		match (planning, rounds.limit) {
+			(true, 0) => found.push_str("\nNo new plans were allowed."),
+			(false, 0) => {}
+			(_, limit) => {
+				let budget = if planning { "new plans" } else { "repairs" };
+				found.push_str(&format!("\nAll {limit} {budget} have been used."));
+			}
+		}
 	}
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");
@@ -431,7 +443,7 @@ mod tests {
 		.unwrap();
 		let item = serde_json::from_value(json!({
 			"id":id,"key":"TS-3","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Write",
-			"step":{"name":"Write","kind":"work","number":1,"run_item_id":id},
+			"step":{"name":"Write","kind":"work","number":1,"step":1,"run_item_id":id},
 			"goal":"Write","acceptance_criteria":[],"status":"completed","holds":[],"priority":"normal","labels":[],
 			"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
 			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
@@ -482,5 +494,32 @@ mod tests {
 		assert_eq!(page.matches("did not pass. Exit code 1.").count(), 120);
 		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
 		assert!(!page.contains("input.needs"));
+		assert!(page.contains("All 3 repairs have been used."));
+
+		outline.reviewed = Some(guild_contract::contracts::Reviewed {
+			replans: 2,
+			repairs: 2,
+			vote_input: "vote".into(),
+			plan_input: None,
+			delegate_input: None,
+			replan_choice: None,
+		});
+		let rounds = Rounds { used: 2, limit: 2 };
+		for (phase, budget) in [("Planning", "new plans"), ("Challenging", "new plans"), ("Building", "repairs")] {
+			outline.states = serde_json::from_value(json!([
+				{"number":1,"name":"Write","phase":phase,"steps":[1],"next":[]}
+			]))
+			.unwrap();
+			let page =
+				question(&outline, &outline.steps[1], &item, &subject, Notes::default(), rounds, ("TS-1", &empty))
+					.unwrap();
+			assert!(page.contains(&format!("All 2 {budget} have been used.")), "{phase}: expected {budget}");
+
+			let none = Rounds { used: 0, limit: 0 };
+			let page = question(&outline, &outline.steps[1], &item, &subject, Notes::default(), none, ("TS-1", &empty))
+				.unwrap();
+			assert!(!page.contains("have been used"), "{phase}");
+			assert_eq!(page.contains("No new plans were allowed."), budget == "new plans", "{phase}");
+		}
 	}
 }

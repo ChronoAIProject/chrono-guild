@@ -313,10 +313,19 @@ async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outco
 		let key = format!("{id}/{root}/{:020}", entry.number);
 		guild.edit("contract_history", &key, |doc| doc["entry"] = json!(entry)).await?;
 	}
+	// A workspace keeps the build that it stored, also after an upgrade brings a newer one of the same source.
+	let started = entries[0].body.as_ref().unwrap();
+	guild
+		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			for field in ["logic_sha256", "module_sha256"] {
+				doc["version"]["build"][field] = started[field].clone();
+			}
+		})
+		.await?;
 	let last = entries.last().unwrap();
 	guild
 		.edit("contract_runs", &format!("{id}/{root}"), |doc| {
-			doc["approval"] = entries[0].body.as_ref().unwrap()["approval"].clone();
+			doc["approval"] = started["approval"].clone();
 			doc["run"]["head"]["hash"] = json!(last.hash);
 		})
 		.await?;

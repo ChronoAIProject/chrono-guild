@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import shutil
+import sys
+from collections import Counter
+from pathlib import Path
+
+from openchrono import execute, run
+
+CRATES = ("guild-rules", "guild-contract-kit")
+FIELDS = {"id", "source", "root", "function", "find", "replace", "expect_output", "extra_args"}
+FORBIDDEN = re.compile(rb'#|//|/\*|\*/|"|\b(?:fn|macro_rules)\b')
+# A new name can give a promise another meaning, and an early exit can skip a proof.
+ADDED = re.compile(
+    rb"'|\b(?:const|static|type|use|mod|struct|enum|union|trait|impl|extern|return|break|continue)\b"
+)
+COMMENT = re.compile(rb"//[^\n]*|/\*")
+BLOCK_COMMENT = re.compile(rb"/\*|\*/")
+PROTECTED = re.compile(
+    rb"(?:#\s*\[\s*cfg\s*\(\s*verus_only\s*\)\s*\]\s*)?\b(?:proof|verus)\s*!\s*[\[({]"
+    rb"|#\s*!?\s*\["
+)
+FUNCTION = re.compile(rb"\bfn\s+\w+[^{;]*\{")
+CLOSING = dict(zip(b"{[(", b"}])"))
+
+
+def comments(source):
+    at = 0
+    while found := COMMENT.search(source, at):
+        at = found.end()
+        if found[0] == b"/*":
+            depth = 1
+            while depth:
+                marker = BLOCK_COMMENT.search(source, at)
+                if not marker:
+                    raise ValueError("unterminated block comment")
+                depth += 1 if marker[0] == b"/*" else -1
+                at = marker.end()
+        yield found.start(), at
+
+
+def block_end(code, opening):
+    left = code[opening]
+    right = CLOSING[left]
+    depth = 1
+    for at in range(opening + 1, len(code)):
+        depth += (code[at] == left) - (code[at] == right)
+        if not depth:
+            return at + 1
+    raise ValueError("unterminated block")
+
+
+def protected_parts(source, start, end):
+    code = bytearray(source)
+
+    def mask(left, right):
+        if left < end and start < right:
+            raise ValueError("control touches a comment, attribute or proof")
+        code[left:right] = b" " * (right - left)
+
+    for left, right in comments(source):
+        mask(left, right)
+    parts = []
+    for form in PROTECTED.finditer(code):
+        left = form.start()
+        right = block_end(code, form.end() - 1)
+        mask(left, right)
+        parts.append(source[left:right])
+    for function in FUNCTION.finditer(code):
+        if function.end() <= start and end <= block_end(code, function.end() - 1):
+            return parts
+    raise ValueError("control must stay inside one executable function body")
+
+
+def validate(control, root, ids):
+    if control.keys() != FIELDS or not all(isinstance(control[k], str) for k in FIELDS - {"extra_args"}):
+        raise ValueError("unexpected control fields")
+    if control["id"] in ids:
+        raise ValueError("duplicate id")
+    ids.add(control["id"])
+    if control["extra_args"] != ["--crate-name", root.name.replace("-", "_"), "--edition", "2024"]:
+        raise ValueError("wrong crate name, edition or extra arguments")
+    if control["root"] != "src/lib.rs":
+        raise ValueError("root must be src/lib.rs")
+    if control["expect_output"] != "postcondition not satisfied":
+        raise ValueError("expected diagnostic must be postcondition not satisfied")
+    source = Path(control["source"])
+    path = (root / source).resolve()
+    if not source.is_relative_to("src") or ".." in source.parts or not path.is_relative_to(root / "src"):
+        raise ValueError("source must stay inside src/")
+    original = path.read_bytes()
+    find = control["find"].encode()
+    replace = control["replace"].encode()
+    start = original.find(find)
+    if not find or start < 0 or original.find(find, start + 1) >= 0:
+        raise ValueError("find must match exactly once")
+    if find == replace or FORBIDDEN.search(find) or FORBIDDEN.search(replace):
+        raise ValueError("change executable code only")
+    if Counter(ADDED.findall(replace)) - Counter(ADDED.findall(find)):
+        raise ValueError("add no item, early exit, character or lifetime")
+    if any(find.count(char) != replace.count(char) for char in b"{}()[]"):
+        raise ValueError("keep the count of each delimiter")
+    before = protected_parts(original, start, start + len(find))
+    changed = original.replace(find, replace)
+    if protected_parts(changed, start, start + len(replace)) != before:
+        raise ValueError("keep every Verus promise and proof")
+
+
+def snapshot(work):
+    controls = {}
+    ids = set()
+    for crate in CRATES:
+        folder = Path("crates") / crate
+        root = work / crate
+        shutil.copytree(folder / "src", root / "src", symlinks=True)
+        shutil.copyfile(folder / "Cargo.toml", root / "Cargo.toml")
+        config = root / "proof-controls.json"
+        shutil.copyfile(folder / config.name, config)
+        controls[crate] = json.loads(config.read_bytes())["proof_controls"]
+        for control in controls[crate]:
+            try:
+                validate(control, root, ids)
+            except (OSError, RuntimeError, ValueError) as error:
+                sys.exit(f"{crate} control {control.get('id')}: {error}")
+    return controls
+
+
+def inventory(line, label):
+    match = re.fullmatch(label + r": (.*)", line)
+    if not match:
+        sys.exit(f"Unexpected proof inventory: {line}")
+    count, names = match.groups()
+    checked = set(names.split(", ")) if names else set()
+    if len(checked) != int(count):
+        sys.exit(f"Incomplete proof inventory: {line}")
+    return checked
+
+
+def prove(work):
+    by_crate = snapshot(work)
+    env = {**os.environ, "PROOF_REPORTS": str(work)}
+    execute(["scripts/verify.sh", "--contracts", "--controls"], env=env)
+    proved = []
+    rejected = []
+    rules = set()
+    lemmas = set()
+    for crate, controls in by_crate.items():
+        first, second = (work / f"{crate}.inventory").read_text().splitlines()
+        functions = inventory(first, r"Verus checked (\d+) rules")
+        proofs = inventory(second, r"and (\d+) proofs about them")
+        proved.append(f"{crate}:{len(functions)}+{len(proofs)}")
+        gate = json.loads((work / f"{crate}.controls").read_text())
+        if gate["status"] != "passed" or gate["results"]["proof_controls"]["controls_verified"] != len(controls):
+            sys.exit(f"Incomplete proof controls for {crate}")
+        challenged = set()
+        for control in controls:
+            module = Path(control["source"]).stem
+            name = control["function"]
+            challenged.add(name if module == "lib" else f"{module}::{name}")
+            rejected.append(control["id"])
+        if missing := challenged - functions - proofs:
+            sys.exit(f"Missing from the {crate} proof inventory: {sorted(missing)}")
+        rules.update(f"{crate}::{name}" for name in functions - challenged)
+        lemmas.update(f"{crate}::{name}" for name in proofs - challenged)
+    for kind, names in (("rules", rules), ("lemmas", lemmas)):
+        print(f"Unchallenged {kind}: " + (", ".join(sorted(names)) or "none"))
+    workspace = {manifest.parent.name for manifest in Path("crates").glob("*/Cargo.toml")}
+    unproved = sorted(workspace.difference(CRATES)) + ["compat", "guest"]
+    return (
+        f"proved={','.join(proved)}\n"
+        f"rejected={len(rejected)}:{','.join(rejected)}\n"
+        f"unchallenged=rules:{len(rules)},lemmas:{len(lemmas)}\n"
+        f"unproved={','.join(unproved)}"
+    )
+
+
+run("prove", prove)

@@ -1344,6 +1344,36 @@ async fn approve_engineering(office: &Office) -> Outcome<(ContractId, ContractVe
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]
 #[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_workspace_copy_starts_continues_and_replays_with_its_original_build() -> Outcome {
+	let (guild, office, cid, version) = engineering().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let original = "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7";
+	let proof = "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8";
+	assert_eq!(version.build.unwrap().module_sha256, original);
+	guild
+		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			let build = &mut doc["version"]["build"];
+			build["logic_sha256"] = json!(proof);
+			build["library"] = json!("0.1.0+69cce8c71b7e4181b340677025fd6ef7e404ad9b09b8950849b9b3cf25e6a8e6");
+		})
+		.await?;
+	let input = serde_json::from_value(json!({"needs":{"goal":"Review a change","ask_before_merge":true}}))?;
+	let root = person.start_contract(id, &cid, &input, &random()).await?;
+	let history = person.list_contract_history(id, &root.id, &PageQuery::default()).await?;
+	let start = history.items[0].body.as_ref().unwrap();
+	assert_eq!(start["module_sha256"], original);
+	assert_eq!(start["logic_sha256"], proof);
+	follows(&office, &root.id).await?;
+	let plan = children(&office, &root.id).await?.remove(0);
+	let held = take(person, &plan).await?;
+	person.submit_run(&held, &submit(json!({})), &random()).await?;
+	assert_eq!(children(&office, &root.id).await?[1].step.as_ref().unwrap().step, Some(2));
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[tokio::test(flavor = "multi_thread")]
 async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 	let (guild, office, cid, version) = engineering().await?;
 	let (id, person) = (&office.workspace.id, &office.person);

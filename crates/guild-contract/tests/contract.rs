@@ -6,7 +6,7 @@ use guild_contract::{
 	confirmation::ConfirmedBy,
 	contracts::*,
 	erasure::{ErasureNeed, ErasureState},
-	error::ErrorCode,
+	error::{ErrorCode, Problem as HttpProblem},
 	event::{ActorType, AskKind, CORE_EVENTS, ContractChanged, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
@@ -201,6 +201,19 @@ fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
 }
 
+#[test]
+fn person_required_reads_old_answers_and_preserves_the_page_hint() {
+	let mut problem = json!({
+		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",
+		"code":"person_required", "request_id":"one"
+	});
+	wire::<HttpProblem>(problem.clone());
+	for allowed in [false, true] {
+		problem["approvable_on_page"] = json!(allowed);
+		wire::<HttpProblem>(problem.clone());
+	}
+}
+
 const CONTRACT: &str = "ctr_01kd2yq6v8w3x5z7a9b1c2d3e4";
 const ITEM: &str = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
 const MEMBER: &str = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
@@ -248,7 +261,16 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
 	version["outline"]["steps"][0]["report"] = json!(true);
-	version["outline"]["states"][0]["phase"] = json!("Building");
+	version["outline"]["states"][0]["phase"] = json!("Challenging");
+	let legacy: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(legacy.library_phase(&legacy.states[0]), None);
+	version["outline"]["reviewed"] = json!({"replans":2,"repairs":3,"vote_input":"ask_before_merge"});
+	let reviewed: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(reviewed.library_phase(&reviewed.states[0]), Some("Challenging"));
+	wire::<Outline>(version["outline"].clone());
+	version["outline"]["reviewed"]["plan_input"] = json!("show_plan");
+	version["outline"]["reviewed"]["delegate_input"] = json!("agents_decide");
+	version["outline"]["reviewed"]["replan_choice"] = json!("Plan again");
 	version["contract_id"] = json!(CONTRACT);
 	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;
@@ -487,6 +509,25 @@ fn work_items_and_questions_keep_their_old_shape() {
 	item.as_object_mut().unwrap().remove("contract");
 	item["step"] = json!({"run_item_id":ITEM,"number":1,"kind":"work","name":"Write","role":"writer"});
 	wire::<WorkItem>(item);
+}
+
+#[test]
+fn reviews_and_notes_allow_older_and_newer_answers() {
+	let schema = schema_for!(WorkItem).to_value();
+	let mut item = sample(&schema, &schema, false);
+	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
+	let old: WorkItem = serde_json::from_value(item.clone()).unwrap();
+	assert!(json!(old).get("reviews").is_none() && json!(old).get("notes").is_none());
+	wire::<RelatedResult>(related.clone());
+	let reviews = json!([{"kind":"future","since":AT,"open":true}]);
+	item["reviews"] = reviews.clone();
+	related["reviews"] = reviews;
+	item["notes"] = json!([{"code":"future","detail":"Check this."}]);
+	let item: WorkItem = serde_json::from_value(item).unwrap();
+	let related: RelatedResult = serde_json::from_value(related).unwrap();
+	assert_eq!(json!(item)["reviews"][0]["kind"], "unknown");
+	assert_eq!(json!(item)["notes"][0]["code"], "unknown");
+	assert_eq!(json!(related)["reviews"][0]["kind"], "unknown");
 }
 
 #[test]
@@ -877,7 +918,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
-		BlockerFailed OnFailure
+		BlockerFailed OnFailure ReviewKind NoteCode
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState

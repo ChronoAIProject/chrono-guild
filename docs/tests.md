@@ -26,11 +26,12 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Token of another app * | A valid NyxID access token issued to a client that is not listed is refused. So are one with no `client_id`, a refresh token, and an assertion made for another service |
 | Agent that calls by itself | A person registers it with its key in one step, and it appears in no list of runtimes. Members register their own and give it no more than `work_perform`. Work for it is refused until something came with its key and again 3 minutes after the last time, on each replica. A question can wait. A trigger's work goes to somebody else. It stays the same agent after an older version changed it, and when it gets a runtime. With its key and the id of the workspace, it finds itself and its owner |
 | Key of an agent | The agent says that it is unused, works, belongs to someone else or has ended, on each replica and live. A key that has ended never works again |
-| Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person |
+| Something that is not a person | A delegated token, a service account's token, a runner's token, an agent key and an assertion are each refused for every operation that needs a person. This holds whether the assertion names a listed app, an unlisted app or no app |
 | Something new from a later version | The Rust client reads every answer and every event with a new field, a new word or a higher number in each place where [the rules](../spec/versioning.md#what-a-client-does-with-something-new) allow one. The runner still tells an agent that its part has ended |
 | Answer that a person confirmed in a chat | It counts for each kind of ask, and the audit says how it was confirmed. Another ask, another body, an earlier or later revision, an expired or withdrawn token, an agent beside it, a second entry and an unknown field are each refused. So is a person who lost the role for it |
 | The same answer sent six times at once * | One answer. Each repeat gets it again, also with a new token for the same confirmation |
 | Token for one answer | It is refused for every other operation of the contract |
+| [Set-up approved on a page](../spec/security.md#one-request-approved-on-a-page) * | The four requests in the guide set the coordinator and limits, create two departments with leaders and schedule daily work. A stale revision, a different workspace, a higher ceiling, a shorter period or a null limit leaves the workspace unchanged. A repeat returns the first answer without undoing later changes. Only `person_required` says whether a page can help |
 | Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |
@@ -125,6 +126,13 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 A plain `cargo test` skips the measurements in the last two rows, so run [`tests/measure.rs`](../crates/guild-service/tests/measure.rs) with `cargo test --release -p guild-service --test measure -- --ignored --nocapture`.
 
 `tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/runtimes.rs` proves those about an agent that moves. `tests/own_ids.rs` proves that an `external_id` names one thing, also when many requests come at once. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.
+
+## Executable test scripts
+
+When a test writes a script, a process started by another test can inherit the open file.
+Linux then refuses to run the script with `Text file busy`. The builder, runner and sample tests
+use a [helper](../scripts/test_script.rs) that pipes the script to `tee`. Only `tee` opens the new file
+for writing. Once it exits, the helper makes the file executable and moves it into place.
 
 ## WebAssembly contracts
 

@@ -140,6 +140,9 @@ Ordinary Rust drops the proof attributes. Building the service or its image need
 
 To update, compare the [release](https://github.com/verus-lang/verus/releases) toolchain with [ours](../../rust-toolchain.toml).
 Check the SHA-256 of each archive against its release digest. Update the version and all hashes in [verify.sh](../../scripts/verify.sh) together.
-Run the proofs on both operating systems, repeat the [fault checks](../proofs.md#check-that-the-proof-fails), and run the ordinary tests.
+For [OpenChrono](https://github.com/ChronoAIProject/OpenChrono/releases), compare both binaries with their release digests.
+Update the release tag and both SHA-256 sums together in [openchrono.py](../../scripts/openchrono.py).
+Run `scripts/prove` and `scripts/rules` on Linux x86-64 and macOS Arm64.
+Repeat the other [fault checks](../proofs.md#check-that-the-proof-fails) and run the ordinary tests.
 Reconsider Verus if it blocks Rust updates, needs unchecked exceptions for these rules, or no longer finishes within the CI time limit.
 Keep the Rust functions and boundary tests if we drop it.

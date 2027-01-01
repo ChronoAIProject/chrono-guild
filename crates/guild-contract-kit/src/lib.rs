@@ -3,6 +3,7 @@
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 pub mod kit;
+pub mod reviewed;
 pub mod state;
 pub mod trace;
 pub mod validate;
@@ -22,6 +23,13 @@ pub mod outline {
 
 	pub enum Phase {
 		Planning,
+		Challenging(OrderNo),
+		PlanDecision(OrderNo),
+		RiskChecks(Gate),
+		Judging(OrderNo),
+		Reviewing(Gate),
+		Trying(OrderNo),
+		Draining(Gate),
 		Building,
 		Checking(Gate),
 		Repairing,
@@ -32,6 +40,18 @@ pub mod outline {
 		Asking,
 		Done,
 		Stopped,
+	}
+
+	pub open spec fn plan_phase(p: Phase) -> Option<OrderNo> {
+		match p { Phase::PlanDecision(q) => Some(q), _ => None }
+	}
+
+	pub open spec fn risk_phase(p: Phase) -> Option<Gate> {
+		match p { Phase::RiskChecks(g) => Some(g), _ => None }
+	}
+
+	pub open spec fn judge_phase(p: Phase) -> Option<OrderNo> {
+		match p { Phase::Judging(q) => Some(q), _ => None }
 	}
 
 	pub open spec fn weighing_phase(p: Phase) -> Option<OrderNo> {

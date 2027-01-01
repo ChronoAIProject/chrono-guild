@@ -220,7 +220,7 @@
   "promises": [
     {
       "id": "outline",
-      "text": "Every change of phase follows the outline, even on the final turn. Each step is allowed at that point, goes to the named role and refers only to earlier answers.",
+      "text": "After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.",
       "proven": true
     },
     {
@@ -235,12 +235,12 @@
     },
     {
       "id": "repairs",
-      "text": "Each revision request links to the draft and its review outcome. The writer can revise twice.",
+      "text": "Each revision links the draft and its review answer. The run allows at most two revisions.",
       "proven": true
     },
     {
       "id": "on_red",
-      "text": "If the reader approves, the draft goes to the approver. Otherwise the run requests a revision or, if none remain, asks a person what to do. A refusal or any answer to that last question ends the run without a result.",
+      "text": "An approval requests a vote. A negative or failed review requests a revision or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run without a result.",
       "proven": true
     },
     {
@@ -272,15 +272,15 @@
   "proven": true,
   "build": {
     "source_sha256": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
-    "logic_sha256": "76e918c09b9a3810fbeab305eb15fe9d63bf3e6cd36c111c5c11b9ad118bd2ce",
+    "logic_sha256": "f0bc4320f6eed782df1e31e4cab8c10a6d2a43a9bfad715fd4c902dd7b25e0e1",
     "module_sha256": "2b7a1134a8d04dd6f12d06567d61b6eef8220b8e14185a71048a34b15bb0dd6e",
     "compiler": "rustc 1.100.1",
     "verus": "0.2026.12.20.7c69201",
-    "library": "0.1.0+20cce2d6b4fda3dbfa9706437d7075c96ede2512815ae178075b2ddffdcaf0dd",
+    "library": "0.1.0+75852d3be0add2424e0e494f1a9c30ef800b46db917a4556c1c5545ba81b2e68",
     "built_by": {
       "type": "system"
     },
-    "built_at": "2026-12-31T17:18:26.227965Z"
+    "built_at": "2027-01-01T06:51:05.592357Z"
   },
   "examples": [
     {
@@ -571,5 +571,5 @@
   "published_by": {
     "type": "system"
   },
-  "published_at": "2026-12-31T17:18:20.711405Z"
+  "published_at": "2027-01-01T06:51:02.655363Z"
 }

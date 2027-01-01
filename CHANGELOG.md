@@ -6,12 +6,28 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.2.0
 
-This version is not out yet.
+This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
+**You can go back** to `1.1.0` after you finish or cancel all runs of versions that use `report`. A `1.1.0` replica refuses the field in a new source outline but ignores it in a stored outline. It can pass a check without a report. Wait for every replica to support reports before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+
+**What you must change**
+
+- **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
+- **Rust outlines.** Add `reviewed: None` to `Outline` literals
+
+**New**
+
+- **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent open or answered reviews in `reviews`, oldest round first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
+  - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field
+- **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat
+- **Approve workspace limits on a page.** A person can [approve workspace limits on a page](spec/security.md#one-request-approved-on-a-page), alone or with the coordinator. Keep or lower each ceiling and keep or lengthen the period. Where the workspace has no stored value, compare with the default. Raising or clearing a ceiling, shortening the period or clearing it still needs a sign-in.
+- **Know whether a page can help.** `person_required` now says whether a page can help in `approvable_on_page`. Older clients can ignore the field. Wait until every replica reports `1.2.0` in `X-Guild-Version` before asking for approval of workspace limits. A `1.1.0` replica refuses them with `person_required` and omits the field. Guild does not save that refusal for repeats, so the same approved request can succeed on a newer replica if the revision still matches.
+- **Require a plan review in a contract.** Authors can set `reviewed` on an [outline](spec/contracts.md) to require a plan review and separate groups of checks and reviews. Omit it for existing contracts. Wait for every replica to support the new field before using it. An older replica ignores it on stored outlines and can drop it when rewriting them. Keep the original files to republish affected versions.
+- **Let a person confirm the plan, and agents decide the rest.** A reviewed outline can set `reviewed.plan_input`, `reviewed.delegate_input` and `reviewed.replan_choice`, always all three together. A person then confirms the plan and can leave other risks to an agent. A data check without a pass still needs a person. Omit all three for the earlier behavior. Rust callers that build `Reviewed` set each to `None`. Wait for every replica to support the fields before using them, and finish runs that use plan decisions before you go back. An older replica refuses the return to planning.
 - **Check reports.** Set `report` to true on a check to require a nonblank command report as well as a successful exit. The runner advertises `check_reports` and passes an empty file in `CHECK_REPORT_FILE`. Guild shows the report even on a failed check.
 - **Evidence for every contract run, including version 1.** A review briefing shows the result, its plan and checks, and the reviewer's previous findings after a revision. A repair gets the answers that led to it. Failure questions point to the run log. History entries show the same evidence as the graph for visible work, checks and reviews. Erasure removes the text. The program and the history hashes stay the same.
 
-**You can go back** to `1.1.0` after you finish or cancel all runs of versions that use `report`. A `1.1.0` replica refuses the field in a new source outline but ignores it in a stored outline. It can pass a check without a report. Wait for every replica to support reports before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one.
+The [runner](docs/runner.md) no longer leaves an offer for minutes when its agent had no room only because of claims that Guild then refused, for example after a restart.
 
 ## 1.1.0
 

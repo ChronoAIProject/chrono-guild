@@ -186,6 +186,15 @@ const TYPES: &[&str] = &[
 	"Ids",
 ];
 
+fn reviewed_call(name: &str) -> bool {
+	name == "reviewed_ids"
+		|| crate::REVIEWED.lines().any(|line| {
+			["pub fn ", "pub open spec fn ", "pub proof fn "].iter().any(|prefix| {
+				line.strip_prefix(prefix).is_some_and(|rest| rest.split_once('(').is_some_and(|(id, _)| id == name))
+			})
+		})
+}
+
 fn library_call(name: &str) -> bool {
 	CALLS.contains(&name) || name.strip_prefix("claim_").and_then(crate::sentence).is_some()
 }
@@ -194,10 +203,11 @@ fn plain_name(id: &syn::Ident) -> bool {
 	id.to_string().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn author_name(id: &syn::Ident) -> Result<()> {
+fn author_name(id: &syn::Ident, reviewed: bool) -> Result<()> {
 	let name = id.to_string();
 	let name = name.strip_prefix("r#").unwrap_or(&name);
 	if library_call(name)
+		|| reviewed && (name == "ReviewedIds" || reviewed_call(name))
 		|| TYPES.contains(&name)
 		|| name.starts_with("check_")
 		|| matches!(
@@ -301,7 +311,7 @@ pub struct Functions {
 impl Functions {
 	pub fn check_phases(&self, o: &guild_contract::contracts::Outline) -> Result<()> {
 		for (name, pos) in &self.phases {
-			if !o.states.iter().any(|s| crate::outline::phase(s) == *name) {
+			if !o.states.iter().any(|s| crate::outline::phase(o, s) == *name) {
 				return Err(problem(PROGRAM, pos.line, pos.column + 1, "expected a phase declared by the outline"));
 			}
 		}
@@ -322,18 +332,23 @@ fn on_parser_stack(parse: impl FnOnce() -> Result<Functions> + Send) -> BuildRes
 	})
 }
 
+#[cfg(test)]
 pub fn parse(text: &str) -> BuildResult<Functions> {
+	parse_profile(text, false)
+}
+
+pub fn parse_profile(text: &str, reviewed: bool) -> BuildResult<Functions> {
 	on_parser_stack(|| {
 		let tokens = text.parse::<proc_macro2::TokenStream>().map_err(|e| at(e.span(), "expected Rust tokens"))?;
 		limits::rust(tokens.clone(), 0)?;
-		parse_file(tokens)
+		parse_file(tokens, reviewed)
 	})
 }
 
-fn parse_file(tokens: proc_macro2::TokenStream) -> Result<Functions> {
+fn parse_file(tokens: proc_macro2::TokenStream, reviewed: bool) -> Result<Functions> {
 	let file = syn::parse2::<syn::File>(tokens).map_err(parse_error)?;
 	let mut fns = Functions::default();
-	let mut check = Check { depth: 0, proof: false, error: None, calls: vec![], phases: vec![] };
+	let mut check = Check { reviewed, depth: 0, proof: false, error: None, calls: vec![], phases: vec![] };
 	for attr in &file.attrs {
 		check.visit_attribute(attr);
 	}
@@ -342,10 +357,11 @@ fn parse_file(tokens: proc_macro2::TokenStream) -> Result<Functions> {
 			Item::Use(u)
 				if matches!(u.vis, syn::Visibility::Inherited)
 					&& u.attrs.is_empty()
-					&& matches!(
-						form(&u.tree).as_str(),
-						"crate :: kit :: *" | "crate :: outline :: *" | "crate :: trace :: *"
-					)
+					&& ((reviewed && form(&u.tree) == "crate :: reviewed :: *")
+						|| matches!(
+							form(&u.tree).as_str(),
+							"crate :: kit :: *" | "crate :: outline :: *" | "crate :: trace :: *"
+						))
 					&& u.leading_colon.is_none() => {}
 			Item::Use(u)
 				if matches!(u.vis, syn::Visibility::Inherited)
@@ -408,6 +424,7 @@ fn parse_file(tokens: proc_macro2::TokenStream) -> Result<Functions> {
 }
 
 struct Check {
+	reviewed: bool,
 	depth: usize,
 	proof: bool,
 	error: Option<Problem>,
@@ -437,7 +454,7 @@ impl Check {
 
 	fn function(&mut self, f: &syn::ItemFn) -> Result<()> {
 		let s = &f.sig;
-		author_name(&s.ident)?;
+		author_name(&s.ident, self.reviewed)?;
 		if !plain_name(&s.ident) {
 			return Err(at(s.ident.span(), "use a plain ASCII function name without a raw prefix"));
 		}
@@ -474,7 +491,7 @@ impl Check {
 					&& dual.path.is_ident("dual_spec")
 					&& let Ok(id) = dual.parse_args::<syn::Ident>()
 				{
-					author_name(&id)?;
+					author_name(&id, self.reviewed)?;
 					let expected = format!("#[cfg_attr(verus_only, verus_verify(dual_spec({id})))]");
 					if !plain_name(&id) || a.span().source_text().as_deref() != Some(expected.as_str()) {
 						return Err(at(a.span(), "write #[cfg_attr(verus_only, verus_verify(dual_spec(name)))]"));
@@ -622,7 +639,8 @@ impl<'ast> Visit<'ast> for Check {
 			Type::Path(p)
 				if p.qself.is_none()
 					&& p.path.segments.len() == 1
-					&& TYPES.contains(&p.path.segments[0].ident.to_string().as_str()) =>
+					&& (TYPES.contains(&p.path.segments[0].ident.to_string().as_str())
+						|| self.reviewed && p.path.segments[0].ident == "ReviewedIds") =>
 			{
 				self.descend(ty, visit::visit_type)
 			}
@@ -691,7 +709,7 @@ impl<'ast> Visit<'ast> for Check {
 					if p.path.segments.len() == 1 {
 						let id = &p.path.segments[0].ident;
 						let name = id.to_string();
-						if !library_call(&name) {
+						if !(library_call(&name) || self.reviewed && reviewed_call(&name)) {
 							self.calls.push((name, id.span()));
 						}
 					}
@@ -747,7 +765,7 @@ mod tests {
 		text.push_str(&"return ".repeat((MAX_RUST - text.len() - end.len()) / 7));
 		text.push_str(end);
 		text.push_str(&" ".repeat(MAX_RUST - text.len()));
-		let result = on_parser_stack(|| parse_file(text.parse().unwrap()));
+		let result = on_parser_stack(|| parse_file(text.parse().unwrap(), false));
 		let Err(crate::BuildError::Refused(p)) = result else { panic!("expected a nesting problem") };
 		assert_eq!((p.file.as_str(), p.line), (PROGRAM, 3), "{p:?}");
 		assert!(p.column > 5 && p.text.contains("split"), "{p:?}");
@@ -821,11 +839,11 @@ mod tests {
 
 	#[test]
 	fn every_public_kit_definition_is_reserved() {
-		fn check(file: syn::File) {
+		fn check(file: syn::File, reviewed: bool) {
 			for item in file.items {
 				let (vis, id) = match item {
 					Item::Macro(m) if m.mac.path.is_ident("verus") => {
-						check(syn::parse2(m.mac.tokens).unwrap());
+						check(syn::parse2(m.mac.tokens).unwrap(), reviewed);
 						continue;
 					}
 					Item::Fn(f) => (f.vis, f.sig.ident),
@@ -836,13 +854,14 @@ mod tests {
 					_ => panic!("check the kit item {}", form(&item)),
 				};
 				if matches!(vis, syn::Visibility::Public(_)) {
-					assert!(author_name(&id).is_err(), "unreserved name {id}");
+					assert!(author_name(&id, reviewed).is_err(), "unreserved name {id}");
 				}
 			}
 		}
 		for text in [crate::KIT, crate::STATE, crate::TRACE, crate::WIRE, crate::VALIDATE] {
-			check(syn::parse_str(text).unwrap());
+			check(syn::parse_str(text).unwrap(), false);
 		}
+		check(syn::parse_str(crate::REVIEWED).unwrap(), true);
 	}
 
 	#[test]

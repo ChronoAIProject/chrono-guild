@@ -87,6 +87,76 @@ pub enum ReviewPolicy {
 	Unknown,
 }
 
+/// How someone reviews a result. For `ask`, Guild asks for a verdict on a submission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewKind {
+	Ask,
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// One review of a work item's result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ItemReview {
+	pub kind: ReviewKind,
+	/// The review ask, for `ask`.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ask_id: Option<AskId>,
+	/// The work item that carries out the review, if separate.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
+	/// Who has the review now, or had it when it ended.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reviewer: Option<Assignee>,
+	/// When the review began, even if it later went to someone else.
+	pub since: Timestamp,
+	/// For `ask`, the run that submitted the result.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run_id: Option<RunId>,
+	/// For `ask`, which submission this is, starting at 1.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(range(min = 1))]
+	pub round: Option<u32>,
+	/// Whether the review is still in progress.
+	pub open: bool,
+	/// The answer to a review ask.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub verdict: Option<Verdict>,
+	/// The status of the separate work item, if any.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub status: Option<Status>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended_at: Option<Timestamp>,
+}
+
+/// With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already
+/// has an open review of an item in `checks_id` or `blocked_by`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteCode {
+	ReviewByItself,
+	ReviewOpen,
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// Advice about work that Guild has just created.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Note {
+	pub code: NoteCode,
+	/// A sentence for the caller. Use `code` to decide what to do.
+	pub detail: String,
+	/// For `review_open`, the item whose result is under review.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub work_item_id: Option<WorkItemId>,
+	/// For `review_open`, the review that the assignee already has.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub review: Option<ItemReview>,
+}
+
 /// What ends a pause.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -216,6 +286,15 @@ pub struct WorkItem<I = Value> {
 	/// them with `listComments`. Where it is absent, it means "not counted here" and never zero.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub comment_count: Option<u64>,
+	/// Up to 20 recent open or answered reviews, oldest first. Only in `getWorkItem`. An empty list means
+	/// no reviews. Guild omits the field if the caller cannot read the asks or the workspace still has
+	/// older asks to rebuild. In briefings a shared read can also leave out rounds or whole lists.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 20))]
+	pub reviews: Option<Vec<ItemReview>>,
+	/// Only in the `201` answer to `createWorkItem`. A repeat returns the original notes.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub notes: Vec<Note>,
 	/// Which of the runtime's agents can claim it. The first claim gets it, and only the claim decides. Only in
 	/// `listWorkItems` with `claimable=true`, in a call for the runtime itself.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -666,6 +745,13 @@ pub struct RelatedResult {
 	pub key: String,
 	pub title: String,
 	pub status: Status,
+	/// Up to 20 recent open or answered reviews per item, oldest first. All items share one read, so a list
+	/// may show only the newest rounds. Guild omits the field if the caller cannot read the asks, if the
+	/// read reaches its count or byte limit without finding a review for this item, or if the workspace
+	/// still has older asks to rebuild. Only an empty list means no reviews.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 20))]
+	pub reviews: Option<Vec<ItemReview>>,
 	/// True when the work is over, whatever `status` says. Absent while it goes on.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub closed: bool,

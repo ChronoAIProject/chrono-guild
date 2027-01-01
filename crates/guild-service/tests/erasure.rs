@@ -693,6 +693,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let files = |text: &str| CreateContract::Source {
 		outline: json!({
 			"name":text, "limits":{"steps":2,"at_once":1,"days":1},
+			"reviewed":{
+				"replans":2,"repairs":3,"vote_input":text,
+				"plan_input":text,"delegate_input":text,"replan_choice":text
+			},
 			"needs":[{"name":"value","type":"choice","about":text,"required":true,"choices":[text]}],
 			"roles":[{"name":"role","about":text}],"commands":["lint"],
 			"steps":[
@@ -708,6 +712,9 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	guild.build_contract(id, &contract.id).await?;
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(version.outline.states[0].phase.as_deref(), Some("Building"));
+	let reviewed = version.outline.reviewed.as_ref().unwrap();
+	assert_eq!(reviewed.vote_input, THEIRS);
+	assert_eq!(reviewed.replan_choice.as_deref(), Some(THEIRS));
 	let wanted = ApproveContract {
 		hash: version.hash.clone(),
 		roles: [("role".into(), Assignee::Member(office.workspace.escalation_contact.clone()))].into(),
@@ -735,7 +742,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"work_items/assignee/role",
 		"work_items/creator_ref",
 		"work_items/key",
+		"work_items/notes/detail",
+		"work_items/notes/review/reviewer/role",
 		"work_items/review/role",
+		"work_items/reviews/reviewer/role",
 		// The run fixture checks the removal of step names and closed questions in contract_runs.rs.
 		"work_items/step/name",
 	];
@@ -791,10 +801,12 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	assert_eq!(erased.hash, version.hash);
 	assert_eq!(erased.state, VersionState::Refused);
 	assert!(erased.outline.states.is_empty());
+	assert!(erased.outline.reviewed.is_none());
 	assert!(erased.source.is_none() && erased.approval.is_none() && erased.build.is_none());
 	assert!(!erased.proven && erased.promises.is_empty() && erased.problems.is_empty() && erased.examples.is_empty());
 	let other = bob.get_contract_version(id, &contract.id, next.number).await?;
 	assert_eq!(other.outline.states[0].phase.as_deref(), Some("Building"));
+	assert_eq!(other.outline.reviewed.unwrap().vote_input, OTHERS);
 	assert_eq!(other.source.unwrap().rust, OTHERS);
 	let hers = bob.get_work_item(id, first.as_str()).await?;
 	assert_eq!((hers.title, hers.goal.as_str()), (said(OTHERS, "better title"), "Erased"));
@@ -967,6 +979,7 @@ async fn what_changes_during_an_erasure_stays() -> Outcome {
 	guild.add().await?;
 
 	let root = person(&guild, "root");
+	let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
 	line.hold(Stall::With(SEARCH_ASKS));
 	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
 	let begun = root.create_erasure(&wanted, &random()).await?.id;
@@ -979,7 +992,6 @@ async fn what_changes_during_an_erasure_stays() -> Outcome {
 	})
 	.await?;
 	let his = UpdateWorkItem { goal: Some(said(OTHERS, "goal")), ..Default::default() };
-	let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
 	bob.update_work_item(id, &item.id, revision, &his, &random()).await?;
 	line.hold(Stall::Nothing);
 	looked(&guild).await?;

@@ -1,0 +1,63 @@
+{
+  "name":"Review a plan and confirm the result",
+  "reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge","plan_input":"show_plan","delegate_input":"agents_decide","replan_choice":"Plan again"},
+  "needs":[
+    {"name":"goal","type":"text","required":true},
+    {"name":"show_plan","type":"yes_no","required":true,"about":"Show me the plan before building starts?"},
+    {"name":"ask_before_merge","type":"yes_no","required":true,"about":"Ask me before every merge?"},
+    {"name":"agents_decide","type":"yes_no","required":true,"about":"May an agent decide about risky changes? An agent may decide about risky changes. Changes that delete data always come to you. That includes possible deletion and cases where we can’t tell. With Yes, a stuck run returns its open points to whoever started it."}
+  ],
+  "roles":[
+    {"name":"planner","about":"Plan"},
+    {"name":"challenger","about":"Challenge the plan","never":["planner"]},
+    {"name":"builder","about":"Build and repair"},
+    {"name":"reader","about":"Read the result","never":["builder"]},
+    {"name":"breaker","about":"Find a counterexample","never":["builder","reader"]},
+    {"name":"approver","about":"You decide on plans and merges when asked. If the run gets stuck, you may be asked who takes over.","person":true},
+    {"name":"merger","about":"Merge"},
+    {"name":"tester","about":"Try the result","never":["builder","merger"]},
+    {"name":"judge","about":"Read the exact commit, accepted plan, both reviews and both risk reports. Explain your decision. Approve only this commit.","never":["planner","builder","reader","breaker","merger"]}
+  ],
+  "commands":["test","prove","rules","safe","full","deployed","keeps_data"],
+  "limits":{"steps":63,"at_once":3,"days":7},
+  "steps":[
+    {"number":1,"name":"Plan","kind":"work","role":"planner"},
+    {"number":2,"name":"Challenge","kind":"review","role":"challenger"},
+    {"number":3,"name":"Build","kind":"work","role":"builder","gives":[{"name":"commit","type":"commit","required":true}]},
+    {"number":4,"name":"Test","kind":"check","run":"test"},
+    {"number":5,"name":"Prove","kind":"check","run":"prove"},
+    {"number":6,"name":"Rules","kind":"check","run":"rules"},
+    {"number":7,"name":"Read","kind":"review","role":"reader"},
+    {"number":8,"name":"Break","kind":"review","role":"breaker"},
+    {"number":9,"name":"Repair","kind":"work","role":"builder","gives":[{"name":"commit","type":"commit","required":true}]},
+    {"number":10,"name":"Check the risks","kind":"check","run":"safe"},
+    {"number":11,"name":"Merge this change? No ends the run.","kind":"decide","role":"approver","options":["No","Yes"],"release":"Yes"},
+    {"number":12,"name":"Merge","kind":"work","role":"merger","gives":[{"name":"commit","type":"commit","required":true}]},
+    {"number":13,"name":"Full","kind":"check","run":"full"},
+    {"number":14,"name":"Deployed","kind":"check","run":"deployed"},
+    {"number":15,"name":"Try it","kind":"review","role":"tester"},
+    {"number":16,"name":"The run stops here. Who takes over the rest?","kind":"decide","role":"approver","options":["Nobody","I take over"]},
+    {"number":17,"name":"Shall we build this plan?","kind":"decide","role":"approver","options":["Stop","Build it","Plan again"],"release":"Build it"},
+    {"number":18,"name":"May this commit be merged despite the risk?","kind":"review","role":"judge"},
+    {"number":19,"name":"Check that no data can be deleted","kind":"check","run":"keeps_data"}
+  ],
+  "states":[
+    {"number":1,"name":"Planning","steps":[1],"next":[{"to":2},{"to":13},{"to":15}]},
+    {"number":2,"name":"Challenging","steps":[2],"next":[{"to":1},{"to":3},{"to":16},{"to":13},{"to":15}]},
+    {"number":3,"name":"Building","steps":[3],"next":[{"to":4},{"to":13},{"to":15}]},
+    {"number":4,"name":"Checking","steps":[4,5,6],"next":[{"to":5},{"to":6},{"to":12},{"to":13},{"to":15}]},
+    {"number":5,"name":"Reviewing","steps":[7,8],"next":[{"to":6},{"to":7},{"to":8},{"to":12},{"to":13},{"to":15}]},
+    {"number":6,"name":"Repairing","steps":[9],"next":[{"to":4},{"to":13},{"to":15}]},
+    {"number":7,"name":"RiskChecks","steps":[10,19],"next":[{"to":8},{"to":9},{"to":17}]},
+    {"number":8,"name":"Deciding","steps":[11],"next":[{"to":9},{"to":15}]},
+    {"number":9,"name":"Merging","steps":[12],"next":[{"to":10},{"to":13},{"to":15}]},
+    {"number":10,"name":"Confirming","steps":[13,14],"next":[{"to":6},{"to":11},{"to":12},{"to":13},{"to":15}]},
+    {"number":11,"name":"Trying","steps":[15],"next":[{"to":6},{"to":13},{"to":15},{"to":14}]},
+    {"number":12,"name":"Draining","steps":[],"next":[{"to":13},{"to":15}]},
+    {"number":13,"name":"Asking","steps":[16],"next":[{"to":15}]},
+    {"number":14,"name":"Done","steps":[],"next":[]},
+    {"number":15,"name":"Stopped","steps":[],"next":[]},
+    {"number":16,"name":"PlanDecision","steps":[17],"next":[{"to":1},{"to":3},{"to":13},{"to":15}]},
+    {"number":17,"name":"Judging","steps":[18],"next":[{"to":9},{"to":15}]}
+  ]
+}

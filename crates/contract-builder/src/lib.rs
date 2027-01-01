@@ -20,6 +20,7 @@ use source::{PROGRAM, digest};
 pub use source::source_hash;
 
 const KIT: &str = include_str!("../../guild-contract-kit/src/kit.rs");
+const REVIEWED: &str = include_str!("../../guild-contract-kit/src/reviewed.rs");
 const STATE: &str = include_str!("../../guild-contract-kit/src/state.rs");
 const TRACE: &str = include_str!("../../guild-contract-kit/src/trace.rs");
 const WIRE: &str = include_str!("../../guild-contract-kit/src/wire.rs");
@@ -111,18 +112,28 @@ pub fn build(dir: &Path) -> BuildResult<Artifact> {
 }
 
 fn sentence(id: &str) -> Option<&'static str> {
-	TRACE
+	profile_sentence(id, false)
+}
+
+fn profile_sentence(id: &str, reviewed: bool) -> Option<&'static str> {
+	let source = if reviewed && !matches!(id, "outline" | "frontier") { REVIEWED } else { TRACE };
+	source
 		.lines()
 		.filter_map(|line| line.strip_prefix("// promise ")?.split_once(' '))
 		.find_map(|(name, text)| (name == id).then_some(text))
 }
 
+#[cfg(test)]
 fn promises(text: &str) -> Result<Vec<Promise>> {
+	profile_promises(text, false)
+}
+
+fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 	let mut promises = Vec::<Promise>::new();
 	for (i, line) in text.lines().enumerate() {
 		if let Some(claim) = line.strip_prefix("// promise ") {
 			let (id, supplied) = claim.trim_end().split_once(' ').unwrap_or((claim.trim_end(), ""));
-			let description = match sentence(id) {
+			let description = match profile_sentence(id, reviewed) {
 				Some(text) if supplied.is_empty() => text,
 				Some(_) => return Err(problem(PROGRAM, i + 1, 1, "use only the id for a library promise")),
 				None => supplied,
@@ -151,13 +162,16 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 }
 
 fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
-	v.promises = promises(&pair.rust)?;
-	let names = syntax::parse(&pair.rust)?;
+	let reviewed = v.outline.reviewed.is_some();
+	let plan_decision = v.outline.reviewed.as_ref().is_some_and(|r| r.plan_input.is_some());
+	v.promises = profile_promises(&pair.rust, reviewed)?;
+	let ids = outline::ids_at(&pair.outline, &v.outline, &mut v.promises)?;
+	let names = syntax::parse_profile(&pair.rust, reviewed)?;
 	names.check_phases(&v.outline)?;
 	let (mut generated, adapter) = outline::generate(&v.outline);
 	// Requiring a call for an arbitrary valid prefix prevents a proof
 	// with stronger (possibly impossible) premises from certifying a claim.
-	generated.push_str(&outline::ids_at(&pair.outline, &v.outline, &mut v.promises)?);
+	generated.push_str(&ids);
 	for p in &v.promises {
 		let id = &p.id;
 		if id == "outline" || names.claims.contains_key(id) {
@@ -168,8 +182,13 @@ fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 				2 => "r,i",
 				_ => return Err(problem(PROGRAM, 1, 1, "a promise proof takes (), (Trace) or (Trace, int)").into()),
 			};
-			let post = if sentence(id).is_some() {
-				format!("ensures crate::trace::claim_{id}(model(), ids(), r, i),")
+			let post = if profile_sentence(id, reviewed).is_some() {
+				let (module, binding, prefix) = if reviewed && id != "frontier" && (id != "outline" || plan_decision) {
+					("reviewed", "reviewed_ids", "reviewed_")
+				} else {
+					("trace", "ids", "")
+				};
+				format!("ensures crate::{module}::claim_{prefix}{id}(model(), {binding}(), r, i),")
 			} else {
 				String::new()
 			};
@@ -193,19 +212,26 @@ pub proof fn check_{id}(r: Trace, i: int)
 			));
 		}
 	}
-	let files = [
-		("lib.rs", ROOT),
+	let mut root = ROOT.to_owned();
+	if reviewed {
+		root.push_str("pub mod reviewed;\n");
+	}
+	let mut files = vec![
+		("lib.rs", root.as_str()),
 		("kit.rs", KIT),
 		("state.rs", STATE),
 		("trace.rs", TRACE),
 		("wire.rs", WIRE),
 		("validate.rs", VALIDATE),
-		("outline.rs", &generated),
-		(PROGRAM, &pair.rust),
 	];
+	if reviewed {
+		files.push(("reviewed.rs", REVIEWED));
+	}
+	files.extend([("outline.rs", generated.as_str()), (PROGRAM, pair.rust.as_str())]);
 	let module = tools::Tools::installed()?.module(&files, &adapter, &names).map_err(|mut error| {
 		if let BuildError::Refused(p) = &mut error
 			&& p.text.contains("postcondition")
+			&& !reviewed
 			&& v.promises.iter().any(|p| p.id == "on_red")
 		{
 			let steps: Vec<_> = v
@@ -240,8 +266,8 @@ pub proof fn check_{id}(r: Trace, i: int)
 		built_at: Timestamp(jiff::Timestamp::now()),
 	});
 	for promise in &mut v.promises {
-		promise.proven =
-			promise.id == "outline" || sentence(&promise.id).is_some() && names.claims.contains_key(&promise.id);
+		promise.proven = promise.id == "outline"
+			|| profile_sentence(&promise.id, reviewed).is_some() && names.claims.contains_key(&promise.id);
 	}
 	v.proven = !v.promises.is_empty() && v.promises.iter().all(|p| p.proven);
 	v.state = VersionState::Built;

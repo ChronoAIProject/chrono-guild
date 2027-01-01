@@ -241,7 +241,7 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 			let mut phases = BTreeSet::new();
 			for (i, state) in parsed.states.iter().enumerate() {
 				Clean::default().name("/outline", &state.name)?;
-				let phase = state.library_phase();
+				let phase = parsed.library_phase(state);
 				// A submitted null and an omitted phase both deserialize as None.
 				if value["states"][i].get("phase").is_some() && (state.phase.is_none() || phase.is_none()) {
 					return Err(Fault::field("/outline", "omit phase or name a library block"));
