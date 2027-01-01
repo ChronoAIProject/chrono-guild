@@ -500,6 +500,7 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			"Only built versions can be approved. This server does not run submitted source.",
 		));
 	}
+	assignments(cx, &Who::Member(member.clone()), &member.id, &version.outline, &wanted.roles, &wanted.checks).await?;
 	if !stored.is_catalog_version() {
 		if !runs::built(version) {
 			return Err(runs::invalid());
@@ -508,7 +509,6 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		runs::checked_module(stored.module.as_deref(), &build.module_sha256)?;
 		stored.check_image(&mut cx.tx).await?;
 	}
-	assignments(cx, &Who::Member(member.clone()), &member.id, &version.outline, &wanted.roles, &wanted.checks).await?;
 	let mut version = stored.version;
 	version.source = None;
 	if version
