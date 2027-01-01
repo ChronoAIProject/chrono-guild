@@ -188,7 +188,16 @@ fn evidence(
 				commit: values["commit"].as_str().map(str::to_owned),
 				report: super::orders::report(values).map(str::to_owned),
 				reason: (step.report && !passed && super::orders::report(values).is_none_or(|s| s.trim().is_empty()))
-					.then(|| "no report".into()),
+					.then(|| {
+						let timeout = values["timed_out"] == true;
+						let exit = values["exit_code"].as_u64().unwrap_or_default();
+						if timeout || exit != 0 {
+							let prefix = if timeout { "Timed out. " } else { "" };
+							format!("{prefix}Exit code {exit}. Reason: no report.")
+						} else {
+							"no report".into()
+						}
+					}),
 				passed: *passed,
 				run_id,
 				by,
@@ -490,9 +499,7 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if let Some(id) = step.run_id.as_ref().or(item.item.run_id.as_ref()) {
 			runs.push(within(&workspace, id));
 		}
-		if let Some(ask) = &step.ask
-			&& item.item.status == Status::Completed
-		{
+		if let Some(ask) = &step.ask {
 			asks.push(within(&workspace, ask));
 		}
 	}
@@ -545,7 +552,13 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				live(&mut current, saved, &item.item, held.as_deref(), cx.is_stopped());
 				// Work closes in workspace order, which may be ahead of the answer clock.
 				let answered_at = match &saved.ask {
-					Some(id) if item.item.status == Status::Completed => cx.ask(id).await?.ask.answered_at,
+					Some(id) => {
+						let ask = cx.ask(id).await?.ask;
+						if let guild_contract::ask::AskBody::Question { choices, .. } = ask.body {
+							current.options = choices;
+						}
+						ask.answered_at
+					}
 					_ => None,
 				};
 				if let Some(answer) = events.iter().find(|e| e.order.0 == number)

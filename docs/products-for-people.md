@@ -181,7 +181,7 @@ People often have their phone at hand and no page open. So a person can also ans
 In Rust, `AnswerToConfirm` of `guild-client` has the bytes and makes the entry for NyxID, and `send_confirmed` sends it.
 
 ```rust
-let answer = AnswerToConfirm::new(&workspace_id, &ask, Answer::Question { text });
+let answer = AnswerToConfirm::new(&workspace_id, &ask, Answer::Question { text, note: None });
 let entry = answer.confirmed(ConfirmedBy::PrivateChat, &confirmation_id);
 // NyxID signs `entry` into `token`.
 let person = guild.with(Credential::Bearer(token));

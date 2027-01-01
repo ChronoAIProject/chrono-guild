@@ -82,6 +82,13 @@ pub(crate) struct Exclusions {
 }
 
 impl Exclusions {
+	pub(crate) async fn check_part(&self, cx: &mut Cx<'_>, party: &Party, field: &str) -> Result<(), Fault> {
+		if !self.allows(cx, party).await? {
+			return Err(super::independence_error(field.into(), "choose an independent worker for this part"));
+		}
+		Ok(())
+	}
+
 	pub(crate) fn excludes_role(&self, id: &str, owner: &AgentOwner) -> bool {
 		self.reviewers.contains(id)
 			|| self.peers.iter().any(|(by, held_by, by_owner)| party_id(by) == id || (*by_owner && held_by == owner))
@@ -551,7 +558,7 @@ impl Cx<'_> {
 
 	// Only the step needs role membership and the ability to return its
 	// values. Its parts inherit the exclusions and what the step checks.
-	async fn step_exclusions(&mut self, item: &ItemDoc) -> Result<Exclusions, Fault> {
+	pub(crate) async fn step_exclusions(&mut self, item: &ItemDoc) -> Result<Exclusions, Fault> {
 		let link = item.item.step.as_ref().ok_or_else(invalid)?;
 		let mut exclusions = Exclusions::default();
 		if let Some(name) = &link.role {
@@ -573,13 +580,19 @@ impl Cx<'_> {
 		Ok(exclusions)
 	}
 
-	pub async fn check_part(&mut self, step: &WorkItemId, party: &Party, field: &str) -> Result<(), Fault> {
-		let step = self.item(step).await?;
-		let excluded = boxed(|| self.step_exclusions(&step)).await?;
-		if !excluded.allows(self, party).await? {
-			return Err(super::independence_error(field.into(), "choose an independent worker for this part"));
+	pub(crate) async fn part_review_exclusions(&mut self, parent: Option<&WorkItemId>) -> Result<Exclusions, Fault> {
+		let Some(step) = self.reviewers_and_step(&guild_contract::work::ReviewPolicy::None, parent).await?.1 else {
+			return Ok(Exclusions::default());
+		};
+		let item = self.item(&step).await?;
+		let link = item.item.step.as_ref().ok_or_else(invalid)?;
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		if !doc.erased && doc.version(self).await?.version.outline.reviewed.is_some_and(|r| r.delegate_input.is_some())
+		{
+			return boxed(|| self.step_exclusions(&item)).await;
 		}
-		Ok(())
+		Ok(Exclusions::default())
 	}
 
 	pub(crate) async fn offer_exclusions(

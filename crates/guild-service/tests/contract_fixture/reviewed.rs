@@ -273,6 +273,9 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	let AskBody::Question { text, choices, .. } = ask.body else { panic!("expected a question") };
 	assert!(text.contains("No new plan"), "{text}");
 	assert_eq!(choices, ["Stop", "Build it"]);
+	let graph = p.get_contract_graph(id, &root.id).await?;
+	let node = graph.nodes.iter().find(|n| n.ask_id.as_ref() == Some(&ask.id)).unwrap();
+	assert_eq!(node.options, choices);
 	assert!(p.answer_ask(id, &ask.id, &request("Plan again", "try again"), &random()).await.is_err());
 	p.answer_ask(
 		id,
@@ -605,14 +608,19 @@ async fn who_may_judge_does_not_change_earlier_outlines() -> Outcome {
 async fn who_may_judge_sees_the_exit_code_alongside_a_missing_report() -> Outcome {
 	let (guild, o) = with_agents(2, 5).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;
-	let root = begin(&o, &cid, &approval, false, true).await?;
-	to_risks(&o, &root).await?;
-	answer(&o,&root,10,0,json!({"command":"safe","exit_code":101,"timed_out":true,"commit":COMMIT,"duration_ms":1,"output_sha256":"a".repeat(64)})).await?;
-	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
-	answer(&o, &root, 18, 3, json!({"approved":false,"commit":COMMIT})).await?;
-	let item = o.person.get_work_item(&o.workspace.id, &root.key).await?;
-	let output = item.result.unwrap().output.unwrap();
-	assert_eq!(output["open_points"][0]["reason"], "Timed out. Exit code 101. Reason: no report.");
+	for (timeout, expected) in
+		[(false, "Exit code 101. Reason: no report."), (true, "Timed out. Exit code 101. Reason: no report.")]
+	{
+		let root = begin(&o, &cid, &approval, false, true).await?;
+		to_risks(&o, &root).await?;
+		let values = json!({"command":"safe","exit_code":101,"timed_out":timeout,"commit":COMMIT,"duration_ms":1,"output_sha256":"a".repeat(64)});
+		answer(&o, &root, 10, 0, values).await?;
+		check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+		answer(&o, &root, 18, 3, json!({"approved":false,"commit":COMMIT})).await?;
+		let item = o.person.get_work_item(&o.workspace.id, &root.key).await?;
+		let output = item.result.unwrap().output.unwrap();
+		assert_eq!(output["open_points"][0]["reason"], expected);
+	}
 	guild.clean().await
 }
 
