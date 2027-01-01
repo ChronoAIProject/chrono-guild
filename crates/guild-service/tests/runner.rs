@@ -5942,12 +5942,14 @@ async fn command_reports_reach_the_review_and_history_even_after_a_lost_reply() 
 	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
 	setup.again_at(&port).await?;
 	setup.environment.push(("TEST_SECRET", "abcdefgh".into()));
+	setup.environment.push(("BLANK_SECRET", " ".repeat(8)));
 	let script = r#"test -f "$CHECK_REPORT_FILE" && test ! -s "$CHECK_REPORT_FILE"
 case "$CHECK_REPORT_FILE" in "$PWD"/*) exit 7;; esac
 echo "$CHECK_REPORT_FILE" > "$OUTPUT/path"
 case "$(cat "$OUTPUT/case")" in
 missing) exit 0;;
 blank) printf '  \n' > "$CHECK_REPORT_FILE";;
+hidden) printf '%8s' '' > "$CHECK_REPORT_FILE";;
 long) printf '%02049d' 0 > "$CHECK_REPORT_FILE";;
 crossing) printf '%02044d%s' 0 "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
 secret) printf 'Checked %s' "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
@@ -5972,7 +5974,8 @@ esac"#;
 	for (case, exit, text) in [
 		("pass", 0, Some("Checked two cases\nBoth passed")),
 		("missing", 0, None),
-		("blank", 0, Some("  \n")),
+		("blank", 0, None),
+		("hidden", 0, None),
 		("long", 0, None),
 		("crossing", 0, None),
 		("secret", 0, Some("Checked [removed]")),

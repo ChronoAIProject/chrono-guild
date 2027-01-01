@@ -221,7 +221,7 @@ With `checkout = "command"` the runner leaves the folder as it is and does not r
 
 A commands agent lists `commands` and `check_reports` in `supports`. For each run the runner sets `CHECK_REPORT_FILE` to the path of an empty file outside the checkout. Write a short account of what the command checked directly to that file. For example, `printf '%s\n' 'Checked both examples' > "$CHECK_REPORT_FILE"`. Keep private data out of the report. If your launcher changes users, have it write the report under the runner's account.
 
-After the command ends the runner reads up to 2,048 bytes. It omits an empty file, invalid UTF-8 or a longer file. The report stays separate from standard output, standard error and the run log. A contract check that requires a report fails if it is missing or blank, even on exit zero. A timeout or nonzero exit still fails the check and keeps a valid report.
+After the command ends the runner reads up to 2,048 bytes. It omits an empty or blank file, invalid UTF-8 or a longer file. It replaces known secrets with `[removed]` and cuts the text back to 2,048 bytes if that made it longer. The report stays separate from standard output, standard error and the run log. A contract check that requires a report fails if it is missing or blank, even on exit zero. A timeout or nonzero exit still fails the check and keeps a valid report.
 
 The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [report](../spec/workers.md#report-a-command) in `result.output.values`.
 

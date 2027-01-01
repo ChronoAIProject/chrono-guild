@@ -46,7 +46,12 @@ fn read_report(file: &File) -> Option<String> {
 	}
 	let mut bytes = vec![0; size];
 	file.read_exact_at(&mut bytes, 0).ok()?;
-	let mut text = crate::secrets::remove(std::str::from_utf8(&bytes).ok()?);
+	let text = std::str::from_utf8(&bytes).ok()?;
+	// Decide this before secrets go: their placeholder is never blank.
+	if text.trim().is_empty() {
+		return None;
+	}
+	let mut text = crate::secrets::remove(text);
 	text.truncate(text.floor_char_boundary(MAX_CHECK_REPORT_BYTES));
 	Some(text)
 }
@@ -112,7 +117,8 @@ impl Check {
 			"exit_code" | "duration_ms" | "output_bytes" => {
 				matches!(value.kind, ValueType::Number | ValueType::Unknown(_))
 			}
-			"report" => matches!(value.kind, ValueType::Text | ValueType::Unknown(_)),
+			// An optional value of another kind was possible before commands could write a report.
+			"report" if matches!(value.kind, ValueType::Text | ValueType::Unknown(_)) => true,
 			"timed_out" => matches!(value.kind, ValueType::Boolean | ValueType::Unknown(_)),
 			"commit" if can_checkout => match value.kind {
 				ValueType::Text | ValueType::Commit | ValueType::Unknown(_) => true,
@@ -468,6 +474,36 @@ mod tests {
 		Output::default().complete(&mut output, Some(u32::MAX), Duration::ZERO, None);
 		assert_eq!(output["values"]["exit_code"], 4294967295_u64);
 		assert_eq!(output["values"]["timed_out"], false);
+	}
+
+	#[test]
+	fn a_blank_report_is_no_report() {
+		let read = |text: &str| {
+			let path = std::env::temp_dir().join(random());
+			std::fs::write(&path, text).unwrap();
+			let file = File::open(&path).unwrap();
+			std::fs::remove_file(path).unwrap();
+			read_report(&file)
+		};
+		for blank in ["", " ", "        ", "\n\t \r\n", "\u{2003}"] {
+			assert_eq!(read(blank), None, "{blank:?}");
+		}
+		assert_eq!(read(" Checked both examples\n").as_deref(), Some(" Checked both examples\n"));
+	}
+
+	#[test]
+	fn an_older_optional_value_named_report_stops_no_command() {
+		let check = Check { name: "test".into(), commit: None, variables: BTreeMap::new() };
+		let possible = |kind: &str, required: bool| {
+			let value = json!({"name": "report", "type": kind, "required": required, "choices": ["a", "b"]});
+			let value = serde_json::from_value::<ExpectedValue>(value).unwrap();
+			check.report(&["true".into()], &[value], false).is_some()
+		};
+		for kind in ["number", "boolean", "choice"] {
+			assert!(possible(kind, false), "{kind}");
+			assert!(!possible(kind, true), "{kind}");
+		}
+		assert!(possible("text", false) && possible("text", true));
 	}
 
 	#[test]
