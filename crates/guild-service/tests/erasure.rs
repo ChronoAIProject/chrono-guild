@@ -716,6 +716,12 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	};
 	let contract = office.person.create_contract(id, &files(THEIRS), &random()).await?;
 	guild.build_contract(id, &contract.id).await?;
+	guild
+		.edit("contract_versions", &format!("{id}/{}/0000000001", contract.id), |doc| {
+			doc["build_status"] = json!({"state":"built","reason":THEIRS});
+			doc["tries"] = json!(1);
+		})
+		.await?;
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(version.outline.states[0].phase.as_deref(), Some("Building"));
 	let reviewed = version.outline.reviewed.as_ref().unwrap();
@@ -2029,5 +2035,112 @@ async fn erasure_clears_the_plan_note_its_copy_and_open_points() -> Outcome {
 	done(&admin, &job.id).await?;
 	assert!(p.get_work_item(id, &root.key).await?.result.is_none());
 	assert!(holding(&guild, &note).await?.is_empty());
+	guild.clean().await
+}
+
+async fn offered(guild: &Guild, office: &Office, recipient: &str) -> Outcome<ContractId> {
+	let files = CreateContract::Source { outline: workflow::outline().to_string(), source: "fn draft() {}".into() };
+	let cid = office.person.create_contract(&office.workspace.id, &files, &random()).await?.id;
+	guild.grant(&office.workspace, &cid, recipient).await?;
+	Ok(cid)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_records_follow_erasure_after_a_change_of_owner() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into()), stored_key()]).await?;
+	let office = open(&guild).await?;
+	let (id, root) = (&office.workspace.id, person(&guild, "root"));
+	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let cid = offered(&guild, &office, THEIRS).await?;
+	guild.build_turns("alice", &[id]).await?;
+	let table = guild.data().await?.collection::<Document>("contract_versions");
+	let waiting = doc! {"i.waiting": id.as_str()};
+	assert_eq!(table.count_documents(waiting.clone()).await?, 1);
+	let wanted = CreateErasure { new_owner: Some("bob".into()), erase_text: true, ..erase(&office, "alice") };
+	let erasure = root.create_erasure(&wanted, &random()).await?;
+	guild.age_erasure(&erasure.id).await?;
+	done(&root, &erasure.id).await?;
+	let next = person(&guild, "bob");
+	assert_eq!(next.get_workspace(id).await?.owner, Owner::Person("bob".into()));
+	assert!(next.get_contract_version(id, &cid, 1).await?.source.is_none());
+	assert_eq!(table.count_documents(waiting).await?, 0);
+	assert!(guild.all("build_turns").await?.is_empty());
+	assert!(guild.all("contract_grants").await?.is_empty());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_records_of_an_erased_workspace_leave_other_turns_and_withdrawals_alone() -> Outcome {
+	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into()), stored_key()]).await?;
+	let (one, two) = (open(&guild).await?, open(&guild).await?);
+	let root = person(&guild, "root");
+	offered(&guild, &one, THEIRS).await?;
+	offered(&guild, &two, OTHERS).await?;
+	guild.build_turns("alice", &[&one.workspace.id, &two.workspace.id]).await?;
+	let image = "a".repeat(40);
+	assert!(guild.command(&["builder", "withdraw", &image]).await?.0);
+	let wanted = CreateErasure { erase_workspace: true, ..erase(&one, "alice") };
+	let erasure = root.create_erasure(&wanted, &random()).await?;
+	guild.age_erasure(&erasure.id).await?;
+	done(&root, &erasure.id).await?;
+	let turns = guild.all("build_turns").await?;
+	assert_eq!(turns.len(), 1);
+	assert_eq!(turns[0]["workspaces"], json!({two.workspace.id.as_str(): 2}));
+	let grants = guild.all("contract_grants").await?;
+	assert_eq!(grants.len(), 1);
+	assert_eq!(grants[0]["recipient"], OTHERS);
+	assert_eq!(guild.command(&["builder", "list"]).await?, (true, format!("{image}\n")));
+	guild.clean().await
+}
+
+async fn erase_outsider(guild: &Guild) -> Outcome {
+	let root = person(guild, "root");
+	let desk: CreateWorkspace = serde_json::from_value(json!({
+		"name":"Erasures", "key_prefix":"ERASE", "owner":{"type":"person","id":"root"}
+	}))?;
+	let workspace_id = root.create_workspace(&desk, &random()).await?.id;
+	root.put_member(&workspace_id, THEIRS, &PutMember::new("Guest", Role::Member)).await?;
+	root.remove_member(&workspace_id, THEIRS).await?;
+	let wanted = CreateErasure {
+		workspace_id,
+		member: THEIRS.into(),
+		erase_text: false,
+		erase_workspace: false,
+		new_owner: None,
+	};
+	let erasure = root.create_erasure(&wanted, &random()).await?;
+	guild.age_erasure(&erasure.id).await?;
+	done(&root, &erasure.id).await?;
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn build_grants_on_backups_before_and_after_an_outside_recipient_is_erased() -> Outcome {
+	let mut guild = Guild::with(1, vec![stored_key(), ("GUILD_CONTRACTS", "true".into())]).await?;
+	let office = open(&guild).await?;
+	let cid = offered(&guild, &office, THEIRS).await?;
+	guild.grant(&office.workspace, &cid, OTHERS).await?;
+	let before = backup(&guild).await?;
+	erase_outsider(&guild).await?;
+	let (ok, list) = guild.command(&["erasures", "export"]).await?;
+	assert!(ok && !list.contains(THEIRS));
+	let after = backup(&guild).await?;
+	let check = async |guild: &Guild| {
+		let grants = guild.all("contract_grants").await?;
+		assert_eq!(grants.len(), 1);
+		assert_eq!(grants[0]["recipient"], OTHERS);
+		Outcome::Ok(())
+	};
+	check(&guild).await?;
+	guild.replicas[0].kill().await;
+	restore(&guild, &after).await?;
+	apply(&guild, &list).await?;
+	check(&guild).await?;
+	restore(&guild, &before).await?;
+	apply(&guild, &list).await?;
+	assert_eq!(guild.all("contract_grants").await?.len(), 2);
+	guild.add().await?;
+	erase_outsider(&guild).await?;
+	check(&guild).await?;
 	guild.clean().await
 }

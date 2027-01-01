@@ -42,6 +42,7 @@ pub async fn build_module(
 	guild
 		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
 			doc["module"] = json!(BASE64_STANDARD.encode(module));
+			doc["image_id"] = json!("a".repeat(40));
 			let version = &mut doc["version"];
 			version["state"] = json!("built");
 			version["build"] = json!({

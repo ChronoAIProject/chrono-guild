@@ -362,9 +362,31 @@ async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 	let (nyxid, kms) = (NyxId::start().await?, Kms::start().await?);
 	let mut guild = serve(&nyxid, kms.settings("one")).await?;
 	guild.kms = Some(kms.clone());
+	guild.settings.push(("GUILD_CONTRACTS", "true".into()));
 	guild.add().await?;
 	let (person, key) = (client(&guild.url, &nyxid.person("alice")), random());
 	let first = create(&person, &key).await?;
+	let workspace = person.get_workspace(&WorkspaceId::try_from(first.clone())?).await?;
+	let files = guild_client::contract::contracts::CreateContract::Source {
+		outline: json!({"name":"Draft", "needs":[], "roles":[], "limits":{"steps":1,"at_once":1,"days":1},
+			"steps":[], "states":[], "commands":[]})
+		.to_string(),
+		source: "fn draft() {}".into(),
+	};
+	let cid = person.create_contract(&workspace.id, &files, &random()).await?.id;
+	guild.grant(&workspace, &cid, "guest").await?;
+	guild.build_turns("alice", &[&workspace.id]).await?;
+	let version = format!("{first}/{cid}/0000000001");
+	guild
+		.edit("contract_versions", &version, |v| {
+			v["image_id"] = json!("a".repeat(40));
+			v["build_status"] = json!({"state":"stopped","reason":"Tool unavailable"});
+			v["tries"] = json!(3);
+			v["stopped"] = json!(true);
+		})
+		.await?;
+	let kinds = ["contract_versions", "contract_grants", "build_turns"];
+	let before = guild.snapshot(kinds).await?;
 	// The first deploy brings the new key, and the second one lets it take over.
 	guild.settings.extend(kms.settings("two"));
 	guild.settings.push(("GUILD_KMS_KEY_PREVIOUS", key_name("one")));
@@ -387,6 +409,13 @@ async fn another_key_of_the_service_takes_over_the_same_way() -> Outcome {
 	guild.settings.retain(|(name, _)| *name != "GUILD_KMS_KEY_PREVIOUS");
 	guild.add().await?;
 	assert_eq!(create(&person, &key).await?, first);
+	assert_eq!(guild.snapshot(kinds).await?, before);
+	for kind in kinds {
+		let rows = guild.data().await?.collection::<Document>(kind);
+		assert_eq!(rows.count_documents(doc! {"k":"000002"}).await?, 1, "{kind}");
+	}
+	let versions = guild.data().await?.collection::<Document>("contract_versions");
+	assert_eq!(versions.count_documents(doc! {"i.waiting":{"$exists":true}}).await?, 0);
 	assert_quiet(&guild.log());
 	guild.clean().await
 }

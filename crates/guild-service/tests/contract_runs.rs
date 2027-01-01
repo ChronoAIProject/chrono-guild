@@ -3,6 +3,8 @@ mod support;
 mod workflow;
 use workflow::*;
 
+#[path = "contract_fixture/builder.rs"]
+mod builder;
 #[path = "contract_fixture/decisions.rs"]
 mod decisions;
 #[cfg(guild_builtin = "chrono-harness-engineering-v2")]

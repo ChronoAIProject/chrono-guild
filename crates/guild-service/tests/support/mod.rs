@@ -824,10 +824,13 @@ impl Guild {
 	/// Supply the first build in the database because the server never builds submitted files.
 	pub async fn build_contract(&self, workspace: &WorkspaceId, contract: &ContractId) -> Outcome {
 		self.edit("contract_versions", &format!("{workspace}/{contract}/0000000001"), |doc| {
+			let module = include_bytes!("../contract_fixture/guest.wasm");
+			doc["module"] = json!(STANDARD.encode(module));
+			doc["image_id"] = json!("a".repeat(40));
 			let v = &mut doc["version"];
 			v["state"] = json!("built");
 			v["build"] = json!({
-				"source_sha256":v["hash"],"module_sha256":"cd".repeat(32),
+				"source_sha256":v["hash"],"module_sha256":guild_client::contract::confirmation::body_digest(module),
 				"compiler":"1","verus":"1","library":"1","built_by":{"type":"system"},"built_at":v["published_at"]
 			});
 			let name = v["outline"]["name"].clone();
@@ -839,6 +842,35 @@ impl Guild {
 			}}]);
 		})
 		.await
+	}
+
+	pub async fn grant(&self, workspace: &Workspace, contract: &ContractId, recipient: &str) -> Outcome {
+		let to = guild_service::erasure::by(recipient);
+		let id = &workspace.id;
+		let giver = &workspace.escalation_contact;
+		let key = format!("{id}/{contract}/0000000001/{to}");
+		let body = json!({"workspace_id":id, "contract_id":contract, "number":1,
+			"recipient":recipient, "granted_by":giver});
+		let index = doc! {"workspace":id.as_str(), "recipient":to, "by":giver.as_str()};
+		self.data()
+			.await?
+			.collection::<Document>("contract_grants")
+			.insert_one(doc! {"_id":key, "i":index, "b":body.to_string()})
+			.await?;
+		Ok(())
+	}
+
+	pub async fn build_turns(&self, owner: &str, spaces: &[&WorkspaceId]) -> Outcome {
+		let key = guild_service::erasure::by(&format!("person/{owner}"));
+		let turns: BTreeMap<_, _> = spaces.iter().enumerate().map(|(n, id)| (id.as_str(), n + 1)).collect();
+		let body = json!({"owner":{"type":"person","id":owner},"last_turn":spaces.len(),"workspaces":turns});
+		let index = doc! {"workspace":turns.keys().copied().collect::<Vec<_>>(), "last_turn":spaces.len() as i64};
+		self.data()
+			.await?
+			.collection::<Document>("build_turns")
+			.insert_one(doc! {"_id":key, "i":index, "b":body.to_string()})
+			.await?;
+		Ok(())
 	}
 
 	/// Makes these events of a workspace, counted from 1, this many days older.
