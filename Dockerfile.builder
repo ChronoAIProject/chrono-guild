@@ -33,7 +33,7 @@ COPY LICENSE /LICENSE
 COPY --from=tools /licenses /licenses
 COPY contracts/built-in /examples/built-in
 COPY contracts/examples/supplier-invoice /examples/supplier-invoice
-COPY contracts/builder/tests/reviewed /examples/reviewed
+COPY contracts/builder/tests/reviewed-basic /examples/reviewed
 COPY contracts/builder/tests/small /examples/small
 COPY --from=tools /builder /builder
 USER 56419:56419
