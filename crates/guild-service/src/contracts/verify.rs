@@ -23,6 +23,7 @@ struct Replay {
 	phase: Option<u32>,
 	state: Vec<u8>,
 	batch: usize,
+	orders_before_turn: usize,
 	// A call must be followed immediately by its turn or a recorded refusal.
 	expected: Option<turn::CheckedAnswer>,
 	stopped: bool,
@@ -54,6 +55,7 @@ impl Replay {
 		if !got.agrees_with(&current, &recorded, &original) {
 			return None;
 		}
+		self.orders_before_turn = self.orders.len();
 		self.orders.extend(checked.new);
 		self.state = checked.state;
 		self.phase = Some(checked.phase);
@@ -68,13 +70,20 @@ impl Replay {
 		let Ok(ended) = serde_json::from_value::<ContractEnd>(body.clone()) else { return false };
 		if doc.run.ended.as_ref().is_some_and(|saved| *saved != ended)
 			|| (ended.reason != ContractEndReason::InvalidTurn && body.get("code").is_some())
-		{
+			|| (body.get("detail").is_some()
+				&& !matches!(
+					ended.reason,
+					ContractEndReason::AccessLost | ContractEndReason::OrderRefused | ContractEndReason::AssigneeGone
+				)) {
 			return false;
 		}
+		let after_turn =
+			self.batch > 0 && self.expected.is_none() && !matches!(self.orders.last(), Some(Order::End { .. }));
+		let unissued =
+			after_turn && self.orders_before_turn < self.orders.len() && doc.steps.len() == self.orders_before_turn;
 		match (ended.reason, doc.run.state) {
 			(ContractEndReason::InvalidTurn, ContractRunState::Failed) => {
-				body.get("detail").is_none()
-					&& matches!(&self.expected, Some(Err(code)) if body.get("code").is_none() || ended.code == Some(*code))
+				matches!(&self.expected, Some(Err(code)) if body.get("code").is_none() || ended.code == Some(*code))
 			}
 			(ContractEndReason::AssigneeGone, ContractRunState::Stopped) => {
 				self.expected.is_none()
@@ -83,11 +92,10 @@ impl Replay {
 					&& !self.events.iter().any(|e| e.order.0 as usize == self.orders.len())
 			}
 			(ContractEndReason::AccessLost, ContractRunState::Failed) => matches!(self.expected, Some(Ok(_))),
-			(
-				ContractEndReason::OrderRefused | ContractEndReason::WorkLimit | ContractEndReason::TimeLimit,
-				ContractRunState::Failed,
-			)
-			| (ContractEndReason::Closed, ContractRunState::Canceled) => self.expected.is_none(),
+			(ContractEndReason::OrderRefused, ContractRunState::Failed) => unissued && !self.events.is_empty(),
+			(ContractEndReason::WorkLimit, ContractRunState::Failed) => unissued,
+			(ContractEndReason::TimeLimit, ContractRunState::Failed)
+			| (ContractEndReason::Closed, ContractRunState::Canceled) => after_turn && doc.steps.len() == self.orders.len(),
 			(ContractEndReason::Contract, state) if self.expected.is_none() => match self.orders.last() {
 				Some(Order::End { outcome: Outcome::Done, of: Some(q) }) => {
 					state == ContractRunState::Done && body["result_of"] == q.0
@@ -194,7 +202,8 @@ impl Replay {
 	fn complete(&self, doc: &ContractRunDoc) -> bool {
 		self.ended == doc.run.ended_at.is_some()
 			&& (self.ended
-				|| (self.expected.is_none()
+				|| (doc.run.ended.is_none()
+					&& self.expected.is_none()
 					&& !matches!(self.orders.last(), Some(Order::End { .. }))
 					&& doc.run.state == ContractRunState::Running))
 			&& (self.ended || doc.run.steps.open as usize == self.orders.len().saturating_sub(self.events.len()))

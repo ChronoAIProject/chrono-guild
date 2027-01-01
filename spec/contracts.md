@@ -343,7 +343,13 @@ The `reason` in an `ended` entry tells you why the run ended.
 | `"work_limit"` | The next orders would exceed a work tree limit. |
 | `"time_limit"` | The run reached its deadline. |
 
-For `invalid_turn`, read `code`. There is no `detail` for this reason.
+Verification compares the last turn with the steps the run issued. For `work_limit` and
+`order_refused`, none of that turn's orders went out. A work limit can apply on the first
+turn. A refused order before the first answer leaves no run. For `time_limit` and `closed`,
+all orders from the last turn went out. Only `access_lost`, `order_refused` and
+`assignee_gone` can include `detail`.
+
+For `invalid_turn`, read `code`.
 Verification checks the code against the replay. Older histories can omit it.
 
 | Code | Meaning |

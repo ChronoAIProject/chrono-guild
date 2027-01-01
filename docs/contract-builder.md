@@ -99,7 +99,7 @@ a library `phase` such as `Building`. Omit `phase` to use the state name to sele
 
 | Phase | Step and field of `Ids` |
 | --- | --- |
-| Planning | Work, `plan`, code only |
+| Planning | Work, `plan` |
 | Building | Work, `make` |
 | Checking(Gate) | Review, `review`. Code also has a check, `test` |
 | Repairing | Work, `fix` |
@@ -272,7 +272,8 @@ Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 
-For a reviewed property use only its id at column one. This example shows the proof signature.
+Write `// promise` at column one. The builder ignores promise lines inside block comments,
+including nested comments. For a reviewed property supply only its id. This example shows the proof signature.
 See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
 
 ```rust
@@ -289,10 +290,14 @@ pub proof fn start_order(r: Trace, i: int)
 ```
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
-sentence and a predicate. For workflows without a merge, the
-[builder](../crates/contract-builder/src/outline.rs) describes those same predicates
-in terms of results, reviews and revisions. It inserts the exact release label for either
-vote promise. The whole sentence must fit in 300 characters.
+sentence and a predicate. Without Planning or Merging, the
+[builder](../crates/contract-builder/src/outline.rs) describes results, reviews and revisions.
+With Planning and Building but no Merging, the library can prove `// promise start_order`, `frontier`
+and `progress` in addition to `outline`. These describe the plan and first result, pending
+orders and the limit of 19 answers and 20 orders. The other library promises need a merge step
+when the workflow starts with a plan.
+
+The builder inserts the exact release label for either vote promise. The whole sentence must fit in 300 characters.
 This leaves 166 characters for the release option in `// promise person_where_needed`.
 The usual 200-character option limit fits `// promise person_said_yes`.
 The builder generates a separate proof that calls the matching
@@ -348,7 +353,10 @@ of the attributes in the example. Use ASCII function names without a raw prefix.
 | An incomplete or unsuccessful report, missing names or too few verified functions | Only the report can show these. `tools::check_names` and `Tools::coverage` require a complete result for the whole crate. |
 
 A problem in the Rust file has a line and column even when only the independent checker notices it.
-If a generated promise check fails, look at the `// promise` line in the program file.
+If a generated promise check fails, the builder points to the `// promise` line,
+then to the matching proof if the line is absent. If neither exists, it points to the
+start of `outline.json`. Errors in the generated model and wrappers point to the corresponding
+`initial`, `reacts`, `start` or `next` function in the program file.
 A table error points into `outline.json`. When there is no exact location, the builder
 names the rule and points to the start of the file.
 Excerpts in diagnostics are escaped and limited to 80 characters. Missing tools, broken reports

@@ -326,9 +326,13 @@ pub fn release(step: &StepOutline) -> u32 {
 	step.options.iter().position(|v| Some(v) == step.release.as_ref()).map_or(0, |i| i as u32 + 1)
 }
 
-fn review_sentences(promises: &mut [Promise]) {
+fn review_sentences(promises: &mut [Promise], planned: bool) {
 	for p in promises {
 		let description = match p.id.as_str() {
+			"start_order" if planned => {
+				"The run orders a plan exactly once, alone on the first turn. It orders the first result if \
+				and only if the plan succeeds, alone on the next turn and based solely on that plan."
+			}
 			"start_order" => "The run asks for the first result exactly once, at the start.",
 			"fresh_gate" => {
 				"Every completed result or revision gets its own review. Earlier approvals do not carry over."
@@ -348,8 +352,16 @@ fn review_sentences(promises: &mut [Promise]) {
 				"The last answer before the run returns a result is a person choosing “{release}” for that result."
 			}
 			"right_result" => "A successful run returns the latest completed result.",
+			"frontier" if planned => {
+				"Each open turn leaves at least one order awaiting an answer. The run ends with a single end \
+				order and no pending answers or later turns."
+			}
 			"frontier" => {
 				"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts."
+			}
+			"progress" if planned => {
+				"Each answer lowers a nonnegative rank that reaches zero exactly when the run ends. The run \
+				takes at most 19 answers and 20 orders, including the final order."
 			}
 			"progress" => {
 				"Each answer brings the run closer to its end. There are at most seven answers and eight orders, \
@@ -381,7 +393,7 @@ fn item_offset(json: &str, key: usize, index: usize) -> Result<usize> {
 	Ok(json.len() - rest.len())
 }
 
-pub fn source_problem(pair: &Source, generated: &str, p: &Problem) -> Problem {
+pub fn source_problem(pair: &Source, names: &crate::syntax::Functions, generated: &str, p: &Problem) -> Problem {
 	let line = p.line as usize;
 	let mut rule = "outline";
 	let mut row = "";
@@ -405,22 +417,25 @@ pub fn source_problem(pair: &Source, generated: &str, p: &Problem) -> Problem {
 	};
 	if let Some(id) = promise {
 		let message = format!("Promise {id} failed. {}", p.text);
-		let marker = pair.rust.lines().position(|s| {
-			s.strip_prefix("// promise ").and_then(|claim| claim.split_ascii_whitespace().next()) == Some(id)
-		});
-		return match marker {
-			Some(i) => problem(PROGRAM, i + 1, 1, message),
+		let marker = crate::promise_lines(&pair.rust)
+			.find(|(_, claim)| claim.split_ascii_whitespace().next() == Some(id))
+			.map(|(line, _)| line);
+		return match marker.or_else(|| names.proofs.get(id).copied()) {
+			Some(line) => problem(PROGRAM, line, 1, message),
 			None => problem(OUTLINE, 1, 1, message),
 		};
+	}
+	if rule == "model"
+		&& let Some((name @ ("initial" | "reacts"), _)) = row.split_once(':')
+	{
+		rule = name;
 	}
 	let message = format!("Rule {rule} failed. {}", p.text);
 	if p.file != "outline.rs" {
 		return problem(PROGRAM, 1, 1, message);
 	}
-	if matches!(rule, "start" | "next") {
-		let signature = format!("pub fn {rule}(");
-		let pos = pair.rust.lines().position(|s| s.trim_start().starts_with(&signature));
-		return problem(PROGRAM, pos.map_or(1, |i| i + 1), 1, message);
+	if let Some(line) = names.rules.get(rule).or_else(|| names.specs.get(rule)) {
+		return problem(PROGRAM, *line, 1, message);
 	}
 	let json = &pair.outline;
 	let offset = table_offset(json, rule, row).unwrap_or(0);
@@ -743,7 +758,8 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 	}
 	let state = |name: &str| o.states.iter().find(|s| o.library_phase(s) == Some(name));
 	let display = |name: &str| state(name).map_or_else(|| name.to_owned(), |s| excerpt(&s.name));
-	let code = state("Planning").is_some() || state("Merging").is_some();
+	let merging = state("Merging").is_some();
+	let code = state("Planning").is_some() || merging;
 	let confirm = state("Confirming").is_some();
 	let conditional = promises.iter().any(|p| p.id == "person_where_needed");
 	let always = promises.iter().any(|p| p.id == "person_said_yes");
@@ -784,8 +800,8 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 					.replace("{orders}", &(12 + 9 * repairs).to_string());
 			}
 		}
-	} else if !code {
-		review_sentences(promises);
+	} else if !merging {
+		review_sentences(promises, code);
 	}
 	if !code && promises.iter().any(|p| p.id == "test_before_merge") {
 		return Err(problem(OUTLINE, 1, 1, "test_before_merge needs a merge step"));
