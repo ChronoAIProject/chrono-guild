@@ -1926,7 +1926,7 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if visible {
 		let there = Query::default().is("item", item.id.as_str());
 		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
-		item.reviews = cx.reviews(&who, [&item.id], None).await?.remove(&item.id);
+		item.reviews = cx.reviews(&who, [&item.id]).await?.remove(&item.id);
 	}
 	Reply::json(200, &item)
 }
@@ -2480,7 +2480,7 @@ async fn briefing(
 	}
 	let blockers = doc.item.blocked_by.iter().cloned().collect();
 	visible.extend(cx.visible_among(who, blockers).await?);
-	let reviews = cx.reviews(who, &visible, None).await?;
+	let reviews = cx.reviews(who, &visible).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
