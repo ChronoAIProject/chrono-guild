@@ -465,13 +465,7 @@ async fn a_judge_who_waits_or_refuses_never_gets_a_fallback_vote() -> Outcome {
 	assert_eq!(p.get_contract_run(id, &root.id).await?.steps.open, 1);
 	let query = AskQuery { work_item_id: Some(judge.id.clone()), ..Default::default() };
 	assert!(p.list_asks(id, &query).await?.items.is_empty());
-	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	guild
-		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", judge.id), due, |doc| {
-			doc["wake_ms"] = due.as_millisecond().into();
-			doc["offered_since_ms"] = 1.into();
-		})
-		.await?;
+	expire_unclaimed(&guild, &judge).await?;
 	let notice = until("waiting for the judge", 20, async || Ok(p.list_asks(id, &query).await?.items.pop())).await?;
 	let AskBody::Decision { reason, options, .. } = notice.body else { panic!("unexpected vote") };
 	assert_eq!(reason, guild_client::contract::ask::StopReason::Unclaimed);

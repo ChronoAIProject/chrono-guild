@@ -778,15 +778,7 @@ async fn a_pass_with_nobody_to_ask_gives_one_unrouted_notice() -> Outcome {
 	let now = p.get_work_item(id, step.id.as_str()).await?;
 	assert_eq!(now.usage.runs_of_unknown_cost, Some(1));
 	assert_eq!(now.holds, [Hold::Unrouted]);
-	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	let key = format!("{id}/{}", step.id);
-	guild
-		.edit_due(("work_items", "i.wake"), &key, due, |doc| {
-			assert!(doc["wake_ms"].is_number());
-			doc["wake_ms"] = due.as_millisecond().into();
-			doc["offered_since_ms"] = 1.into();
-		})
-		.await?;
+	expire_unclaimed(&guild, &step).await?;
 	until("unrouted notice", 20, async || {
 		let events = p.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
 		let mut notices = events.items.iter().filter(|e| matches!(e.body, EventBody::WorkItemUnrouted(_)));
