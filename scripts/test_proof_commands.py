@@ -35,6 +35,24 @@ print(json.dumps({"status": "passed", "results": results}))
 """
 
 
+class ProofGuide(unittest.TestCase):
+    def test_ci_commands(self):
+        for path in ("AGENTS.md", "docs/proofs.md"):
+            text = (ROOT / path).read_text()
+            for job, command in (("lint", "rules"), ("proofs", "prove")):
+                with self.subTest(path=path, job=job):
+                    self.assertRegex(text, rf"`{job}`[^.]*`scripts/{command}`")
+
+    def test_programs(self):
+        guide = (ROOT / "docs/proofs.md").read_text()
+        programs = (
+            "env sh python3 git curl uname cat chmod dirname mkdir mktemp mv rm tr shasum perl unzip "
+            "rustup rustc rustdoc cargo rustfmt cargo-clippy clippy-driver verus rust_verify z3 "
+            "openchrono cc ld ar spec contract-builder"
+        )
+        self.assertEqual([name for name in programs.split() if f"`{name}`" not in guide], [])
+
+
 class ProofCommands(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
