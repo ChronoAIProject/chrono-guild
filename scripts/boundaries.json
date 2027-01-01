@@ -3,6 +3,7 @@
 	"boundaries": {
 		"manifest_path": "Cargo.toml",
 		"packages": {
+			"closed-builder": { "allowed_dependencies": ["contract-builder", "guild-contract"] },
 			"contract-builder": {
 				"allowed_dependencies": ["guild-contract", "guild-contract-kit", "program-engine"]
 			},

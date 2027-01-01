@@ -1,6 +1,7 @@
 //! The wire contract. Everything in `spec/` that a machine reads is generated from this crate.
 
 pub mod ask;
+pub mod builder;
 pub mod common;
 pub mod confirmation;
 pub mod contracts;
