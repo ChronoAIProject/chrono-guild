@@ -88,6 +88,15 @@ struct Check {
 	body_bytes: usize,
 }
 
+impl Check {
+	fn submitter(&self) -> Option<&AgentId> {
+		match self.status {
+			Status::InReview | Status::Completed => self.submitter.as_ref(),
+			_ => None,
+		}
+	}
+}
+
 fn assigned(id: String) -> Result<Assignee, Fault> {
 	if id.starts_with(AgentId::PREFIX) {
 		AgentId::try_from(id).map(Assignee::Agent)
@@ -123,9 +132,8 @@ fn ask_review(AskDoc { ask, .. }: AskDoc) -> Option<(WorkItemId, ItemReview)> {
 }
 
 impl Cx<'_> {
-	async fn rebuilding<D: Doc>(&mut self, version: i64) -> Result<bool, Fault> {
-		let old = Query::default().before(INDEX_VERSION, version).starting(self.workspace_id().as_str());
-		Ok(!self.tx.keys_of::<D>(old.limit(1)).await?.is_empty())
+	fn older_than(&self, version: i64) -> Query {
+		Query::default().before(INDEX_VERSION, version).starting(self.workspace_id().as_str()).limit(1)
 	}
 
 	pub async fn reviews<'a>(
@@ -134,9 +142,10 @@ impl Cx<'_> {
 		items: impl IntoIterator<Item = &'a WorkItemId>,
 	) -> Result<Reviews, Fault> {
 		let mut reviews: Reviews = items.into_iter().map(|id| (id.clone(), vec![])).collect();
+		// A claim can rewrite the last old item. Leave its briefing unknown until the rebuild is committed.
 		if reviews.is_empty()
-			|| self.rebuilding::<AskDoc>(ASKS_VERSION).await?
-			|| self.rebuilding::<ItemDoc>(ITEMS_VERSION).await?
+			|| !self.tx.keys_of::<AskDoc>(self.older_than(ASKS_VERSION)).await?.is_empty()
+			|| !self.tx.keys(ItemDoc::NAME, &self.older_than(ITEMS_VERSION)).await?.is_empty()
 		{
 			return Ok(Reviews::new());
 		}
@@ -196,11 +205,12 @@ impl Cx<'_> {
 		let mut query = Query::default().one_of("checks", reviews.keys().map(WorkItemId::as_str)).newest(limit);
 		if let Some((party, new)) = note {
 			let id = party_id(party);
+			let held = self.tx.keys_of::<RunDoc>(Query::default().is("active_holder", id)).await?;
+			let active = held.iter().map(|key| ("active_run", id_of(key)));
 			query = query
 				.after(Some(within(&workspace, new)))
 				.is("open", 1)
-				.is("involved", id)
-				.either([("assignee", id), ("status", "working")]);
+				.either(std::iter::once(("assignee", id)).chain(active));
 		}
 		let fields = [
 			"check_id",
@@ -229,7 +239,7 @@ impl Cx<'_> {
 		let mut keys = BTreeSet::new();
 		let mut room = ENOUGH_BYTES;
 		for (i, check) in checks.iter().enumerate().rev() {
-			if check.check_role.is_some() && check.active_run.is_none() && check.submitter.is_none() {
+			if check.check_role.is_some() && check.active_run.is_none() && check.submitter().is_none() {
 				let Some(left) = room.checked_sub(check.body_bytes) else {
 					checks.drain(..=i);
 					full = true;
@@ -249,16 +259,11 @@ impl Cx<'_> {
 			}
 		}
 		for check in checks {
-			let holder = check.active_run.and_then(|run| holders.remove(&within(&workspace, run))?.pop());
-			if let Some((party, _)) = note
-				&& ![check.assignee.as_deref(), holder.as_deref()].contains(&Some(party_id(party)))
-			{
-				continue;
-			}
+			let holder = check.active_run.as_ref().and_then(|run| holders.remove(&within(&workspace, run))?.pop());
 			let reviewer = if let Some(id) = holder {
 				Some(assigned(id)?)
-			} else if let Some(agent) = check.submitter {
-				Some(Assignee::Agent(agent))
+			} else if let Some(agent) = check.submitter() {
+				Some(Assignee::Agent(agent.clone()))
 			} else if check.check_role.is_some() {
 				let Some(assignee) = roles.remove(&check.check_id) else { continue };
 				assignee
@@ -337,7 +342,7 @@ impl Cx<'_> {
 		}
 		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
 		let mut reviews = self.open_reviews(&who, targets).await?;
-		if !reviews.is_empty() && !self.rebuilding::<ItemDoc>(ITEMS_VERSION).await? {
+		if !reviews.is_empty() && self.tx.keys_of::<ItemDoc>(self.older_than(ITEMS_VERSION)).await?.is_empty() {
 			self.check_reviews(caller, &mut reviews, Some((&who, &item.id))).await?;
 		}
 		for (id, list) in reviews {

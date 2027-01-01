@@ -19859,7 +19859,7 @@
                 "type": "null"
               }
             ],
-            "description": "For an ask, its recipient. For checking work, the holder of its active run. Once the run ends,\nGuild names the agent that submitted the result if known. Otherwise it names the assignee, if any."
+            "description": "For an ask, its recipient. For a separate check, the active run holder. Without an active run,\nGuild names the submitting agent if known and the check is `in_review` or `completed`.\nOtherwise it names the assignee, if any."
           },
           "since": {
             "$ref": "#/components/schemas/Timestamp",

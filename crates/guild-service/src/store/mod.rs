@@ -266,6 +266,22 @@ type Table = BTreeMap<String, Change>;
 type Tables = BTreeMap<&'static str, Table>;
 
 impl Row {
+	fn project<T: DeserializeOwned>(&self, fields: &[&str]) -> Result<T, Fault> {
+		let mut data = serde_json::json!({});
+		if fields.contains(&"body_bytes") {
+			data["body_bytes"] = self.body.len().into();
+		}
+		for (field, value) in &self.index {
+			if fields.contains(field) {
+				data[*field] = match value {
+					Scalar::Int(i) | Scalar::Time(i) => (*i).into(),
+					Scalar::Text(s) => s.clone().into(),
+				};
+			}
+		}
+		serde_json::from_value(data).map_err(Fault::internal)
+	}
+
 	fn matches(&self, term: &Term) -> bool {
 		let values = |field: &'static str| self.index.iter().filter(move |(name, _)| *name == field).map(|(_, v)| v);
 		match term {
@@ -524,7 +540,7 @@ impl Tx {
 			Backend::Memory(tx) => tx.fields(D::NAME, field, &most),
 			Backend::Mongo(tx) => tx.fields(D::NAME, field, &most).await?,
 		};
-		let found = self.with_written::<D, _>(&query, stored, |index| texts(index, field));
+		let found = self.with_written::<D, _>(&query, stored, |row| texts(&row.index, field));
 		Ok(found.into_iter().take(limit.unwrap_or(usize::MAX)).collect())
 	}
 
@@ -539,12 +555,12 @@ impl Tx {
 		&self,
 		query: &Query,
 		stored: impl IntoIterator<Item = (String, T)>,
-		pick: impl Fn(&Index) -> T,
+		pick: impl Fn(&Row) -> T,
 	) -> BTreeMap<String, T> {
 		let mut found: BTreeMap<String, T> = stored.into_iter().collect();
 		for (key, change) in self.written.get(D::NAME).into_iter().flatten() {
 			match change {
-				Change::Put(row) if query.fits(key, row) => found.insert(key.clone(), pick(&row.index)),
+				Change::Put(row) if query.fits(key, row) => found.insert(key.clone(), pick(row)),
 				Change::Put(_) | Change::Delete => found.remove(key),
 				Change::Sent(_) => None,
 			};
@@ -614,17 +630,26 @@ impl Tx {
 		}
 	}
 
-	/// Selected scalar search fields of stored documents. `body_bytes` gives the size without reading
+	/// Selected scalar search fields, including writes in this transaction. `body_bytes` gives the size without reading
 	/// the body. With `newest`, returns the last matches in key order. Otherwise the order is unspecified.
 	pub async fn project<D: Doc, T: DeserializeOwned + Send + Sync>(
 		&mut self,
 		query: &Query,
 		fields: &[&str],
 	) -> Result<Vec<T>, Fault> {
-		match &mut self.backend {
-			Backend::Memory(tx) => tx.project(D::NAME, query, fields),
-			Backend::Mongo(tx) => tx.project(D::NAME, query, fields).await,
+		let most = self.and_more::<D>(query.clone());
+		let stored = match &mut self.backend {
+			Backend::Memory(tx) => tx.project(D::NAME, &most, fields)?,
+			Backend::Mongo(tx) => tx.project(D::NAME, &most, fields).await?,
+		};
+		if !self.written.contains_key(D::NAME) {
+			return Ok(stored.into_iter().map(|(_, value)| value).collect());
 		}
+		let stored = stored.into_iter().map(|(key, value)| (key, Ok(value)));
+		let found = self.with_written::<D, _>(query, stored, |row| row.project(fields));
+		let limit = query.limit.unwrap_or(usize::MAX);
+		let skip = if query.newest { found.len().saturating_sub(limit) } else { 0 };
+		found.into_values().skip(skip).take(limit).collect()
 	}
 
 	/// The stored documents with the smallest numbers in this field, as many as the query allows. Returns their
@@ -805,6 +830,14 @@ mod tests {
 		let mut tx = store.begin().await.unwrap();
 		let latest = tx.project::<Note, Rank>(&Query::default().newest(2), &["rank"]).await.unwrap();
 		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [2, 3]);
+		tx.delete::<Note>("c");
+		tx.put(&note("b", 4)).await.unwrap();
+		tx.put(&note("d", 5)).await.unwrap();
+		let latest = tx.project::<Note, Rank>(&Query::default().newest(2), &["rank"]).await.unwrap();
+		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [4, 5]);
+		let small = Query::default().at_most("rank", 3).newest(2);
+		let latest = tx.project::<Note, Rank>(&small, &["rank"]).await.unwrap();
+		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [1]);
 	}
 
 	#[tokio::test]

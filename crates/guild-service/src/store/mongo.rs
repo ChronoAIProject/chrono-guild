@@ -300,12 +300,13 @@ impl MongoTx {
 		name: &str,
 		query: &Query,
 		fields: &[&str],
-	) -> Result<Vec<T>, Fault> {
+	) -> Result<Vec<(String, T)>, Fault> {
 		#[derive(serde::Deserialize)]
 		struct Projected<T> {
+			_id: String,
 			i: T,
 		}
-		let mut projection = doc! { "_id": 0 };
+		let mut projection = doc! { "_id": 1 };
 		for field in fields {
 			if *field == "body_bytes" {
 				projection.insert("i.body_bytes", body_size());
@@ -327,7 +328,8 @@ impl MongoTx {
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
 		let mut found = Vec::new();
 		while let Some(row) = cursor.next(&mut self.session).await {
-			found.push(row.map_err(fault)?.i);
+			let row = row.map_err(fault)?;
+			found.push((row._id, row.i));
 		}
 		if query.newest {
 			found.reverse();
