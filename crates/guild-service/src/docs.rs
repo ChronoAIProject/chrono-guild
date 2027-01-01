@@ -56,7 +56,7 @@ pub const ITEMS_VERSION: i64 = 5;
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
-pub const ASKS_VERSION: i64 = 2;
+pub const ASKS_VERSION: i64 = 3;
 pub const EVENTS_VERSION: i64 = 2;
 /// An event that says not yet what it is about.
 pub const EVENTS_WITHOUT_FILTERS: i64 = 1;
@@ -1466,6 +1466,10 @@ docs! {
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"workspace" => [d.workspace_id.as_str()],
 		"item" => [d.place()],
+		"review" => match (&d.ask.body, d.ask.state) {
+			(AskBody::Review { .. }, AskState::Open | AskState::Answered) => d.ask.work_item_id.as_ref().map(WorkItemId::as_str),
+			_ => None,
+		},
 		"state" => [word(d.ask.state)],
 		"to" => [party_id(&d.ask.to)],
 		"line" => d.line.as_ref().map(|id| id.as_str()),

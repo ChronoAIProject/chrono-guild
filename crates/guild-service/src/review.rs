@@ -64,6 +64,8 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 	}
 }
 
+const REVIEWS_PER_ITEM: usize = 20;
+
 impl Cx<'_> {
 	pub async fn reviews<'a>(
 		&mut self,
@@ -74,7 +76,8 @@ impl Cx<'_> {
 		if reviews.is_empty() {
 			return Ok(reviews);
 		}
-		let mut query = Query::default().one_of("item", reviews.keys().map(WorkItemId::as_str));
+		let limit = (reviews.len() * REVIEWS_PER_ITEM).min(200);
+		let mut query = Query::default().one_of("review", reviews.keys().map(WorkItemId::as_str)).newest(limit);
 		if let Some(who) = open_to {
 			query = query.is("open_to", party_id(who));
 		}
@@ -100,17 +103,24 @@ impl Cx<'_> {
 			};
 			Some((ask.work_item_id?, review))
 		};
-		for (id, review) in self.tx.sift(query, review).await? {
+		// Ask ids follow workspace order even when replica clocks disagree.
+		let asks = self.tx.find::<AskDoc>(query).await?;
+		let full = asks.len() == limit;
+		for (id, review) in asks.into_iter().filter_map(review) {
 			reviews.entry(id).or_default().push(review);
 		}
-		for list in reviews.values_mut() {
-			list.sort_by_key(|review| review.since);
-			list.drain(..list.len().saturating_sub(20));
-		}
+		reviews.retain(|_, list| {
+			list.drain(..list.len().saturating_sub(REVIEWS_PER_ITEM));
+			!full || !list.is_empty()
+		});
 		Ok(reviews)
 	}
 
-	pub async fn review_notes(&mut self, item: &StoredItem) -> Result<Vec<Note>, Fault> {
+	pub async fn review_notes(
+		&mut self,
+		item: &StoredItem,
+		targets: &BTreeMap<WorkItemId, (String, Status)>,
+	) -> Result<Vec<Note>, Fault> {
 		let mut notes = vec![];
 		let reviewer = match &item.review {
 			ReviewPolicy::Reviewer { reviewer } => Some(party_id(reviewer)),
@@ -125,14 +135,13 @@ impl Cx<'_> {
 			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
 		}
 		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
-		let items = item.checks_id.iter().chain(&item.blocked_by);
+		let items = targets.iter().filter_map(|(id, (_, status))| (*status == Status::InReview).then_some(id));
 		for (id, mut reviews) in self.reviews(items, Some(&who)).await? {
 			let Some(review) = reviews.pop() else { continue };
-			let reviewed = self.item(&id).await?;
 			let detail = format!(
-				"{} has been reviewing {} since {}, and Guild created {} anyway.",
+				"{} has the open review of {}. The review began at {}. Guild created {} anyway.",
 				party_id(&who),
-				reviewed.item.key,
+				targets[&id].0,
 				review.since.0,
 				item.key
 			);

@@ -1535,14 +1535,14 @@ impl Cx<'_> {
 		self.go(doc, cause, note).await
 	}
 
-	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+	async fn settled_item(&mut self, who: &Who, id: &WorkItemId) -> Result<StoredItem, Fault> {
 		boxed(|| self.settle_all()).await?;
 		let doc = self.item(id).await?;
-		let mut item = self.shown(who, doc).await?;
-		if self.call().operation.id == "createWorkItem" {
-			item.notes = self.review_notes(&item).await?;
-		}
-		Reply::json(status, &item)
+		self.shown(who, doc).await
+	}
+
+	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+		Reply::json(status, &self.settled_item(who, id).await?)
 	}
 
 	/// Called by the background worker when a lease has run out.
@@ -1771,8 +1771,9 @@ pub async fn create_checked(
 	if let Some(start) = &contract {
 		boxed(|| start.ready(cx, &who, &originator)).await?;
 	}
+	let mut targets = BTreeMap::new();
 	if let Some(checked) = &wanted.checks_id {
-		let checked = cx.seen(&who, checked, "/checks_id").await?.item;
+		let checked = cx.seen(&who, checked, "/checks_id").await?.item.bare();
 		let mut above = parent.clone();
 		while let Some(doc) = above {
 			if doc.item.id == checked.id {
@@ -1783,6 +1784,7 @@ pub async fn create_checked(
 				None => None,
 			};
 		}
+		targets.insert(checked.id, (checked.key, checked.status));
 	}
 	boxed(|| cx.check_people(&who, &originator, &wanted, None)).await?;
 	if let Some(assignee) = &wanted.assignee {
@@ -1824,10 +1826,11 @@ pub async fn create_checked(
 	wanted.blocked_by.dedup();
 	for (i, blocker) in wanted.blocked_by.iter().enumerate() {
 		let field = format!("/blocked_by/{i}");
-		let blocker = cx.seen(&who, blocker, &field).await?;
+		let blocker = cx.seen(&who, blocker, &field).await?.item.bare();
 		if let Some(parent) = &parent {
-			cx.no_loop(&blocker.item.id, &parent.item.id).await?;
+			cx.no_loop(&blocker.id, &parent.item.id).await?;
 		}
+		targets.insert(blocker.id, (blocker.key, blocker.status));
 	}
 	let place = match (&who, wanted.creator_ref.take()) {
 		(Who::Agent(agent, connection), Some(creator_ref)) => {
@@ -1851,7 +1854,11 @@ pub async fn create_checked(
 			cx.tx.put(&parent).await?;
 		}
 	}
-	boxed(|| cx.item_reply(201, &who, &id)).await
+	let mut item = boxed(|| cx.settled_item(&who, &id)).await?;
+	if cx.call().operation.id == "createWorkItem" {
+		item.notes = cx.review_notes(&item, &targets).await?;
+	}
+	Reply::json(201, &item)
 }
 
 fn nobody(field: &str) -> Fault {
