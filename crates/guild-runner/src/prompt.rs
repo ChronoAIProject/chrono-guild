@@ -263,15 +263,15 @@ pub fn with_first(briefing: Option<&Briefing>, again: bool, knows: bool) -> &[Gu
 	briefing.filter(|_| !(again && knows)).map_or(&[], |briefing| &briefing.guidance)
 }
 
-/// Drops what is empty, but not inside data that is free. There, empty can be the answer.
+/// Empty values can carry meaning in user data. An empty review list means no visible reviews.
 pub fn tidy(value: &mut Value) {
 	match value {
 		Value::Object(fields) => {
 			let free = ["extensions", "input", "output", "saved_input"];
 			fields.iter_mut().filter(|(name, _)| !free.contains(&name.as_str())).for_each(|(_, part)| tidy(part));
-			fields.retain(|_, value| match value {
+			fields.retain(|name, value| match value {
 				Value::Null => false,
-				Value::Array(items) => !items.is_empty(),
+				Value::Array(items) => name == "reviews" || !items.is_empty(),
 				Value::Object(fields) => !fields.is_empty(),
 				_ => true,
 			});

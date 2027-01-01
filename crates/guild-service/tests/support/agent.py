@@ -5,6 +5,7 @@ The goal is JSON, either a list of steps or {"first": steps, "again": steps, "re
 Any other goal needs no steps.
 """
 import json, os, queue, re, subprocess, sys, threading, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 CODEX = "app-server" in sys.argv
 heard, waiting, session = queue.Queue(), queue.Queue(), None
@@ -171,6 +172,10 @@ def follow(steps):
 		return value
 
 	for step in steps:
+		if step[0] == "parallel":
+			with ThreadPoolExecutor() as pool:
+				list(pool.map(follow, step[1:]))
+			continue
 		what, rest = step[0], fill(step[1:])
 		if what == "write":
 			open(rest[0], "a").write(rest[1])
