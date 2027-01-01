@@ -64,11 +64,10 @@ commit before the run ends with the merged commit as the result.
 
 ## Repairs and stops
 
-A failed test, a failed review task or fewer than two independent approvals sends the change back with all three findings.
+If the test fails or either independent approval is missing, the repair links all three answers.
 A `test` or a review that could not run counts the same and uses one repair. The builder can return the same commit then.
 A negative deployment check or a tester who requests changes sends the merged result back with
 the findings available so far. Every repair starts new tests, reviews and any required approval.
-All stages share a budget of three repairs.
 
 If no repair remains, **The run stops here. Who takes over the rest?** names the result that needs attention.
 If a plan, build, repair or merge cannot finish, the question names the failed order.
@@ -94,8 +93,14 @@ check each turn and compare the total fuel used by each run. Each call has the
 ## What the proofs cover
 
 The [proofs](../../contracts/built-in/chrono-harness-engineering/contract.rs) cover each turn of a valid history.
-The next phase must be one of the successors listed in the outline, even after a failure.
-Orders use the declared steps, roles and earlier answers. A decision stands alone until it is answered.
+
+After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.
+
+Each repair links the result and the issued findings of its failed gate. Both gates share three repairs.
+
+The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.
+
+A decision stands alone until it is answered.
 Each open turn has an outstanding order. Each answer brings the run closer to its end.
 There can be at most 38 answers and 39 orders including the final one. Nothing follows that order.
 The seven-day limit cannot guarantee that anyone will answer.

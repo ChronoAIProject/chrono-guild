@@ -693,7 +693,7 @@ fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
 	let mut claims =
 		promises("// promise start_order\n// promise person_said_yes\n// promise note My own words.").unwrap();
 	outline::ids(&text, &mut claims).unwrap();
-	assert!(claims[0].text.contains("Every change of phase follows the outline, even on the final turn."));
+	assert_eq!(claims[0].text, sentence("outline").unwrap());
 	assert_eq!(claims[1].text, "The run asks for a first draft exactly once, at the start.");
 	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("draft"));
 	assert_eq!(claims[3].text, "My own words.");
@@ -778,6 +778,7 @@ fn the_kit_checks_concrete_histories() {
 		("trace.rs", TRACE),
 		("wire.rs", WIRE),
 		("validate.rs", VALIDATE),
+		("reviewed.rs", REVIEWED),
 		("claims.rs", include_str!("../../guild-contract-kit/tests/proofs/claims.rs")),
 	] {
 		fs::write(root.join(file), text).unwrap();

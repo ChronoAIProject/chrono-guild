@@ -23,7 +23,8 @@ struct Locations {
 
 fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations) -> Result<Fields> {
 	let names: &[&str] = match section {
-		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands"],
+		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands", "reviewed"],
+		"reviewed" => &["replans", "repairs", "vote_input"],
 		"needs" => &["name", "type", "required", "about", "choices"],
 		"roles" => &["name", "about", "never", "apart", "person"],
 		"limits" => &["steps", "at_once", "days"],
@@ -44,7 +45,7 @@ fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations)
 		take(json, rest, ':')?;
 		match (section, key.as_str()) {
 			("steps", "options") => options(json, rest)?,
-			("outline", "limits") => {
+			("outline", "limits" | "reviewed") => {
 				fields(json, &key, rest, locations)?;
 			}
 			("outline", "needs" | "roles" | "steps" | "states") | ("steps", "gives") | ("states", "next") => {
@@ -190,6 +191,16 @@ pub fn parse(json: &str) -> Result<Outline> {
 			return Err(at(json, offset, "only decisions can have release"));
 		}
 		let mut outputs = BTreeSet::new();
+		if o.reviewed.is_some() && s.kind == StepKind::Check && !s.run.as_ref().is_some_and(|c| commands.contains(c)) {
+			return Err(at(
+				json,
+				*keys.get("run").unwrap_or(&keys["kind"]),
+				&format!("check step {} needs a listed command in run", i + 1),
+			));
+		}
+		if o.reviewed.is_some() && s.number as usize != i + 1 {
+			return Err(at(json, keys["number"], &format!("expected step {}", i + 1)));
+		}
 		if s.number as usize != i + 1
 			|| s.name.chars().count() > 200
 			|| s.kind == StepKind::Unknown
@@ -226,11 +237,11 @@ pub fn parse(json: &str) -> Result<Outline> {
 			if s.phase.as_deref().is_none_or(|p| p.trim().is_empty()) {
 				return Err(at(json, offset, &format!("the phase of {} cannot be empty", excerpt(&s.name))));
 			}
-			if s.library_phase().is_none() {
+			if o.library_phase(s).is_none() {
 				return Err(at(json, offset, &format!("use a library phase for {}", excerpt(&s.name))));
 			}
 		}
-		if let Some(block) = s.library_phase()
+		if let Some(block) = o.library_phase(s)
 			&& let Some(other) = phases.insert(block, &s.name)
 		{
 			return Err(at(
@@ -242,6 +253,11 @@ pub fn parse(json: &str) -> Result<Outline> {
 					excerpt(&s.name)
 				),
 			));
+		}
+		if o.reviewed.is_some()
+			&& let Some(n) = s.steps.iter().find(|&&n| n == 0 || n as usize > o.steps.len())
+		{
+			return Err(at(json, keys["steps"], &format!("missing step {n} in {}", excerpt(&s.name))));
 		}
 		if s.number as usize != i + 1
 			|| s.name.chars().count() > 100
@@ -293,8 +309,8 @@ fn any(cases: Vec<String>) -> String {
 
 // Only the kit's closed set of phase names can carry data. Give every
 // other display name a numeric variant, keeping user text out of Rust.
-pub fn phase(s: &StateOutline) -> String {
-	s.library_phase().map_or_else(|| format!("State{}", s.number), str::to_owned)
+pub fn phase(o: &Outline, s: &StateOutline) -> String {
+	o.library_phase(s).map_or_else(|| format!("State{}", s.number), str::to_owned)
 }
 
 // The history model names steps by their purpose. Bind them by phase and
@@ -308,18 +324,12 @@ pub fn release(step: &StepOutline) -> u32 {
 fn draft_sentences(promises: &mut [Promise]) {
 	for p in promises {
 		let description = match p.id.as_str() {
-			"outline" => {
-				"Every change of phase follows the outline, even on the final turn. \
-				Each step is allowed at that point, goes to the named role and refers only to earlier answers."
-			}
 			"start_order" => "The run asks for a first draft exactly once, at the start.",
 			"fresh_gate" => "Every finished draft gets its own review. Earlier approvals do not carry over.",
-			"repairs" => {
-				"Each revision request links to the draft and its review outcome. The writer can revise twice."
-			}
+			"repairs" => "Each revision links the draft and its review answer. The run allows at most two revisions.",
 			"on_red" => {
-				"If the reader approves, the draft goes to the approver. Otherwise the run requests a revision \
-				or, if none remain, asks a person what to do. A refusal or any answer to that last question ends the run \
+				"An approval requests a vote. A negative or failed review requests a revision \
+				or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run \
 				without a result."
 			}
 			"independent_reviews" => {
@@ -367,8 +377,176 @@ pub fn ids(o: &Outline, promises: &mut [Promise]) -> Result<String> {
 	ids_at(&serde_json::to_string(o).unwrap(), o, promises)
 }
 
+fn bind_release(json: &str, step: &StepOutline, p: &mut Promise) -> Result<()> {
+	let label = step.release.as_ref().unwrap();
+	let available = 300 - p.text.replace("{release}", "").chars().count();
+	if label.chars().count() > available {
+		return Err(at(
+			json,
+			option_offset(json, step)?,
+			&format!("the release option for {} can have at most {available} characters", p.id),
+		));
+	}
+	p.text = p.text.replace("{release}", label);
+	Ok(())
+}
+
+fn repair_budget(limit: u32) -> String {
+	match limit {
+		1 => "one repair".into(),
+		3 => "three repairs".into(),
+		_ => format!("{limit} repairs"),
+	}
+}
+
+fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Promise]) -> Result<String> {
+	use StepKind::{Check, Decide, Review, Work};
+	let mut loc = Locations::default();
+	let top = fields(json, "outline", &mut json.trim_start(), &mut loc)?;
+	let orders = 2 * (1 + u64::from(profile.replans)) + 12 * (1 + u64::from(profile.repairs)) + 2;
+	if u64::from(o.limits.steps) < orders || o.limits.at_once < 3 {
+		return Err(at(json, top["limits"], &format!("reviewed needs at least {orders} steps and 3 orders at once")));
+	}
+	let input = o
+		.needs
+		.iter()
+		.position(|n| n.name == profile.vote_input && n.kind == NeedType::YesNo && n.required)
+		.ok_or_else(|| at(json, top["reviewed"], "vote_input must name a required yes_no input"))?
+		+ 1;
+	let mut bound = BTreeMap::new();
+	let mut used = BTreeSet::new();
+	let mut commands = BTreeSet::new();
+	for (phase, kind, names) in [
+		("Planning", Work, &["plan"][..]),
+		("Challenging", Review, &["challenge"]),
+		("Building", Work, &["make"]),
+		("Checking", Check, &["first", "second", "third"]),
+		("Reviewing", Review, &["read", "break"]),
+		("Repairing", Work, &["fix"]),
+		("Weighing", Check, &["safe"]),
+		("Deciding", Decide, &["vote"]),
+		("Merging", Work, &["merge"]),
+		("Confirming", Check, &["one", "two"]),
+		("Trying", Review, &["tester"]),
+		("Asking", Decide, &["ask"]),
+		("Draining", StepKind::Unknown, &[]),
+		("Done", StepKind::Unknown, &[]),
+		("Stopped", StepKind::Unknown, &[]),
+	] {
+		let state = o
+			.states
+			.iter()
+			.find(|s| o.library_phase(s) == Some(phase))
+			.ok_or_else(|| at(json, top["states"], &format!("reviewed needs a {phase} phase")))?;
+		let offset = loc.states[state.number as usize - 1]["steps"];
+		if state.steps.len() != names.len() {
+			let message = if names.is_empty() {
+				format!("{phase} must have no steps")
+			} else {
+				format!("{phase} needs {} distinct {kind:?} steps", names.len())
+			};
+			return Err(at(json, offset, &message));
+		}
+		for (&id, &name) in state.steps.iter().zip(names) {
+			let step = &o.steps[id as usize - 1];
+			if step.kind != kind || !used.insert(id) {
+				return Err(at(json, offset, &format!("{phase} needs a distinct {kind:?} step at {id}")));
+			}
+			let keys = &loc.steps[id as usize - 1];
+			if kind == Check && !commands.insert(&step.run) {
+				return Err(at(json, keys["run"], &format!("{phase} step {id} needs a distinct command")));
+			}
+			if kind == Decide {
+				let r = role(o, step.role.as_ref().unwrap());
+				if !o.roles[r as usize - 1].person {
+					return Err(at(json, keys["role"], &format!("{phase} needs a person")));
+				}
+				if (name == "vote") != step.release.is_some() {
+					return Err(at(json, keys["kind"], "Deciding needs a release option and Asking must omit it"));
+				}
+			}
+			bound.insert(name, step);
+		}
+	}
+	if let Some(s) = o.steps.iter().find(|s| !used.contains(&s.number)) {
+		return Err(at(json, loc.steps[s.number as usize - 1]["number"], "each reviewed step needs a phase"));
+	}
+	let role_id = |name: &str| role(o, bound[name].role.as_ref().unwrap());
+	let reviewer = |name: &str| &o.roles[role_id(name) as usize - 1];
+	for (name, others) in [
+		("challenge", &["plan"][..]),
+		("read", &["make", "fix"]),
+		("break", &["make", "fix"]),
+		("tester", &["make", "fix", "merge"]),
+	] {
+		let r = reviewer(name);
+		for &other in others {
+			let excluded = &reviewer(other).name;
+			if !r.never.contains(excluded) {
+				return Err(at(
+					json,
+					item_offset(json, top["roles"], role_id(name) as usize - 1)?,
+					&format!("{} must list {excluded} in never", r.name),
+				));
+			}
+		}
+	}
+	if role_id("read") == role_id("break") || reviewer("read").apart != reviewer("break").apart {
+		return Err(at(json, top["roles"], "Reviewing needs two distinct roles with the same apart rule"));
+	}
+	let vote = bound["vote"];
+	for p in promises {
+		if p.id == "all_required" {
+			bind_release(json, vote, p)?;
+		} else if p.id == "progress" {
+			p.text = p.text.replace("{answers}", &(orders - 1).to_string()).replace("{orders}", &orders.to_string());
+		} else if p.id == "repairs" {
+			p.text = p.text.replace("{repairs}", &repair_budget(profile.repairs));
+		}
+	}
+	let step = |name: &str| format!("Step({})", bound[name].number);
+	let pair = |name: &str| format!("({}, Role({}))", step(name), role_id(name));
+	let mut base = String::new();
+	for name in ["plan", "make", "fix", "vote", "merge", "ask", "tester"] {
+		base.push_str(&format!("{name}: {},\n", pair(name)));
+	}
+	Ok(format!(
+		r#"
+#[cfg(verus_only)]
+verus! {{
+pub open spec fn ids() -> Ids {{
+	Ids {{ code: true, confirm: true, conditional: true, repairs: {}, ask_before_merge: {input},
+		{base} yes: {}, safe: {}, test: {}, review: {}, deployed: {} }}
+}}
+pub open spec fn reviewed_ids() -> crate::reviewed::ReviewedIds {{
+	crate::reviewed::ReviewedIds {{ base: ids(), replans: {}, challenge: {},
+		checks: [{}, {}, {}], reviews: [{}, {}], confirmations: [{}, {}] }}
+}}
+}}
+"#,
+		profile.repairs,
+		release(vote),
+		step("safe"),
+		step("first"),
+		pair("read"),
+		step("two"),
+		profile.replans,
+		pair("challenge"),
+		step("first"),
+		step("second"),
+		step("third"),
+		pair("read"),
+		pair("break"),
+		step("one"),
+		step("two")
+	))
+}
+
 pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<String> {
-	let state = |name: &str| o.states.iter().find(|s| s.library_phase() == Some(name));
+	if let Some(profile) = &o.reviewed {
+		return reviewed_ids(json, o, profile, promises);
+	}
+	let state = |name: &str| o.states.iter().find(|s| o.library_phase(s) == Some(name));
 	let display = |name: &str| state(name).map_or_else(|| name.to_owned(), |s| excerpt(&s.name));
 	let code = state("Planning").is_some() || state("Merging").is_some();
 	let confirm = state("Confirming").is_some();
@@ -406,7 +584,7 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 		{
 			if let Some(p) = promises.iter_mut().find(|p| p.id == id) {
 				p.text = description
-					.replace("{repairs}", &repairs.to_string())
+					.replace("{repairs}", &repair_budget(repairs))
 					.replace("{answers}", &(11 + 9 * repairs).to_string())
 					.replace("{orders}", &(12 + 9 * repairs).to_string());
 			}
@@ -497,18 +675,10 @@ pub fn ids_at(json: &str, o: &Outline, promises: &mut [Promise]) -> Result<Strin
 				if let Some(p) =
 					promises.iter_mut().find(|p| matches!(p.id.as_str(), "person_said_yes" | "person_where_needed"))
 				{
-					let (step, label) = candidate
-						.and_then(|s| Some((s, s.release.as_deref()?)))
+					let step = candidate
+						.filter(|s| s.release.is_some())
 						.ok_or_else(|| invalid(&format!("{} needs a step in {label} with a release option", p.id)))?;
-					let available = 300 - p.text.replace("{release}", "").chars().count();
-					if label.chars().count() > available {
-						return Err(at(
-							json,
-							option_offset(json, step)?,
-							&format!("the release option for {} can have at most {available} characters", p.id),
-						));
-					}
-					p.text = p.text.replace("{release}", label);
+					bind_release(json, step, p)?;
 				}
 			}
 			candidate.map_or((0, 0), |s| (s.number, s.role.as_ref().map_or(0, |r| role(o, r))))
@@ -551,11 +721,11 @@ pub fn generate(o: &Outline) -> (String, String) {
 	let mut read = String::new();
 	let mut write = String::new();
 	for s in &o.states {
-		let name = phase(s);
+		let name = phase(o, s);
 		let id = s.number;
 		let (ty, pattern, payload) = match name.as_str() {
-			"Checking" | "Confirming" => ("(Gate)", "(g)", "Checking(g)"),
-			"Deciding" | "Merging" | "Weighing" => ("(OrderNo)", "(q)", "Subject(q)"),
+			"Checking" | "Confirming" | "Reviewing" | "Draining" => ("(Gate)", "(g)", "Checking(g)"),
+			"Deciding" | "Merging" | "Weighing" | "Challenging" | "Trying" => ("(OrderNo)", "(q)", "Subject(q)"),
 			_ => ("", "", "Plain"),
 		};
 		for step in &s.steps {
@@ -572,7 +742,7 @@ pub fn generate(o: &Outline) -> (String, String) {
 	}
 	// Keep the model's vocabulary even for partial outlines. No absent
 	// phase has a wire number or a constructor in the author's language.
-	let declared_phase = |name: &str| o.states.iter().any(|s| s.library_phase() == Some(name));
+	let declared_phase = |name: &str| o.states.iter().any(|s| o.library_phase(s) == Some(name));
 	let mut missing = false;
 	for &name in LIBRARY_PHASES {
 		// Only confirmation outlines add the two optional variants.

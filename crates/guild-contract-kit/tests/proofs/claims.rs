@@ -865,3 +865,319 @@ pub fn examples() -> usize {
 	}
 	plan.len() + draft.len()
 }
+
+#[cfg(verus_only)]
+verus! {
+use crate::reviewed::*;
+
+spec fn reviewed_profile() -> ReviewedIds {
+	ReviewedIds {
+		base: Ids { confirm: true, conditional: true, ask_before_merge: 1, safe: Step(7),
+			tester: (Step(11), Role(2)), vote: (Step(12), Role(3)), ask: (Step(13), Role(3)),
+			..ids(true) },
+		replans: 2, challenge: (Step(14), Role(2)),
+		checks: [Step(5), Step(8), Step(9)], reviews: [(Step(6), Role(2)), (Step(15), Role(5))],
+		confirmations: [Step(10), Step(16)],
+	}
+}
+
+spec fn reviewed_model() -> Model {
+	Model {
+		command: |s: Step| s.0,
+		follows: |p: u32, q: u32| p == 1 && q == 3 || p == 3 && q == 2,
+		valid: |n: Needs| n.values@ == seq![Val::Flag(false)],
+		release_choice: |s: Step| if s == Step(12) { 2u32 } else { 0u32 },
+		excludes: |r: Role, w: Role| (r == Role(2) || r == Role(5)) && (w == Role(1) || w == Role(4)),
+		..model()
+	}
+}
+
+spec fn check(q: u32, issued: u32, of: u32, passed: bool) -> Event {
+	Event { order: OrderNo(q), issued, what: What::Checked { of: OrderNo(of), passed } }
+}
+
+spec fn verdict(q: u32, issued: u32, of: u32, approved: bool) -> Event {
+	Event { order: OrderNo(q), issued, what: What::Reviewed { of: OrderNo(of), approved, by: Who(q) } }
+}
+
+struct PlanCases {
+	accepted: Trace,
+	skipped: Trace,
+	refused: Trace,
+	missing: Trace,
+	repeated: Trace,
+	waiting: Trace,
+	charged: Trace,
+}
+
+proof fn plans(values: Vec<Val>, flags: Vec<Val>, plan: Vec<Order>, challenge: Vec<Order>, build: Vec<Order>,
+	empty: Vec<Order>, triple: Vec<Order>, fix: Vec<Order>) -> (cases: PlanCases)
+	requires values.len() == 0, flags@ == seq![Val::Flag(false)],
+		plan.len() == 1, job(plan@[0], ids(true).plan),
+		plan@[0] matches Order::Work { after, .. } && after.len() == 0,
+		challenge@ == seq![Order::Review { step: Step(14), role: Role(2), of: OrderNo(1) }],
+		build.len() == 1, job(build@[0], ids(true).make),
+		build@[0] matches Order::Work { after, .. } && after@ == seq![OrderNo(1), OrderNo(2)],
+		empty.len() == 0, triple@ == check_orders(OrderNo(3), Some(Step(5)), Step(8), Step(9)),
+		fix.len() == 1, job(fix@[0], ids(true).fix),
+	ensures
+		claim_outline(reviewed_model(), reviewed_profile().base, cases.accepted, 2),
+		!claim_outline(reviewed_model(), reviewed_profile().base, cases.skipped, 2),
+		claim_reviewed_plan_accepted(reviewed_model(), reviewed_profile(), cases.accepted, 2),
+		!claim_reviewed_plan_accepted(reviewed_model(), reviewed_profile(), cases.refused, 2),
+		claim_frontier(reviewed_model(), reviewed_profile().base, cases.accepted, 2),
+		!claim_frontier(reviewed_model(), reviewed_profile().base, cases.missing, 2),
+		claim_reviewed_progress(reviewed_model(), reviewed_profile(), cases.accepted, 2),
+		!claim_reviewed_progress(reviewed_model(), reviewed_profile(), cases.repeated, 2),
+		claim_reviewed_on_red(reviewed_model(), reviewed_profile(), cases.waiting, 4),
+		!claim_reviewed_on_red(reviewed_model(), reviewed_profile(), cases.charged, 4),
+{
+	let m = reviewed_model();
+	let d = reviewed_profile();
+	let t = seq![turn(Phase::Planning, 2, plan), turn(Phase::Challenging(OrderNo(1)), 2, challenge), turn(Phase::Building, 3, build)];
+	let start = Event { order: OrderNo(1), issued: 1, what: What::Worked { values } };
+	let r = Trace { n: Needs { values: flags }, t, e: seq![start, verdict(2, 2, 1, true)], h: facts() };
+	let refused = Trace { e: seq![start, verdict(2, 2, 1, false)], ..r };
+	let skipped = Trace { t: t.update(1, turn(Phase::Planning, 2, challenge)), ..r };
+	let missing = Trace { t: t.update(2, turn(Phase::Building, 3, empty)), ..r };
+	let repeated = Trace { t: t.update(2, t[0]), ..refused };
+	reveal_with_fuel(sent, 4);
+	reveal_with_fuel(count, 4);
+	reveal_with_fuel(seen, 3);
+	assert forall|j: int| 0 <= j < 2 implies #[trigger] edge(m, r, j) by { assert(j == 0 || j == 1); }
+	assert(history(m, r));
+	assert(r.e.take(2)[0].order == subject());
+	assert(latest_result(r.e.take(2), subject()));
+	assert(pending(sent(t, 3), r.e.take(2), 3));
+	assert forall|q: int| !(#[trigger] pending(sent(missing.t, 3), missing.e.take(2), q)) by {
+		if q == 1 || q == 2 { assert(missing.e.take(2)[q - 1].order.0 == q); }
+	}
+	assert(r.e.take(2)[1].order == OrderNo(2));
+	let deps = seq![OrderNo(1), OrderNo(2)];
+	assert forall|j: int| 0 <= j < 2 implies crate::validate::answered(r.e.take(2), #[trigger] deps[j], false) by {
+		assert(j == 0 || j == 1);
+	}
+	assert(claim_outline(m, d.base, r, 2));
+	assert(job(refused.t[2].orders@[0], d.base.make));
+	let g = blank(crate::reviewed::slots(OrderNo(3), 3, true));
+	let failed = Event { order: OrderNo(4), issued: 6, what: What::Failed };
+	let checked = t.push(turn(Phase::Checking(g), 3, triple));
+	let waiting = Trace {
+		t: checked.push(turn(Phase::Draining(put_checks(g, failed)), 3, empty)),
+		e: r.e.push(Event { order: OrderNo(3), issued: 3, what: What::Worked { values } }).push(failed),
+		h: Facts { filled: r.h.filled.insert((3int, Role(1))), ..r.h }, ..r
+	};
+	let charged = Trace { t: checked.push(Turn {
+		state: State { phase: Phase::Repairing, rounds: Rounds { limit: 3, used: 1 } }, orders: fix,
+	}), ..waiting };
+	reveal_with_fuel(sent, 6);
+	assert forall|j: int| 0 <= j < 4 implies #[trigger] edge(m, waiting, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3);
+	}
+	assert(history(m, waiting));
+	assert forall|j: int| 0 <= j < 4 implies #[trigger] route(d, r.n, waiting.t[j].state, waiting.e[j], waiting.t[j + 1]) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3);
+	}
+	if let Order::Work { after, .. } = plan@[0] { assert(after@ =~= Seq::<OrderNo>::empty()); }
+	assert(first_plan(d, r.t[0]));
+	assert(!route(d, charged.n, charged.t[3].state, charged.e[3], charged.t[4]));
+	assert(!claim_reviewed_on_red(m, d, charged, 4));
+	PlanCases { accepted: r, skipped, refused, missing, repeated, waiting, charged }
+}
+
+proof fn failed_trial(values: Vec<Val>, flags: Vec<Val>, merge: Vec<Order>, trial: Vec<Order>, fix: Vec<Order>, missing: Vec<Order>) -> (cases: (Trace, Trace))
+	requires values.len() == 0, flags@ == seq![Val::Flag(false)],
+		merge.len() == 1, job(merge@[0], ids(true).merge),
+		trial@ == seq![Order::Review { step: Step(11), role: Role(2), of: OrderNo(1) }],
+		fix.len() == 1, job(fix@[0], ids(true).fix),
+		fix@[0] matches Order::Work { after, .. } && after@ == seq![OrderNo(1), OrderNo(2)],
+		missing.len() == 1, job(missing@[0], ids(true).fix),
+		missing@[0] matches Order::Work { after, .. } && after@ == seq![OrderNo(1)],
+	ensures
+		claim_reviewed_repairs(reviewed_model(), reviewed_profile(), cases.0, 2),
+		!claim_reviewed_repairs(reviewed_model(), reviewed_profile(), cases.1, 2),
+{
+	let m = reviewed_model();
+	let d = reviewed_profile();
+	let t = seq![turn(Phase::Merging(subject()), 3, merge), turn(Phase::Trying(subject()), 3, trial), turn(Phase::Repairing, 3, fix)];
+	let start = Event { order: OrderNo(1), issued: 1, what: What::Worked { values } };
+	let h = Facts { filled: facts().filled.insert((1int, Role(4))), ..facts() };
+	let r = Trace { n: Needs { values: flags }, t, e: seq![start, verdict(2, 2, 1, false)], h };
+	let bad = Trace { t: t.update(2, turn(Phase::Repairing, 3, missing)), ..r };
+	reveal_with_fuel(sent, 4);
+	reveal_with_fuel(count, 4);
+	assert forall|j: int| 0 <= j < 2 implies #[trigger] edge(m, r, j) by { assert(j == 0 || j == 1); }
+	assert(history(m, r));
+	assert(r.e.take(2)[0].order == subject());
+	assert(latest_result(r.e.take(2), subject()));
+	assert(job(bad.t[2].orders@[0], d.base.fix));
+	assert(!claim_reviewed_repairs(m, d, bad, 2)) by {
+		if claim_reviewed_repairs(m, d, bad, 2) {
+			assert(bad.t[2].orders@[0] == missing@[0]);
+			assert(bad.t[1].state.phase == Phase::Trying(subject()));
+			if let Order::Work { after, .. } = missing@[0] {
+				assert(after@.len() == 1);
+				assert(seq![subject(), bad.e[1].order].len() == 2);
+				assert(after@ != seq![subject(), bad.e[1].order]);
+			}
+		}
+	}
+	(r, bad)
+}
+
+proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Vec<Order>, pair: Vec<Order>,
+	safety: Vec<Order>, merge: Vec<Order>, empty: Vec<Order>) -> (cases: (Trace, Trace))
+	requires values.len() == 0, flags@ == seq![Val::Flag(false)], empty.len() == 0,
+		draft.len() == 1, job(draft@[0], ids(true).make),
+		triple@ == check_orders(subject(), Some(Step(5)), Step(8), Step(9)),
+		pair@ == review_orders(subject(), (Step(6), Role(2)), (Step(15), Role(5))),
+		safety@ == seq![Order::Check { step: Step(7), of: subject() }],
+		merge.len() == 1, uses(ids(true), merge@[0], subject()),
+	ensures
+		claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.0, 7),
+		!claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.1, 7),
+{
+	let m = reviewed_model();
+	let d = reviewed_profile();
+	let s = subject();
+	let g = blank(crate::reviewed::slots(s, 1, true));
+	let h = Facts {
+		filled: set![(1int, Role(1)), (5int, Role(2)), (6int, Role(5))],
+		ran: |q: OrderNo| if q.0 == 2 { 5u32 } else if q.0 == 3 { 8u32 } else if q.0 == 4 { 9u32 } else { 7u32 },
+		bound: |c: u32| if c == 5 { 2int } else if c == 8 { 3int } else if c == 9 { 4int } else { 7int },
+		..facts()
+	};
+	let start = Event { order: s, issued: 1, what: What::Worked { values } };
+	let checks = Phase::Checking(g);
+	let reviews = Phase::Reviewing(blank(crate::reviewed::slots(s, 4, false)));
+	let r = Trace {
+		n: Needs { values: flags }, h,
+		t: seq![turn(Phase::Building, 3, draft), turn(checks, 3, triple), turn(checks, 3, empty),
+			turn(checks, 3, empty), turn(reviews, 3, pair), turn(reviews, 3, empty),
+			turn(Phase::Weighing(s), 3, safety), turn(Phase::Merging(s), 3, merge)],
+		e: seq![start, check(2, 4, 1, true), check(3, 4, 1, true), check(4, 4, 1, true),
+			verdict(5, 6, 1, true), verdict(6, 6, 1, true), check(7, 7, 1, true)],
+	};
+	let red = Trace { e: r.e.update(6, check(7, 7, 1, false)), ..r };
+	reveal_with_fuel(sent, 9);
+	reveal_with_fuel(seen, 8);
+	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, r, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+	}
+	assert(history(m, r));
+	assert(r.e.take(7)[0].order == subject());
+	assert(latest_result(r.e.take(7), s));
+	assert(checks_passed(m, d, r, 7, s));
+	assert(reviewed_result(m, d, r, 7, s));
+	let o = sent(r.t, 8);
+	assert forall|k: int| 0 <= k < o.len() && (#[trigger] o[k] matches Order::Check { step, of }
+		&& of == s && (m.command)(step) == (m.command)(d.base.safe)) implies k == 6 by {
+		assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7);
+	}
+	assert(permission(m, d, r, 7, s));
+	assert(!permission(m, d, red, 7, s));
+	(r, red)
+}
+
+proof fn tried(values: Vec<Val>, flags: Vec<Val>, merge: Vec<Order>, checks: Vec<Order>, trial: Vec<Order>,
+	done: Vec<Order>, empty: Vec<Order>) -> (cases: (Trace, Trace))
+	requires values.len() == 0, flags@ == seq![Val::Flag(false)], empty.len() == 0,
+		merge.len() == 1, job(merge@[0], ids(true).merge),
+		checks@ == check_orders(subject(), None, Step(10), Step(16)),
+		trial@ == seq![Order::Review { step: Step(11), role: Role(2), of: subject() }],
+		done@ == seq![Order::End { outcome: Outcome::Done, of: Some(subject()) }],
+	ensures
+		claim_reviewed_confirmed(reviewed_model(), reviewed_profile(), cases.0, 4),
+		!claim_reviewed_confirmed(reviewed_model(), reviewed_profile(), cases.1, 4),
+{
+	let m = reviewed_model();
+	let d = reviewed_profile();
+	let s = subject();
+	let h = Facts {
+		filled: set![(1int, Role(4)), (4int, Role(2))],
+		ran: |q: OrderNo| if q.0 == 2 { 10u32 } else { 16u32 },
+		bound: |c: u32| if c == 10 { 2int } else { 3int },
+		..facts()
+	};
+	let start = Event { order: s, issued: 1, what: What::Worked { values } };
+	let phase = Phase::Confirming(blank(crate::reviewed::slots(s, 1, false)));
+	let r = Trace {
+		n: Needs { values: flags }, h,
+		t: seq![turn(Phase::Merging(s), 3, merge), turn(phase, 3, checks), turn(phase, 3, empty),
+			turn(Phase::Trying(s), 3, trial), turn(Phase::Done, 3, done)],
+		e: seq![start, check(2, 3, 1, true), check(3, 3, 1, true), verdict(4, 4, 1, true)],
+	};
+	let stale = Trace { e: r.e.update(3, verdict(4, 4, 2, true)), ..r };
+	reveal_with_fuel(sent, 6);
+	reveal_with_fuel(seen, 5);
+	assert forall|j: int| 0 <= j < 4 implies #[trigger] edge(m, r, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3);
+	}
+	assert(history(m, r));
+	assert(r.e.take(4)[0].order == subject());
+	assert(latest_result(r.e.take(4), s));
+	assert(both_passed(m, d, r, 3, s));
+	(r, stale)
+}
+}
+
+#[cfg_attr(verus_only, verus_spec(out =>
+	ensures out == 3
+))]
+pub fn reviewed_examples() -> usize {
+	let values: Vec<Val> = Vec::new();
+	let empty: Vec<Order> = Vec::new();
+	let mut flags = Vec::new();
+	flags.push(Val::Flag(false));
+	let mut plan = Vec::new();
+	plan.push(Order::Work { step: Step(1), role: Role(1), after: Vec::new() });
+	let mut challenge = Vec::new();
+	challenge.push(Order::Review { step: Step(14), role: Role(2), of: OrderNo(1) });
+	let mut deps = Vec::new();
+	deps.push(OrderNo(1));
+	deps.push(OrderNo(2));
+	let mut build = Vec::new();
+	build.push(Order::Work { step: Step(2), role: Role(1), after: deps });
+	let mut draft = Vec::new();
+	draft.push(Order::Work { step: Step(2), role: Role(1), after: Vec::new() });
+	let (_, fresh) = crate::reviewed::check_batch(OrderNo(3), 3, Some(Step(5)), Step(8), Step(9));
+	let (_, triple) = crate::reviewed::check_batch(OrderNo(1), 1, Some(Step(5)), Step(8), Step(9));
+	let (_, pair) = crate::reviewed::review_batch(OrderNo(1), 4, (Step(6), Role(2)), (Step(15), Role(5)));
+	let mut safety = Vec::new();
+	safety.push(Order::Check { step: Step(7), of: OrderNo(1) });
+	let mut after = Vec::new();
+	after.push(OrderNo(1));
+	let mut merge = Vec::new();
+	merge.push(Order::Work { step: Step(4), role: Role(4), after });
+	let (_, checks) = crate::reviewed::check_batch(OrderNo(1), 1, None, Step(10), Step(16));
+	let mut trial = Vec::new();
+	trial.push(Order::Review { step: Step(11), role: Role(2), of: OrderNo(1) });
+	let mut done = Vec::new();
+	done.push(Order::End { outcome: Outcome::Done, of: Some(OrderNo(1)) });
+	let mut findings = Vec::new();
+	findings.push(OrderNo(1));
+	findings.push(OrderNo(2));
+	let mut fix = Vec::new();
+	fix.push(Order::Work { step: Step(3), role: Role(1), after: findings });
+	let mut one = Vec::new();
+	one.push(OrderNo(1));
+	let mut missing = Vec::new();
+	missing.push(Order::Work { step: Step(3), role: Role(1), after: one });
+	#[cfg(verus_only)]
+	proof! {
+		assert(flags@ =~= seq![Val::Flag(false)]);
+		assert(deps@ =~= seq![OrderNo(1), OrderNo(2)]);
+		assert(challenge@ =~= seq![challenge@[0]]);
+		assert(safety@ =~= seq![safety@[0]]);
+		assert(trial@ =~= seq![trial@[0]]);
+		assert(done@ =~= seq![done@[0]]);
+		assert(after@ =~= seq![OrderNo(1)]);
+		assert(findings@ =~= deps@);
+		assert(one@ =~= after@);
+		plans(values, flags, plan, challenge, build, empty, fresh, fix);
+		failed_trial(values, flags, merge, trial, fix, missing);
+		merged(values, flags, draft, triple, pair, safety, merge, empty);
+		tried(values, flags, merge, checks, trial, done, empty);
+	}
+	triple.len()
+}

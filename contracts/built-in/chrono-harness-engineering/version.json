@@ -366,7 +366,7 @@
   "promises": [
     {
       "id": "outline",
-      "text": "Each turn after the first stays in the same phase or moves to a listed successor, even on the final turn. Each order has an allowed step and role and refers only to earlier answers.",
+      "text": "After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.",
       "proven": true
     },
     {
@@ -381,12 +381,12 @@
     },
     {
       "id": "repairs",
-      "text": "Each repair uses all findings from its failed gate. Both gates share a limit of 3 repairs.",
+      "text": "Each repair links the result and the issued findings of its failed gate. Both gates share three repairs.",
       "proven": true
     },
     {
       "id": "on_red",
-      "text": "The gate waits for all answers. A red gate repairs or asks for help. A green gate follows the vote policy. Refusal or escalation stops the run.",
+      "text": "The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.",
       "proven": true
     },
     {
@@ -428,15 +428,15 @@
   "proven": true,
   "build": {
     "source_sha256": "1295595f41f0d28d17ada4297d3f653de1ad7280be4af721638ba94397a26741",
-    "logic_sha256": "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8",
+    "logic_sha256": "701ffe2b572f4c1bdbe2af36e6143b61d5e9f2d2d6f5be5650e815b8e80f35ca",
     "module_sha256": "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7",
     "compiler": "rustc 1.100.1",
     "verus": "0.2026.12.20.7c69201",
-    "library": "0.1.0+69cce8c71b7e4181b340677025fd6ef7e404ad9b09b8950849b9b3cf25e6a8e6",
+    "library": "0.1.0+17d1e1fa0043ad56b9546f21a8966a8db1b7e67cb4bc97e5ea52300e9901c131",
     "built_by": {
       "type": "system"
     },
-    "built_at": "2026-12-31T17:49:41.688943Z"
+    "built_at": "2027-01-01T06:51:02.225445Z"
   },
   "examples": [
     {
@@ -1036,5 +1036,5 @@
   "published_by": {
     "type": "system"
   },
-  "published_at": "2026-12-31T17:49:31.700985Z"
+  "published_at": "2027-01-01T06:50:48.134832Z"
 }

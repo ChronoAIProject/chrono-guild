@@ -597,3 +597,25 @@ fn only_a_stop_only_question_can_cite_a_failure() {
 		&[ask()]
 	));
 }
+
+#[test]
+fn checks_ignore_reviews_and_drain_cannot_turn_a_failure_into_a_pass() {
+	use guild_contract_kit::reviewed::*;
+	for extra in [None, Some(Step(1))] {
+		let (g, orders) = check_batch(OrderNo(1), 4, extra, Step(2), Step(3));
+		let n = 4 + orders.len() as u32;
+		assert_eq!(dependencies(g.b), std::iter::once(OrderNo(1)).chain((5..=n).map(OrderNo)).collect::<Vec<_>>());
+		let mut x = g;
+		let mut failed = g;
+		for q in (5..=n).rev() {
+			assert_eq!(record_checks(x, &review(q, 1, 1)), x);
+			let e = Event { order: OrderNo(q), issued: n, what: What::Checked { of: OrderNo(1), passed: true } };
+			assert!(!all_passed(x));
+			x = record_checks(x, &e);
+			failed = drain(failed, &e);
+			assert!(!opens(failed) && !all_passed(failed));
+			assert_eq!(record_checks(failed, &e), failed);
+		}
+		assert!(all_passed(x) && settled(failed));
+	}
+}

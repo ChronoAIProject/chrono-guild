@@ -42,11 +42,34 @@ In a scratch copy, break the Rust body while keeping the contract. Run the same 
 Look for a failed postcondition or arithmetic check. A compiler or download error proves nothing.
 Restore the body, run the check again, and record both results in the pull request.
 
+To repeat the eight reviewed cases, install the pinned tools once, then run the
+[scratch builds](../scripts/check_reviewed.py) from the repository root.
+
+```sh
+scripts/verify.sh --install-verus target/contract-tools
+VERUS="$PWD/target/contract-tools/tools/verus" python3 scripts/check_reviewed.py
+```
+
+For each mistake the script changes the executable body. The builder must reject it
+at exactly one transition postcondition and produce no module or build record.
+The script then passes the corresponding bad [history](../crates/guild-contract-kit/tests/proofs/claims.rs)
+to the named predicate in place of the good one. Only that postcondition may fail.
+It restores the program and proves all eight promises after each change. A final
+run checks all the original history pairs.
+
 Verus rejected each of these changes separately. For a property of histories, change the
 specification that builds the history and keep the theorem unchanged.
 
 | Rule | Change to the Rust body | What caught it |
 | --- | --- | --- |
+| `// promise outline` | Jump from Building to Reviewing | `reacts()` and `claim_outline()` |
+| `// promise plan_accepted` | Build on a refusal | `challenge_answer()` and `claim_reviewed_plan_accepted()` |
+| `// promise all_required` | Merge on a negative safety check without a vote | `reacts()` and `claim_reviewed_all_required()` |
+| `// promise repairs` | Drop the last issued dependency | `check_response()` and `claim_reviewed_repairs()` |
+| `// promise on_red` | Spend a repair when a check could not run | `check_response()` and `claim_reviewed_on_red()` |
+| `// promise confirmed` | Use an earlier result for the trial after a repair | `check_response()` and `claim_reviewed_confirmed()` |
+| `// promise frontier` | Enter Planning without issuing its order | `one()` and `claim_frontier()` |
+| `// promise progress` | Replan without charging a round | `challenge_answer()` and `claim_reviewed_progress()` |
 | Gate | Count two reviews by the same reviewer in `opens`, or accept a review of another subject in `mark` | The promise of each function |
 | Rounds | Grant a round at the limit | The promise of `try_round()` and possible overflow |
 | `kit::gate_law` | Remove the reviewer comparison from `ready` | The open gate can lack distinct approvals |

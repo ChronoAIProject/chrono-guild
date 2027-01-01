@@ -537,7 +537,7 @@ pub open spec fn decision_refused(m: Model, r: Trace, i: int) -> bool {
 			&& choice == (m.release_choice)(step))))
 }
 
-// promise outline Each turn after the first stays in the same phase or moves to a listed successor, even on the final turn. Each order has an allowed step and role and refers only to earlier answers.
+// promise outline After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.
 pub open spec fn claim_outline(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let t = r.t[i];
 	let phase = (m.phase_number)(t.state.phase);
@@ -608,7 +608,7 @@ pub open spec fn claim_fresh_gate(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	}
 }
 
-// confirming repairs Each repair uses all findings from its failed gate. Both gates share a limit of {repairs} repairs.
+// confirming repairs Each repair links the result and the issued findings of its failed gate. Both gates share {repairs}.
 // promise repairs Each repair uses the subject and all findings from a failed gate. Code has at most three repairs and text at most two.
 pub open spec fn claim_repairs(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
@@ -647,7 +647,7 @@ pub open spec fn gate_response(d: Ids, r: Trace, i: int, b: Batch) -> bool {
 	} else { a == seq![question(d.ask, b.of)] && s.phase is Asking }
 }
 
-// confirming on_red The gate waits for all answers. A red gate repairs or asks for help. A green gate follows the vote policy. Refusal or escalation stops the run.
+// confirming on_red The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.
 // promise on_red A partial gate waits, a failed gate repairs or asks a person, and a passing gate asks for a vote. Refusal or escalation stops the run.
 pub open spec fn claim_on_red(m: Model, d: Ids, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;

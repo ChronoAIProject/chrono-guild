@@ -197,10 +197,13 @@ impl Run<'_> {
 			.collect();
 		assert_eq!(steps, expected);
 		self.orders.extend(orders);
-		assert_eq!(
-			rounds.used as usize,
-			self.orders.iter().filter(|o| matches!(o, Order::Work { step: Step(6), .. })).count()
-		);
+		let work = |id| self.orders.iter().filter(|o| matches!(o, Order::Work { step, .. } if step.0 == id)).count();
+		let used = match &self.outline.reviewed {
+			Some(profile) if rounds.limit == profile.replans => work(1) - 1,
+			Some(_) => work(9),
+			None => work(6),
+		};
+		assert_eq!(rounds.used as usize, used);
 		self.state = state;
 	}
 
@@ -368,4 +371,184 @@ fn parallel_gate_and_confirmation_in_the_engine() {
 	}
 	r.stop(No);
 	assert_eq!((r.events.len(), r.last()), (38, 39));
+}
+
+const REVIEWED_JSON: &str = include_str!("../../../../contracts/builder/tests/reviewed/outline.json");
+
+#[test]
+fn reviewed_bindings_follow_positions_and_keep_old_names_available() {
+	let json = REVIEWED_JSON.replace("[4,5,6]", "[5,6,4]").replace("Yes", "Proceed").replace("ask_before_merge", "ask");
+	let o = outline::parse(&json).unwrap();
+	let mut claims = profile_promises("// promise all_required", true).unwrap();
+	let fields = outline::ids_at(&json, &o, &mut claims).unwrap();
+	assert!(fields.contains("checks: [Step(5), Step(6), Step(4)]"));
+	assert!(claims[1].text.contains("“Proceed”"));
+	assert!(promises("// promise all_required A custom promise.").is_ok());
+	assert!(profile_promises("// promise all_required A custom promise.", true).is_err());
+	assert!(profile_promises("// promise start_order", true).is_err());
+	let custom = format!("{RUST}\n#[cfg_attr(verus_only, verus_spec(ensures true))]\nfn drain() {{}}");
+	assert!(syntax::parse(&custom).is_ok());
+	assert!(syntax::parse_profile(&custom, true).is_err());
+	let typed =
+		format!("{RUST}\n#[cfg(verus_only)]\nverus! {{ spec fn budget(d: ReviewedIds) -> u32 {{ d.replans }} }}");
+	assert!(syntax::parse(&typed).is_err());
+	assert!(syntax::parse_profile(&typed, true).is_ok());
+	let old = JSON.replace("Building", "Reviewing");
+	let (generated, _) = outline::generate(&outline::parse(&old).unwrap());
+	assert!(!generated.contains("Reviewing"));
+}
+
+#[test]
+fn reviewed_errors_name_the_missing_part_and_its_line() {
+	for (before, after, expected) in [
+		("[4,5,6]", "[4,5]", "Checking needs 3"),
+		("[7,8]", "[7,7]", "distinct Review"),
+		(r#""run":"rules""#, r#""run":"prove""#, "distinct command"),
+		(r#","run":"rules""#, "", "listed command"),
+		(r#""run":"full""#, r#""run":"missing""#, "listed command"),
+		(r#""vote_input":"ask_before_merge""#, r#""vote_input":"none""#, "required yes_no"),
+		(r#""never":["planner"]"#, r#""never":[]"#, "list planner"),
+		(r#""never":["builder"]"#, r#""never":[]"#, "list builder"),
+		(r#""never":["builder","merger"]"#, r#""never":["builder"]"#, "list merger"),
+		(r#""steps":56"#, r#""steps":55"#, "56 steps"),
+		(r#""at_once":3"#, r#""at_once":2"#, "3 orders"),
+		(r#""replans":2"#, r#""replan":2"#, "unknown field"),
+	] {
+		let json = REVIEWED_JSON.replacen(before, after, 1);
+		let err = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
+		assert_eq!(err.file, "outline.json");
+		assert_eq!(err.line as usize, REVIEWED_JSON.lines().position(|s| s.contains(before)).unwrap() + 1, "{err:?}");
+		assert!(err.text.contains(expected), "{err:?}");
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn reviewed_groups_drain_and_share_the_repair_budget() {
+	use Reply::*;
+	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
+	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven && p.text.chars().count() <= 300));
+	assert!(v.promises.iter().all(|p| !p.text.contains('{')));
+	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("55 answers and 56 orders.")));
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
+	let start = |ask| {
+		let mut r = Run {
+			engine: &engine,
+			module: &module,
+			outline: &v.outline,
+			needs: Needs { values: vec![Val::Hidden, Val::Flag(ask)] },
+			state: vec![],
+			orders: vec![],
+			events: vec![],
+		};
+		r.turn(encode_start(&r.needs).unwrap(), &[1]);
+		r.answer(1, Yes, &[2]);
+		r
+	};
+	let pass = |r: &mut Run<'_>, vote| {
+		let q = r.last();
+		r.answer(q, Yes, &[4, 5, 6]);
+		r.answer(q + 3, Yes, &[]);
+		r.answer(q + 1, Yes, &[]);
+		r.answer(q + 2, Yes, &[7, 8]);
+		r.answer(q + 5, Yes, &[]);
+		r.answer(q + 4, Yes, &[if vote { 11 } else { 10 }]);
+	};
+	let mut r = start(false);
+	for n in [2, 4] {
+		r.answer(n, No, &[1]);
+		r.after(n - 1..=n);
+		r.answer(n + 1, Yes, &[2]);
+	}
+	r.answer(6, Yes, &[3]);
+	r.after(5..=6);
+	for attempt in 0..4 {
+		let q = r.last();
+		pass(&mut r, false);
+		r.answer(r.last(), if attempt % 2 == 0 { No } else { Failed }, &[11]);
+		r.answer(r.last(), Yes, &[12]);
+		r.after(q..=q);
+		let merge = r.last();
+		r.answer(merge, Yes, &[13, 14]);
+		r.answer(merge + 2, Yes, &[]);
+		r.answer(merge + 1, Yes, &[15]);
+		r.answer(merge + 3, No, &[if attempt == 3 { 16 } else { 9 }]);
+		if attempt < 3 {
+			assert!(
+				matches!(r.orders.last(),Some(Order::Work {after,..}) if after == &[OrderNo(merge),OrderNo(merge+3)])
+			);
+		}
+	}
+	r.stop(Yes);
+	assert_eq!((r.events.len(), r.last()), (55, 56));
+
+	let mut r = start(false);
+	r.answer(2, Yes, &[3]);
+	pass(&mut r, false);
+	r.answer(9, Yes, &[12]);
+	r.answer(10, Yes, &[13, 14]);
+	r.answer(11, Yes, &[]);
+	r.answer(12, Yes, &[15]);
+	r.answer(13, Yes, &[0]);
+	assert_eq!(r.orders.last(), Some(&Order::End { outcome: Outcome::Done, of: Some(OrderNo(10)) }));
+
+	let mut r = start(true);
+	for n in [2, 4] {
+		r.answer(n, No, &[1]);
+		r.answer(n + 1, Yes, &[2]);
+	}
+	r.answer(6, No, &[16]);
+	r.stop(Yes);
+
+	for [first, second, third] in [[No, Failed, Yes], [Failed, Yes, No], [No, Yes, Failed]] {
+		let mut r = start(true);
+		r.answer(2, Yes, &[3]);
+		r.answer(3, Yes, &[4, 5, 6]);
+		r.answer(6, first, &[]);
+		r.answer(4, second, &[]);
+		r.answer(5, third, &[16]);
+		r.stop(Failed);
+	}
+	for second in [No, Failed] {
+		let mut r = start(true);
+		r.answer(2, Yes, &[3]);
+		r.answer(3, Yes, &[4, 5, 6]);
+		for n in [5, 6] {
+			r.answer(n, Yes, &[]);
+		}
+		r.answer(4, Yes, &[7, 8]);
+		r.answer(8, second, &[]);
+		if matches!(second, Failed) {
+			r.answer(7, No, &[16]);
+			r.stop(No);
+		} else {
+			r.answer(7, Yes, &[9]);
+			let Order::Work { after, .. } = r.orders.last().unwrap() else { panic!() };
+			assert_eq!(after, &[OrderNo(3), OrderNo(7), OrderNo(8)]);
+			pass(&mut r, true);
+			r.answer(r.last(), Yes, &[12]);
+			let merge = r.last();
+			r.answer(merge, Yes, &[13, 14]);
+			r.answer(merge + 1, Failed, &[]);
+			r.answer(merge + 2, No, &[16]);
+			r.stop(Yes);
+		}
+	}
+	let mut r = start(true);
+	r.answer(2, Yes, &[3]);
+	r.answer(3, Yes, &[4, 5, 6]);
+	r.answer(4, No, &[]);
+	r.answer(6, Yes, &[]);
+	r.answer(5, Yes, &[9]);
+	r.after(3..=6);
+	pass(&mut r, true);
+	r.answer(r.last(), Yes, &[12]);
+	let merge = r.last();
+	r.answer(merge, Yes, &[13, 14]);
+	r.answer(merge + 2, No, &[]);
+	r.answer(merge + 1, Yes, &[9]);
+	r.after(merge..=merge + 2);
+	pass(&mut r, true);
+	r.stop(No);
 }

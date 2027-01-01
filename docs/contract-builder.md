@@ -122,7 +122,9 @@ The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before
 The [confirmation example](../contracts/builder/tests/confirm/contract.rs) adds two phases.
 Its [outline](../contracts/builder/tests/confirm/outline.json) allows three orders at once.
 Always send `test` and both reviews together on the same version. Wait for all three
-answers, including failures, before repairing with all the findings.
+answers, including failures, before requesting a repair. Each repair links the result and the issued findings of its failed gate. Both gates share three repairs.
+
+The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.
 
 Choose one vote promise. With `// promise person_said_yes`, send a green gate to Deciding.
 With `// promise person_where_needed`, declare a required `yes_no` input named
@@ -146,6 +148,44 @@ The builder derives `ids().repairs` by subtracting 12 and dividing by 9, roundin
 Both gates draw from this count. One plan, four attempts of up to nine orders,
 an escalation and an end can use all 39.
 
+## Review the plan before starting work
+
+Use the [reviewed outline](../contracts/builder/tests/reviewed/outline.json) and its
+[program](../contracts/builder/tests/reviewed/contract.rs) together. Set
+`"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
+The input name must refer to a required yes/no input. Omitting the object keeps
+the original phase names, gate meanings and library promises.
+
+Import `use crate::reviewed::*;`. The builder binds the [reviewed blocks](../crates/guild-contract-kit/src/reviewed.rs)
+by phase, kind and position in the state's step list. Give each step its own number
+and each check a different command. The two review roles must use the same
+`apart` rule, so the contract compares two actors or two owners.
+
+| Phase | What to issue and what to keep |
+| --- | --- |
+| Planning and Challenging | Start with a plan. The challenger excludes the planner. A refusal can order another plan. A new plan and the first build both cite the plan and its review. |
+| Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
+| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. A true vote input sends two distinct approvals to Deciding. A false input sends them to Weighing. |
+| Weighing and Deciding | A safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
+| Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
+| Draining and Asking | When a check or review cannot run, wait for outstanding siblings without issuing orders. Ask a person to take over. Every handoff answer stops the run. |
+
+Use `check_batch()` with an extra step for three checks and without it for two.
+Use `review_batch()` for the pair. Each constructor numbers slots from the event's
+issued count. A negative group waits for all siblings. Pass `dependencies(g.b)`
+to Repair to include the result and that group's answers in issue order.
+A failed sibling takes precedence over a negative verdict and costs no repair.
+A negative trial links only the second result and the trial.
+
+The budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders, three at once.
+Two replans and three repairs allow 55 answers and 56 orders including the handoff
+and End. Use `// promise outline` and `// promise frontier` as before.
+The other six library promises have their own predicates.
+Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder
+inserts the release label into `// promise all_required` and the limits into
+`// promise repairs` and `// promise progress`.
+The [proof checks](proofs.md#check-that-the-proof-fails) cover both loops.
+
 ## Make a promise
 
 The builder always checks `claim_outline(model(), ids(), r, i)` first, even without
@@ -155,9 +195,8 @@ needs help. Prove the actual state, orders, roles, references and limits for eve
 Wait for every open order before issuing a decision. Send it alone and wait for its answer.
 A vote and Done name the latest successful work in answer order. A decision without
 a release may also name a failed order if no successful work followed it.
-The first turn may use any declared phase. For each later turn, including the final
-one, prove that the phase number stays the same or that `follows(previous, current)`
-holds. The builder generates `follows` from each state's `next` list. Updating gate
+The first turn may use any declared phase. After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.
+The builder generates `follows` from each state's `next` list. Updating gate
 marks in the same phase needs no entry. List every change, including a move to
 Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow

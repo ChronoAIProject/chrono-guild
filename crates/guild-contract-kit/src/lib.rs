@@ -3,6 +3,7 @@
 #![cfg_attr(verus_only, feature(proc_macro_hygiene))]
 
 pub mod kit;
+pub mod reviewed;
 pub mod state;
 pub mod trace;
 pub mod validate;
@@ -22,6 +23,10 @@ pub mod outline {
 
 	pub enum Phase {
 		Planning,
+		Challenging(OrderNo),
+		Reviewing(Gate),
+		Trying(OrderNo),
+		Draining(Gate),
 		Building,
 		Checking(Gate),
 		Repairing,
