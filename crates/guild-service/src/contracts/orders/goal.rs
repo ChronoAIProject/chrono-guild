@@ -243,14 +243,20 @@ pub(super) fn question(
 		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
-	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
+	if step.release.is_none() && rounds.used == rounds.limit {
 		let planning = outline.reviewed.is_some()
 			&& outline.states.iter().any(|state| {
 				matches!(outline.library_phase(state), Some("Planning" | "Challenging"))
 					&& link.step.is_some_and(|n| state.steps.contains(&n))
 			});
-		let budget = if planning { "new plans" } else { "repairs" };
-		found.push_str(&format!("\nAll {} {budget} have been used.", rounds.limit));
+		match (planning, rounds.limit) {
+			(true, 0) => found.push_str("\nNo new plans were allowed."),
+			(false, 0) => {}
+			(_, limit) => {
+				let budget = if planning { "new plans" } else { "repairs" };
+				found.push_str(&format!("\nAll {limit} {budget} have been used."));
+			}
+		}
 	}
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");
@@ -408,6 +414,12 @@ mod tests {
 				question(&outline, &outline.steps[1], &item, &subject, Notes::default(), rounds, ("TS-1", &empty))
 					.unwrap();
 			assert!(page.contains(&format!("All 2 {budget} have been used.")), "{phase}: expected {budget}");
+
+			let none = Rounds { used: 0, limit: 0 };
+			let page = question(&outline, &outline.steps[1], &item, &subject, Notes::default(), none, ("TS-1", &empty))
+				.unwrap();
+			assert!(!page.contains("have been used"), "{phase}");
+			assert_eq!(page.contains("No new plans were allowed."), budget == "new plans", "{phase}");
 		}
 	}
 }
