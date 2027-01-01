@@ -1984,7 +1984,8 @@ async fn a_sealed_check_report_disappears_from_the_item_graph_and_history() -> O
 
 #[tokio::test(flavor = "multi_thread")]
 async fn erasure_clears_the_plan_note_its_copy_and_open_points() -> Outcome {
-	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let guild =
+		Guild::with(2, vec![("GUILD_CONTRACTS", "true".into()), ("GUILD_REVIEWED_CONTRACTS", "true".into())]).await?;
 	let o = Office::open_as([person(&guild, "alice"), client(&guild.url, "dev-service-svc")], Delivery::Stream, 5, 2)
 		.await?;
 	let (id, p) = (&o.workspace.id, &o.person);

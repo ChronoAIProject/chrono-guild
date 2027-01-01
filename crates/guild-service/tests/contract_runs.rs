@@ -5,11 +5,11 @@ use workflow::*;
 
 #[path = "contract_fixture/decisions.rs"]
 mod decisions;
-#[path = "contract_fixture/repairs.rs"]
-mod repairs;
 #[cfg(guild_builtin = "chrono-harness-engineering-v2")]
 #[path = "contract_fixture/harness_v2.rs"]
 mod harness_v2;
+#[path = "contract_fixture/repairs.rs"]
+mod repairs;
 #[path = "contract_fixture/reviewed.rs"]
 mod reviewed;
 #[path = "contract_fixture/reviewed_setup.rs"]
@@ -36,7 +36,8 @@ async fn setup(n: usize) -> Outcome<(Guild, Office)> {
 }
 
 async fn with_agents(n: usize, agents: usize) -> Outcome<(Guild, Office)> {
-	let guild = Guild::with(n, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let guild =
+		Guild::with(n, vec![("GUILD_CONTRACTS", "true".into()), ("GUILD_REVIEWED_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, Delivery::Stream, agents, 2).await?;
 	Ok((guild, office))

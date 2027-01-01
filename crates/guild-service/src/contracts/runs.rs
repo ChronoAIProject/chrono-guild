@@ -192,11 +192,14 @@ pub async fn start(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let number = wanted.version.or(contract.contract.approved_version).unwrap_or(contract.contract.newest_version);
 	let key = ContractVersionDoc::key_for(&cx.workspace_id(), &contract.contract.id, number);
 	let version: Option<ContractVersionDoc> = cx.tx.get(&key).await?;
-	if version.as_ref().is_some_and(|doc| doc.version.state == VersionState::Submitted) {
-		return Err(refuse(
-			ErrorCode::InvalidState,
-			"This server does not run submitted source. Choose a built-in contract.",
-		));
+	if let Some(doc) = &version {
+		super::check_profile(cx, &doc.version.outline)?;
+		if doc.version.state == VersionState::Submitted {
+			return Err(refuse(
+				ErrorCode::InvalidState,
+				"This server does not run submitted source. Choose a built-in contract.",
+			));
+		}
 	}
 	let approval = contract
 		.approval

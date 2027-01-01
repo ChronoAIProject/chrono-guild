@@ -29,11 +29,13 @@ A version from files starts as `submitted`. You can read its files and publish a
 
 For a version from files, [erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
 
-A built-in that follows an earlier version names the earlier key in `replaces`. Guild omits this field for a first version. A catalog can group versions of one workflow by following these links. Both keys still work. To upgrade an existing contract, call `publishContractVersion` on the same contract with the new `built_in` key, then approve the returned version. Existing runs keep their original versions.
+A built-in that follows an earlier version names the earlier key in `replaces`. Guild omits this field for a first version. A catalog can group versions of one workflow by following these links. The earlier key stays available. To upgrade an existing contract, call `publishContractVersion` on the same contract with the new `built_in` key, then approve the returned version. Existing runs keep their original versions.
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
 Every version has a valid outline. If Guild cannot read the outline, it returns `invalid_request` with field errors and creates no version. A state's `name` is what people see and cannot be blank. If the state uses a library block with a different name, give that block's name in `phase` (up to 100 characters). For example, a state called `Writing` can use the `Building` block. Omit `phase` to look up the block by `name`. Each library block can belong to only one state.
+
+With contracts enabled, [`GUILD_REVIEWED_CONTRACTS`](../docs/deployment.md) controls new reviewed versions and runs. It defaults to off. In that state, `listBuiltInContracts` omits reviewed entries. `createContract` and `publishContractVersion` refuse a reviewed built-in or source outline, and `startContract` refuses a reviewed version. These calls return `invalid_state`. Runs already in progress keep accepting claims and answers. Exact repeats still replay their saved responses.
 
 Set `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}` to select the [reviewed plan](../docs/contract-builder.md) blocks. The input must be a required yes/no question. Only this profile recognizes the phases `Challenging`, `Reviewing`, `Trying` and `Draining`. Omit `reviewed` or set it to `null` for earlier outlines.
 

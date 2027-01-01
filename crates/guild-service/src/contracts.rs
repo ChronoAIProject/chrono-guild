@@ -84,8 +84,19 @@ static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
 	catalog.collect()
 });
 
-pub async fn list_built_in_contracts(_: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let mut items: Vec<_> = BUILT_INS.iter().map(|built| built.entry.clone()).collect();
+fn check_profile(cx: &Cx<'_>, outline: &Outline) -> Result<(), Fault> {
+	if outline.reviewed.is_some() && !cx.app.reviewed_contracts {
+		return Err(refuse(ErrorCode::InvalidState, "Reviewed contracts are switched off."));
+	}
+	Ok(())
+}
+
+pub async fn list_built_in_contracts(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let mut items: Vec<_> = BUILT_INS
+		.iter()
+		.filter(|built| check_profile(cx, &built.entry.version.outline).is_ok())
+		.map(|built| built.entry.clone())
+		.collect();
 	for entry in &mut items {
 		entry.version.source = None;
 	}
@@ -214,6 +225,7 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 				.iter()
 				.find(|c| c.entry.key == built_in)
 				.ok_or_else(|| Fault::field("/built_in", "is not a built-in contract"))?;
+			check_profile(cx, &built.entry.version.outline)?;
 			let mut version = ContractVersion {
 				contract_id: Some(id.clone()),
 				number,
@@ -237,6 +249,7 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 				return Err(invalid());
 			}
 			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
+			check_profile(cx, &parsed)?;
 			Clean::default().name("/outline/name", &parsed.name)?;
 			for (i, step) in parsed.steps.iter().enumerate() {
 				Clean::default().name("/outline", &step.name)?;
