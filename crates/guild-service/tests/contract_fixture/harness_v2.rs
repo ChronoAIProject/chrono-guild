@@ -122,6 +122,52 @@ impl<'a> Run<'a> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn disabling_reviewed_contracts_blocks_new_runs_but_keeps_claims_and_answers() -> Outcome {
+	let mut guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let url = &guild.replicas[0].url;
+	let callers = [client(url, "dev-person-alice"), client(url, "dev-service-svc")];
+	let o = Office::open_as(callers, Delivery::Stream, 4, 2).await?;
+	let (id, off) = (&o.workspace.id, &o.person);
+	let catalog = off.list_built_in_contracts().await?;
+	assert!(!catalog.items.iter().any(|c| c.key == KEY));
+	let (cid, _) = approve_engineering(&o).await?;
+	let files = CreateContract::Source {
+		outline: include_str!("../../../../contracts/builder/tests/reviewed/outline.json").into(),
+		source: include_str!("../../../../contracts/builder/tests/reviewed/contract.rs").into(),
+	};
+	let disabled = |err| {
+		let guild_client::Error::Refused(e) = err else { panic!("expected a refusal") };
+		assert_eq!(e.problem.code, ErrorCode::InvalidState);
+		assert_eq!(e.problem.detail, "Reviewed contracts are switched off.");
+	};
+	for request in [&source(), &files] {
+		disabled(off.create_contract(id, request, &random()).await.unwrap_err());
+		disabled(off.publish_contract_version(id, &cid, request, &random()).await.unwrap_err());
+	}
+	guild.settings.push(("GUILD_REVIEWED_CONTRACTS", "true".into()));
+	guild.add().await?;
+	let on = client(&guild.replicas[1].url, "dev-person-alice");
+	assert!(on.list_built_in_contracts().await?.items.iter().any(|c| c.key == KEY));
+	let custom = on.create_contract(id, &files, &random()).await?;
+	on.publish_contract_version(id, &custom.id, &files, &random()).await?;
+	let next = on.publish_contract_version(id, &cid, &source(), &random()).await?;
+	assert_eq!(next.number, 2);
+	on.approve_contract(id, &cid, 2, &team(&o, &next).await?).await?;
+	let input = serde_json::from_value(json!({"needs":{"goal":"Keep the last entry","ask_before_merge":false}}))?;
+	let key = random();
+	let root = on.start_contract(id, &cid, &input, &key).await?;
+	assert_eq!(off.start_contract(id, &cid, &input, &key).await?, root);
+	disabled(off.start_contract(id, &cid, &input, &random()).await.unwrap_err());
+	disabled(off.start_contract(id, &custom.id, &input, &random()).await.unwrap_err());
+	let run = Run { o: &o, root: root.id };
+	let challenge = run.plan().await?;
+	run.send(&challenge, submit(json!({"approved":true}))).await?;
+	run.open([3]).await?;
+	follows(&o, &run.root).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn catalog_links_both_versions() -> Outcome {
 	let (guild, o) = setup(2).await?;
 	let catalog = o.person.list_built_in_contracts().await?;
