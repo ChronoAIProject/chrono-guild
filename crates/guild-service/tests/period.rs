@@ -303,7 +303,7 @@ async fn a_question_to_an_agent_counts_like_a_run() -> Outcome {
 
 	// What the answer cost counts too, and stops nobody by itself.
 	let usage = Some(Usage { spend_micros: 100, ..Default::default() });
-	let answer = AnswerAsk { answer: Answer::Question { text: "So".into() }, usage };
+	let answer = AnswerAsk { answer: Answer::Question { text: "So".into(), note: None }, usage };
 	office.worker(1).answer_ask(id, &asked.id, &answer, &random()).await?;
 	assert_eq!(read(&office, &item).await?.status, Status::Working);
 	let reasons: Vec<_> = told(&office).await?.into_iter().map(|limit| limit.reason).collect();

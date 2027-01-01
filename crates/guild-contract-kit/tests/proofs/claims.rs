@@ -1102,13 +1102,15 @@ proof fn failed_trial(values: Vec<Val>, flags: Vec<Val>, merge: Vec<Order>, tria
 }
 
 proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Vec<Order>, pair: Vec<Order>,
-	safety: Vec<Order>, repeat: Vec<Order>, merge: Vec<Order>, empty: Vec<Order>) -> (cases: (Trace, Trace, Trace, Trace))
+	safety: Vec<Order>, repeat: Vec<Order>, merge: Vec<Order>, empty: Vec<Order>,
+	concurrent: Vec<Order>) -> (cases: (Trace, Trace, Trace, Trace))
 	requires values.len() == 0, flags@ == seq![Val::Flag(false)], empty.len() == 0,
 		draft.len() == 1, job(draft@[0], ids(true).make),
 		triple@ == check_orders(subject(), Some(Step(5)), Step(8), Step(9)),
 		pair@ == review_orders(subject(), (Step(6), Role(2)), (Step(15), Role(5))),
 		safety@ == seq![Order::Check { step: Step(7), of: subject() }],
 		repeat@ == seq![Order::Check { step: Step(17), of: subject() }, safety@[0]],
+		concurrent.len() == 2, uses(ids(true), concurrent@[0], subject()), concurrent@[1] == repeat@[0],
 		merge.len() == 1, uses(ids(true), merge@[0], subject()),
 	ensures
 		claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.0, 7),
@@ -1163,6 +1165,24 @@ proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Ve
 	}
 	assert(permission(m, d, r, 7, s));
 	assert(!permission(m, d, red, 7, s));
+
+	let together = Model {
+		excludes: |a: Role, b: Role| (m.excludes)(a, b) && !(a == Role(5) && b == Role(2)),
+		..m
+	};
+	let open = Trace { t: r.t.update(7, turn(Phase::Merging(s), 3, concurrent)), ..r };
+	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(together, r, j) && #[trigger] edge(m, open, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+	}
+	assert(history(together, r) && history(m, open));
+	assert(!claim_reviewed_all_required(together, d, r, 7));
+	assert(sent(open.t, 8)[8] == repeat@[0]);
+	assert(!current_pass(m, open, 7, Step(17), s, 8)) by {
+		assert forall|j: int| 0 <= j < 7 implies (#[trigger] open.e[j]).order.0 != 9 by {
+			assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+		}
+	}
+	assert(!claim_reviewed_all_required(m, d, open, 7));
 
 	let repeated = Trace {
 		t: r.t.update(6, turn(Phase::Weighing(s), 3, repeat)),
@@ -1362,6 +1382,11 @@ pub fn reviewed_examples() -> usize {
 	after.push(OrderNo(1));
 	let mut merge = Vec::new();
 	merge.push(Order::Work { step: Step(4), role: Role(4), after });
+	let mut concurrent = Vec::new();
+	let mut dependency = Vec::new();
+	dependency.push(OrderNo(1));
+	concurrent.push(Order::Work { step: Step(4), role: Role(4), after: dependency });
+	concurrent.push(Order::Check { step: Step(17), of: OrderNo(1) });
 	let (_, checks) = crate::reviewed::check_batch(OrderNo(1), 1, None, Step(10), Step(16));
 	let mut trial = Vec::new();
 	trial.push(Order::Review { step: Step(11), role: Role(2), of: OrderNo(1) });
@@ -1423,7 +1448,8 @@ pub fn reviewed_examples() -> usize {
 		judged(values, consent, disabled, draft, triple, pair, risks, judge, merge, empty);
 		plans(values, flags, plan, challenge, build, empty, fresh, fix);
 		failed_trial(values, flags, merge, trial, fix, missing);
-		merged(values, flags, draft, triple, pair, safety, repeat, merge, empty);
+		assert(dependency@ =~= after@);
+		merged(values, flags, draft, triple, pair, safety, repeat, merge, empty, concurrent);
 		tried(values, flags, merge, checks, trial, done, empty);
 	}
 	triple.len()

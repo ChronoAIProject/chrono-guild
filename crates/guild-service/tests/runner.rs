@@ -1368,7 +1368,7 @@ async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
 	for n in 0..5 {
 		let long = |word: &str| format!("{word} {n} {}", "x".repeat(15_000));
 		let ask = ask(contact.clone(), long("question")).await?.id;
-		let answer = AnswerAsk { answer: Answer::Question { text: long("answer") }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: long("answer"), note: None }, usage: None };
 		bob.answer_ask(me, &ask, &answer, &random()).await?;
 	}
 	let (earlier, note) = knows(0, "last").await?;
@@ -4472,7 +4472,7 @@ async fn the_coordinator_reads_the_team_and_all_work_before_it_answers() -> Outc
 		let done = until("the coordinator answers", 30, async || {
 			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
 		});
-		let Some(Answer::Question { text }) = done.await?.answer else { return Err("no answer".into()) };
+		let Some(Answer::Question { text, .. }) = done.await?.answer else { return Err("no answer".into()) };
 		Ok(serde_json::from_str(&text)?)
 	};
 	let team = ask("overview").await?;
@@ -4581,7 +4581,7 @@ async fn a_lead_answers_for_a_person_or_tells_them_what_it_knows() -> Outcome {
 		});
 		let passed = passed.await?;
 		assert_eq!((passed.pass_note.as_deref(), passed.meant_for.as_ref()), (Some(note), Some(&bob)));
-		let answer = AnswerAsk { answer: Answer::Question { text: "Large".into() }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: "Large".into(), note: None }, usage: None };
 		client(&setup.guild.url, "dev-person-bob").answer_ask(me, &passed.id, &answer, &random()).await?;
 		let done = setup.reach(&item.id, Status::Completed, 60).await?;
 
@@ -4843,7 +4843,7 @@ async fn an_answer_ends_when_nobody_waits_for_it_any_more() -> Outcome {
 	setup.has_every_event().await?;
 	seconds(2).await;
 	assert!(grows(&beat(3)).await);
-	let theirs = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+	let theirs = AnswerAsk { answer: Answer::Question { text: "Yes".into(), note: None }, usage: None };
 	bob.answer_ask(me, &fourth.id, &theirs, &random()).await?;
 	assert_eq!(ends(3, &fourth).await?.answered_by, Some(contact));
 

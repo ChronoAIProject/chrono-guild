@@ -164,7 +164,7 @@ async fn write_everything(guild: &Guild, office: &Office) -> Outcome {
 		extensions: Default::default(),
 	};
 	let ask = holding.create_ask(id, &item.id, &question, &random()).await?;
-	let answer = AnswerAsk { answer: Answer::Question { text: text("answer") }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: text("answer"), note: None }, usage: None };
 	office.worker(1).answer_ask(id, &ask.id, &answer, &random()).await?;
 	let artifact = |name: &str| NewArtifact {
 		name: text(name),

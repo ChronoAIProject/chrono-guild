@@ -1550,6 +1550,25 @@ impl Cx<'_> {
 			(doc.item.returns, limits.max_returns, StopReason::Returns)
 		};
 		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
+			if let Some(link) = &doc.item.step
+				&& self.delegated_step(link).await?
+			{
+				let failure = match (&doc.item.run_id, cause) {
+					(Some(id), Cause::RetryableFailure) => self.run(id).await?.run.failure.clone(),
+					_ => None,
+				};
+				doc.item.failure = failure.or_else(|| {
+					Some(Failure {
+						code: word(reason),
+						message: if cause == Cause::LeaseExpired {
+							"The runner stopped answering.".into()
+						} else {
+							limit_note(reason, None)
+						},
+					})
+				});
+				return self.go(doc, Cause::PermanentFailure, note).await;
+			}
 			let mut detail = note;
 			if let (Some(step), Some(id)) = (&doc.item.step, &doc.item.run_id) {
 				let why = match cause {
@@ -1922,7 +1941,7 @@ pub async fn create_checked(
 	}
 	let mut item = boxed(|| cx.settled_item(&who, &id)).await?;
 	if cx.call().operation.id == "createWorkItem" {
-		item.notes = cx.review_notes(&item, &targets).await?;
+		item.notes = cx.review_notes(&who, &item, &targets).await?;
 	}
 	Reply::json(201, &item)
 }
@@ -1979,9 +1998,12 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let visible = cx.may_see(&who, &doc).await?;
 	let mut item = cx.shown(&who, doc).await?;
 	if visible {
+		if item.contract.as_ref().is_some_and(|r| r.state == guild_contract::contracts::ContractRunState::Stopped) {
+			item.result = boxed(|| crate::contracts::graph::stopped_result(cx, &who, &item)).await?;
+		}
 		let there = Query::default().is("item", item.id.as_str());
 		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
-		item.reviews = cx.reviews([&item.id], None).await?.remove(&item.id);
+		item.reviews = cx.reviews(&who, [&item.id]).await?.remove(&item.id);
 	}
 	Reply::json(200, &item)
 }
@@ -2548,7 +2570,7 @@ async fn briefing(
 	}
 	let blockers = doc.item.blocked_by.iter().cloned().collect();
 	visible.extend(cx.visible_among(who, blockers).await?);
-	let reviews = cx.reviews(&visible, None).await?;
+	let reviews = cx.reviews(who, &visible).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;

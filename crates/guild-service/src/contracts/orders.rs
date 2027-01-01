@@ -59,7 +59,7 @@ fn subject(q: OrderNo, result: &Submission, expected: &[ExpectedValue]) -> Resul
 
 // Older outlines could declare more than one commit. The digest still
 // identifies the result, even if there is no single revision to check.
-fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
+pub(super) fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
 	let values = result.output.as_ref().and_then(|v| v.get("values"));
 	let mut ids =
 		expected.iter().filter(|e| e.kind == ValueType::Commit).filter_map(|e| values?.get(&e.name)?.as_str());
@@ -425,6 +425,7 @@ impl ContractRunDoc {
 			Some(name) => format!("/checks/{name}"),
 			None => format!("/roles/{}", step.role.as_ref().ok_or_else(invalid)?),
 		};
+		super::binding(outline, step, &assignee, &field)?;
 		if !self.events.is_empty() {
 			eligible(
 				cx,

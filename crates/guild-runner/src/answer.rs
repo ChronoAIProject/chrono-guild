@@ -240,7 +240,7 @@ async fn decide(
 			Some(Decision::PassOn(why)) => return Ok(Err(why)),
 			_ if matches!(kind, AskKind::Question | AskKind::Overview) && !last.trim().is_empty() => {
 				let text = secrets::remove(last.trim()).chars().take(8000).collect();
-				return Ok(Ok(Answer::Question { text }));
+				return Ok(Ok(Answer::Question { text, note: None }));
 			}
 			_ if reminded => return Err("the agent gave no answer".into()),
 			_ => {

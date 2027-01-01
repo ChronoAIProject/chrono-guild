@@ -1,5 +1,7 @@
 //! An administrator removes a person from a workspace, or a workspace with its last person.
 
+#[path = "contract_fixture/reviewed_setup.rs"]
+mod reviewed_setup;
 mod support;
 #[path = "contract_fixture/workflow.rs"]
 mod workflow;
@@ -210,7 +212,7 @@ async fn write(office: &Office, bob: &Client) -> Outcome<[WorkItemId; 2]> {
 			extensions: bag(THEIRS),
 		};
 		let ask = holding.create_ask(id, &item.id, &question, &random()).await?;
-		let answer = AnswerAsk { answer: Answer::Question { text: said(OTHERS, "answer") }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: said(OTHERS, "answer"), note: None }, usage: None };
 		bob.answer_ask(id, &ask.id, &answer, &random()).await?;
 		let artifact = NewArtifact {
 			name: said(THEIRS, "file"),
@@ -334,7 +336,7 @@ async fn answer(office: &Office, (agent, his): &(AgentId, Client)) -> Outcome {
 		extensions: Default::default(),
 	};
 	let ask = hers.during(&run).create_ask(id, &item.id, &question, &random()).await?;
-	answer(alice, &ask, Answer::Question { text: said(THEIRS, "this one") }).await?;
+	answer(alice, &ask, Answer::Question { text: said(THEIRS, "this one"), note: None }).await?;
 	let url = Some(format!("https://example.com/{THEIRS}/grant"));
 	let until = WaitFor::Authorization { reason: said(THEIRS, "a key"), url };
 	hers.pause_run(&run, &Pause { until, continuation: None, usage: None }, &random()).await?;
@@ -373,7 +375,10 @@ async fn pass_on(office: &Office, bob: &Client, (agent, his): &(AgentId, Client)
 			let passed = passes.pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
 			assert_eq!((passed.state, passed.pass_note), (state, pass.note));
 			if state == AskState::Open {
-				let answer = AnswerAsk { answer: Answer::Question { text: said(THEIRS, "all is well") }, usage: None };
+				let answer = AnswerAsk {
+					answer: Answer::Question { text: said(THEIRS, "all is well"), note: None },
+					usage: None,
+				};
 				alice.answer_ask(id, &ask.id, &answer, &random()).await?;
 			}
 		}
@@ -513,7 +518,7 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 		extensions: Default::default(),
 	};
 	let ask = office.worker(0).during(&run).create_ask(id, &task, &question, &random()).await?;
-	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "This one".into() });
+	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "This one".into(), note: None });
 	let entry = serde_json::to_vec(&answer.confirmed(ConfirmedBy::PrivateChat, "chat-7f3a"))?;
 	let token = format!("dev-answer-{}.alice", URL_SAFE_NO_PAD.encode(entry));
 	client(&guild.url, &token).send_confirmed(&answer, &random()).await?;
@@ -1974,5 +1979,53 @@ async fn a_sealed_check_report_disappears_from_the_item_graph_and_history() -> O
 	done(&admin, &job.id).await?;
 	read(&other, false).await?;
 	assert!(holding(&guild, text).await?.is_empty());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn erasure_clears_the_plan_note_its_copy_and_open_points() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let o = Office::open_as([person(&guild, "alice"), client(&guild.url, "dev-service-svc")], Delivery::Stream, 5, 2)
+		.await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, mut approval) = reviewed_setup::reviewed(&guild, &o).await?;
+	let member = p.put_member(id, "bob", &PutMember::new("Approver", Role::Member)).await?;
+	approval.roles.insert("approver".into(), Assignee::Member(member.id));
+	let root = reviewed_setup::begin(&o, &cid, &approval, true, true).await?;
+	for (n, values) in [(4, json!({})), (1, json!({"approved":true}))] {
+		let worker = o.worker(n);
+		let step = workflow::children(&o, &root.id).await?.pop().unwrap();
+		let held = Held::from(&worker.claim_work_item(id, &step.id, &claim(None), &random()).await?);
+		let submit = serde_json::from_value(json!({"result":{"summary":"Plan","output":{"values":values}}}))?;
+		worker.submit_run(&held, &submit, &random()).await?;
+	}
+	let vote = workflow::children(&o, &root.id).await?.pop().unwrap();
+	let ask = p.list_asks(id, &AskQuery { work_item_id: Some(vote.id), ..Default::default() }).await?.items.remove(0);
+	let note = said(THEIRS, "revise this plan");
+	let answer =
+		AnswerAsk { answer: Answer::Question { text: "Plan again".into(), note: Some(note.clone()) }, usage: None };
+	person(&guild, "bob").answer_ask(id, &ask.id, &answer, &random()).await?;
+	let plan = workflow::children(&o, &root.id).await?.pop().unwrap();
+	assert!(plan.goal.contains(&note));
+	let planner = o.worker(4);
+	let held = Held::from(&planner.claim_work_item(id, &plan.id, &claim(None), &random()).await?);
+	let failure = Failure { code: "stuck".into(), message: "No plan".into() };
+	planner.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	assert!(p.get_work_item(id, &root.key).await?.result.is_some());
+	assert!(holding(&guild, &note).await?.iter().any(|kind| kind == "asks"));
+	let data = guild.data().await?;
+	for name in data.list_collection_names().await? {
+		let mut docs = data.collection::<Document>(&name).find(doc! {}).await?;
+		while docs.advance().await? {
+			assert!(!holds(docs.current().as_bytes(), &note), "{name}");
+		}
+	}
+	p.remove_member(id, "bob").await?;
+	let admin = person(&guild, "root");
+	let job = admin.create_erasure(&CreateErasure { erase_text: true, ..erase(&o, "bob") }, &random()).await?;
+	guild.age_erasure(&job.id).await?;
+	done(&admin, &job.id).await?;
+	assert!(p.get_work_item(id, &root.key).await?.result.is_none());
+	assert!(holding(&guild, &note).await?.is_empty());
 	guild.clean().await
 }

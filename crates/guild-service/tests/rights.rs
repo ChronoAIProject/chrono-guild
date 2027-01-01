@@ -596,7 +596,7 @@ async fn an_answer_that_had_begun_ends_with_the_runs_of_the_agent() -> Outcome {
 		asked.push((agent, cara.create_ask(id, &item, &question(Party::Agent(agent.id.clone())), &random()).await?));
 	}
 	let answer = async |(agent, ask): &(&Agent, Ask)| {
-		let answer = AnswerAsk { answer: Answer::Question { text: "Left".into() }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: "Left".into(), note: None }, usage: None };
 		setup.runtime.as_agent(&agent.id).answer_ask_at(id, &ask.id, ask.revision, &answer, &random()).await
 	};
 	for agent in [&house, &his] {

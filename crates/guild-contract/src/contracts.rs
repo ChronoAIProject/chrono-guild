@@ -622,6 +622,9 @@ pub enum Evidence {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
 		report: Option<String>,
+		/// Why a successful exit did not pass a required report check.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		run_id: Option<RunId>,

@@ -202,6 +202,12 @@ fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 }
 
 #[test]
+fn plan_feedback_leaves_the_choice_unchanged() {
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again"}}));
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again","note":"Include a test"}}));
+}
+
+#[test]
 fn person_required_reads_old_answers_and_preserves_the_page_hint() {
 	let mut problem = json!({
 		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",
@@ -514,6 +520,7 @@ fn work_items_and_questions_keep_their_old_shape() {
 
 #[test]
 fn reviews_and_notes_allow_older_and_newer_answers() {
+	wire::<ItemReview>(json!({"kind":"work_item","work_item_id":ITEM,"since":AT,"open":true,"status":"queued"}));
 	let schema = schema_for!(WorkItem).to_value();
 	let mut item = sample(&schema, &schema, false);
 	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});

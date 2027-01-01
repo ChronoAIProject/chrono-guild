@@ -30,7 +30,7 @@
     {"number":7,"name":"Read","kind":"review","role":"reader"},
     {"number":8,"name":"Break","kind":"review","role":"breaker"},
     {"number":9,"name":"Repair","kind":"work","role":"builder","gives":[{"name":"commit","type":"commit","required":true}]},
-    {"number":10,"name":"Check the risks","kind":"check","run":"safe"},
+    {"number":10,"name":"Check the risks","kind":"check","run":"safe","report":true},
     {"number":11,"name":"Merge this change? No ends the run.","kind":"decide","role":"approver","options":["No","Yes"],"release":"Yes"},
     {"number":12,"name":"Merge","kind":"work","role":"merger","gives":[{"name":"commit","type":"commit","required":true}]},
     {"number":13,"name":"Full","kind":"check","run":"full"},
@@ -39,7 +39,7 @@
     {"number":16,"name":"The run stops here. Who takes over the rest?","kind":"decide","role":"approver","options":["Nobody","I take over"]},
     {"number":17,"name":"Shall we build this plan?","kind":"decide","role":"approver","options":["Stop","Build it","Plan again"],"release":"Build it"},
     {"number":18,"name":"May this commit be merged despite the risk?","kind":"review","role":"judge"},
-    {"number":19,"name":"Check that no data can be deleted","kind":"check","run":"keeps_data"}
+    {"number":19,"name":"Check that no data can be deleted","kind":"check","run":"keeps_data","report":true}
   ],
   "states":[
     {"number":1,"name":"Planning","steps":[1],"next":[{"to":2},{"to":13},{"to":15}]},

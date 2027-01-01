@@ -358,6 +358,21 @@ fn fixed_reviewers<'a>(
 	Ok(fixed)
 }
 
+fn in_phase(outline: &Outline, step: &StepOutline, phase: &str) -> bool {
+	outline.states.iter().any(|state| state.steps.contains(&step.number) && outline.library_phase(state) == Some(phase))
+}
+
+fn binding(outline: &Outline, step: &StepOutline, assignee: &Assignee, field: &str) -> Result<(), Fault> {
+	if step.kind == StepKind::Decide && !matches!(assignee, Assignee::Member(_)) {
+		return Err(Fault::field(field, "choose a person to answer this question"));
+	}
+	if in_phase(outline, step, "Judging") && (step.kind != StepKind::Review || !matches!(assignee, Assignee::Agent(_)))
+	{
+		return Err(Fault::field(field, "choose one named agent to judge this result"));
+	}
+	Ok(())
+}
+
 async fn assignments(
 	cx: &mut Cx<'_>,
 	who: &Who,
@@ -378,9 +393,7 @@ async fn assignments(
 		}
 		let mut values = false;
 		for step in outline.steps.iter().filter(|s| s.role.as_ref() == Some(&role.name)) {
-			if step.kind == StepKind::Decide && !matches!(assignee, Assignee::Member(_)) {
-				return Err(Fault::field(field, "choose a person to answer this question"));
-			}
+			binding(outline, step, assignee, &field)?;
 			values |= step.kind == StepKind::Review || guild_contract::values::requires_values(&step.gives);
 		}
 		orders::available(cx, who, originator, assignee, &field, values, None).await?;

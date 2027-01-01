@@ -51,7 +51,8 @@ pub const CONTRACTS_VERSION: i64 = 1;
 pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
 pub const CONTRACT_RUNS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
-pub const ITEMS_VERSION: i64 = 5;
+pub const ITEMS_VERSION: i64 = 7;
+pub const ITEMS_WITH_TIMING: i64 = 5;
 /// The first version that includes the label marks.
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
@@ -1437,6 +1438,14 @@ docs! {
 		"assignee" => d.item.assignee.as_ref().map(assignee_id),
 		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),
 		"parent" => d.item.parent_id.as_ref().map(|id| id.as_str()),
+		"checks" => d.item.checks_id.as_ref().map(|id| id.as_str()),
+		"check_id" => d.item.checks_id.as_ref().map(|_| d.item.id.as_str()),
+		"check_start" => d.item.checks_id.as_ref().map(|_| d.item.created_at.0.to_string()),
+		"check_end" => d.item.checks_id.as_ref().and(d.item.closed_at).map(|at| at.0.to_string()),
+		"check_role" => d.item.checks_id.as_ref().and(d.role()).map(|_| 1),
+		"submitter" => d.item.checks_id.as_ref().and_then(|_| d.timing.as_ref()?.last_submitter.as_ref()).map(AgentId::as_str),
+		"active_run" => d.item.run_id.as_ref().map(RunId::as_str),
+		"speaking" => d.speaking_departments().map(DepartmentId::as_str).collect::<Vec<_>>(),
 		"root" => [d.item.root_id.as_str()],
 		"department" => d.item.department_id.as_ref().map(|id| id.as_str()),
 		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),

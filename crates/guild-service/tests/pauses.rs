@@ -48,7 +48,7 @@ fn resume(run: Option<&Held>) -> Resume {
 }
 
 fn text(text: &str) -> AnswerAsk {
-	AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None }
+	AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None }
 }
 
 fn close() -> Close {

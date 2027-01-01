@@ -8,8 +8,13 @@ mod decisions;
 #[path = "contract_fixture/repairs.rs"]
 mod repairs;
 #[cfg(guild_builtin = "chrono-harness-engineering-v2")]
+#[path = "contract_fixture/harness_v2.rs"]
+mod harness_v2;
 #[path = "contract_fixture/reviewed.rs"]
 mod reviewed;
+#[path = "contract_fixture/reviewed_setup.rs"]
+mod reviewed_setup;
+use reviewed_setup::register;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use guild_client::contract::{
@@ -27,9 +32,13 @@ use serde_json::{Value, json};
 use support::*;
 
 async fn setup(n: usize) -> Outcome<(Guild, Office)> {
+	with_agents(n, 3).await
+}
+
+async fn with_agents(n: usize, agents: usize) -> Outcome<(Guild, Office)> {
 	let guild = Guild::with(n, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
-	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let office = Office::open_as(callers, Delivery::Stream, agents, 2).await?;
 	Ok((guild, office))
 }
 
@@ -145,18 +154,6 @@ async fn missing_or_changed_modules_cannot_start_a_run() -> Outcome {
 	guild.clean().await
 }
 
-async fn register(office: &Office, n: usize, options: Value) -> Outcome {
-	let mut agent = json!({"name":format!("worker {n}"),"owner":{"type":"person","id":"alice"},
-		"max_concurrent_runs":4,"access":"workspace","supports":["expected_values","commands"],
-		"capabilities":["command:validate"]});
-	agent.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
-	office
-		.runtime
-		.put_agent(&office.workspace.id, &office.runtime_id, &format!("w{n}"), &serde_json::from_value(agent)?)
-		.await?;
-	Ok(())
-}
-
 async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<ContractId> {
 	let (cid, mut approval) = build(guild, office, spec).await?;
 	let id = &office.workspace.id;
@@ -168,6 +165,30 @@ async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<Contrac
 	approval.checks.insert("validate".into(), office.agents[0].id.clone());
 	office.person.approve_contract(id, &cid, 1, &approval).await?;
 	Ok(cid)
+}
+
+async fn next_check_attempt(guild: &Guild, o: &Office, item: &WorkItem) -> Outcome {
+	assert_eq!(item.status, Status::Queued);
+	assert_eq!(item.holds, [Hold::NotBefore]);
+	let delay = match item.attempts {
+		1 => 10_000,
+		2 => 60_000,
+		_ => panic!("unexpected retry"),
+	};
+	let id = &o.workspace.id;
+	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+	guild
+		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", item.id), due, |doc| {
+			assert_eq!(doc["ready_ms"], item.updated_at.0.as_millisecond() + delay);
+			assert_eq!(doc["wake_ms"], doc["ready_ms"]);
+			doc["ready_ms"] = due.as_millisecond().into();
+			doc["wake_ms"] = due.as_millisecond().into();
+		})
+		.await?;
+	until("next check attempt", 20, async || {
+		Ok(o.person.get_work_item(id, item.id.as_str()).await?.holds.is_empty().then_some(()))
+	})
+	.await
 }
 
 async fn take(client: &Client, item: &WorkItem) -> Outcome<Held> {
@@ -215,7 +236,7 @@ async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
 	assert_eq!(asks.len(), 1);
 	let ask = &asks[0];
 	assert!(matches!(&ask.body, AskBody::Question { text, closed: true, .. } if text == &step.goal));
-	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
+	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None };
 	let error = office.person.answer_ask(id, &ask.id, &answer("different"), &random()).await.unwrap_err();
 	let guild_client::Error::Refused(error) = error else { panic!() };
 	assert_eq!(error.problem.errors[0].field, "/answer/text");
@@ -1041,7 +1062,7 @@ async fn a_connected_application_and_an_agent_key_keep_their_own_rights() -> Out
 	write(&office, &children(&office, &root.id).await?[0]).await?;
 	let graph = agent.get_contract_graph(id, &root.id).await?;
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	let close = Close { outcome: CloseAs::Canceled, reason: "No decision".into() };
 	let step = graph.nodes[2].work_item_id.as_ref().unwrap();
 	assert_eq!(

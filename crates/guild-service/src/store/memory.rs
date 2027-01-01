@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use super::{Change, DeserializeOwned, Fault, Found, Query, Row, Scalar, Tables, number, texts};
+use super::{Change, DeserializeOwned, Fault, Found, Query, Row, Tables, number, texts};
 
 #[derive(Clone, Default)]
 pub struct Memory(Arc<Mutex<Stored>>);
@@ -50,22 +50,22 @@ impl MemoryTx {
 		found.take(query.limit.unwrap_or(usize::MAX)).collect()
 	}
 
-	pub fn project<T: DeserializeOwned>(&self, name: &str, query: &Query, fields: &[&str]) -> Result<Vec<T>, Fault> {
+	pub fn project<T: DeserializeOwned>(
+		&self,
+		name: &str,
+		query: &Query,
+		fields: &[&str],
+	) -> Result<Vec<(String, T)>, Fault> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
-		let mut found = Vec::new();
-		for (_, row) in rows.take(query.limit.unwrap_or(usize::MAX)) {
-			let mut data = serde_json::json!({});
-			for (field, value) in &row.index {
-				if fields.contains(field) {
-					data[*field] = match value {
-						Scalar::Int(i) | Scalar::Time(i) => (*i).into(),
-						Scalar::Text(s) => s.clone().into(),
-					};
-				}
-			}
-			found.push(serde_json::from_value(data).map_err(Fault::internal)?);
+		let limit = query.limit.unwrap_or(usize::MAX);
+		let project = |(key, row): (&String, &Row)| row.project(fields).map(|value| (key.clone(), value));
+		if query.newest {
+			let mut found = rows.rev().take(limit).map(project).collect::<Result<Vec<_>, _>>()?;
+			found.reverse();
+			Ok(found)
+		} else {
+			rows.take(limit).map(project).collect()
 		}
-		Ok(found)
 	}
 
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {

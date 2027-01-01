@@ -302,10 +302,14 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
-		if let (AskBody::Question { closed: true, choices, .. }, Answer::Question { text }) = (&ask.ask.body, &answer)
+		if let (AskBody::Question { closed: true, choices, .. }, Answer::Question { text, .. }) =
+			(&ask.ask.body, &answer)
 			&& !choices.contains(text)
 		{
 			return Err(Fault::field("/answer/text", "must be one of the choices"));
+		}
+		if let Answer::Question { text, note: Some(_) } = &answer {
+			self.check_plan_note(&doc.item, &ask.ask.id, text).await?;
 		}
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());

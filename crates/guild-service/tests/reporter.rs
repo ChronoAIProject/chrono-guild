@@ -306,7 +306,7 @@ async fn it_reports_answers_too() -> Outcome {
 	};
 	let ask = alice.create_ask(id, &item.id, &question, &random()).await?;
 	assert_eq!(ask.spend_reporter.as_deref(), Some("costs"));
-	let answer = |usage| AnswerAsk { answer: Answer::Question { text: "So".into() }, usage };
+	let answer = |usage| AnswerAsk { answer: Answer::Question { text: "So".into(), note: None }, usage };
 	let worker = desk.office.worker(1);
 	assert_eq!(
 		code(worker.answer_ask(id, &ask.id, &answer(spent(4)), &random()).await),

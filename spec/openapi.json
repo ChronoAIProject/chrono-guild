@@ -14127,6 +14127,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20000
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional feedback for the next plan. The exact choice stays in text.",
+                "maxLength": 2000
               }
             },
             "required": [
@@ -19315,7 +19323,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "Up to 20 recent open or answered reviews, oldest first. Only in `getWorkItem`. An empty list means\nno reviews. Guild omits the field if the caller cannot read the asks or the workspace still has\nolder asks to rebuild. In briefings a shared read can also leave out rounds or whole lists.",
+            "description": "Up to 20 recent visible reviews from asks and checking work, oldest first. Only in `getWorkItem`.\nGuild checks visibility after limiting each read. In briefings all items share those reads, so\nrounds or whole lists can be missing. Guild omits the field when the caller cannot read the asks,\nolder asks or work items still need a rebuild, or a read reaches its count or byte limit without\na visible match. Only an empty list means no visible reviews.",
             "maxItems": 20
           },
           "notes": {
@@ -19859,7 +19867,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who has the review now, or had it when it ended."
+            "description": "For an ask, its recipient. For a separate check, the active run holder. Without an active run,\nGuild names the submitting agent if known and the check is `in_review` or `completed`.\nOtherwise it names the assignee, if any."
           },
           "since": {
             "$ref": "#/components/schemas/Timestamp",
@@ -19933,9 +19941,10 @@
       "ReviewKind": {
         "type": "string",
         "enum": [
-          "ask"
+          "ask",
+          "work_item"
         ],
-        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission. This list can grow in v1."
+        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission.\nFor `work_item`, the reviewer has separate work. Guild does not know which submission\nthey read, and the result is text, so the review has no `run_id`, `round` or `verdict`. This list can grow in v1."
       },
       "Note": {
         "type": "object",
@@ -21595,7 +21604,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "Up to 20 recent open or answered reviews per item, oldest first. All items share one read, so a list\nmay show only the newest rounds. Guild omits the field if the caller cannot read the asks, if the\nread reaches its count or byte limit without finding a review for this item, or if the workspace\nstill has older asks to rebuild. Only an empty list means no reviews.",
+            "description": "Up to 20 recent visible reviews per item, oldest first. All items share one read of asks and one\nof checking work. A list may show only the newest rounds. Guild omits the field if the caller\ncannot read the asks, if either read reaches its count or byte limit without a visible match\nfor this item, or if the workspace still has older asks or work items to rebuild.\nOnly an empty list means no visible reviews.",
             "maxItems": 20
           },
           "closed": {
@@ -28409,6 +28418,13 @@
                 ],
                 "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
                 "x-max-bytes": 2048
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why a successful exit did not pass a required report check."
               },
               "passed": {
                 "type": "boolean"
