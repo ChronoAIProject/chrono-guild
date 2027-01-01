@@ -691,7 +691,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let files = |text: &str| CreateContract::Source {
 		outline: json!({
 			"name":text, "limits":{"steps":2,"at_once":1,"days":1},
-			"reviewed":{"replans":2,"repairs":3,"vote_input":text},
+			"reviewed":{
+				"replans":2,"repairs":3,"vote_input":text,
+				"plan_input":text,"delegate_input":text,"replan_choice":text
+			},
 			"needs":[{"name":"value","type":"choice","about":text,"required":true,"choices":[text]}],
 			"roles":[{"name":"role","about":text}],"commands":["lint"],
 			"steps":[
@@ -707,7 +710,9 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	guild.build_contract(id, &contract.id).await?;
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(version.outline.states[0].phase.as_deref(), Some("Building"));
-	assert_eq!(version.outline.reviewed.as_ref().unwrap().vote_input, THEIRS);
+	let reviewed = version.outline.reviewed.as_ref().unwrap();
+	assert_eq!(reviewed.vote_input, THEIRS);
+	assert_eq!(reviewed.replan_choice.as_deref(), Some(THEIRS));
 	let wanted = ApproveContract {
 		hash: version.hash.clone(),
 		roles: [("role".into(), Assignee::Member(office.workspace.escalation_contact.clone()))].into(),
