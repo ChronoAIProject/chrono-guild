@@ -137,7 +137,9 @@ A person can answer an ask in their private chat. NyxID's server sees the confir
 
 NyxID can let a signed-in person approve [one exact set-up request](../security.md#one-request-approved-on-a-page). Keep the bytes on the server. Show the operation, workspace, target, current revision where required, and the complete effect of the body. For a public runtime include its name, visibility, principal and push address. Show every scope of a connection and every change to a department. Sign only after the person approves what they saw.
 
-Offer only operations that every server marks with `x-guild-request` in [OpenAPI](../openapi.json). For the following requests, also check what the person will approve.
+Offer only operations that every server marks with `x-guild-request` in [OpenAPI](../openapi.json). Offer `limits` in `updateWorkspace` only when every replica reports `1.2.0` or later in [`X-Guild-Version`](../http.md#which-version-answers). A `1.1.0` replica already marks `updateWorkspace` but refuses `limits` with `person_required`.
+
+For the following requests, also check what the person will approve.
 
 - For `updateWorkspace`, show each proposed limit beside the value that applies now, the stored value or its [default](../reference/limits.md). Send only numbers in `limits`. Keep or lower each ceiling and keep or lengthen `period_seconds`. The same request can appoint or remove the coordinator. Show who that is and say that the coordinator and its runtime can read all work in the workspace. For an appointment, send `coordinator_reads_all` set to true
 - For `createTrigger` and `updateTrigger`, show the whole schedule, including the times, time zone, template, originator and who pays. Read the existing trigger before an update. Both the saved and the resulting trigger must be schedules

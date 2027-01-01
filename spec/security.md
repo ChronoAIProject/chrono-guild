@@ -147,7 +147,9 @@ The [token](integrations/nyxid.md#approval-on-a-page) has this one entry.
 ]
 ```
 
-On `person_required`, look for `approvable_on_page`. When it is true, read the operation's description in [OpenAPI](openapi.json) before preparing the request. False means the operation has no page approval or the approved request went beyond what a page can approve. Older servers omit the field. Use `x-guild-request` and the description there. Wait until every server supports the change you want to make.
+On `person_required`, look for `approvable_on_page`. When it is true, read the operation's description in [OpenAPI](openapi.json) before preparing the request. False means the operation has no page approval or the approved request went beyond what a page can approve. Older servers omit the field. Use `x-guild-request` and the description there.
+
+Ask for approval of `limits` in `updateWorkspace` only when every replica reports `1.2.0` or later in [`X-Guild-Version`](http.md#which-version-answers). A `1.1.0` replica marks `updateWorkspace` with `x-guild-request` but refuses `limits` with `person_required`.
 
 | Operation | What a page can approve |
 | --- | --- |
@@ -179,7 +181,7 @@ Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each appr
 
 Here the workspace is at revision 1 and three agents have registered. The person's own agent prepares four requests. Show all four on one page for one approval, then send them in order, each with its own token. Send each `body` exactly as shown, from its opening brace to its closing brace.
 
-Put the coordinator and the limits in the same request. Two changes approved for the same workspace revision would leave the second one out of date. The last request opens work every day at 08:00 UTC.
+Put the coordinator and the limits in the same request. Two changes approved for the same workspace revision would leave the second one out of date. The last request schedules work daily at 08:00 UTC.
 
 ```json
 [
