@@ -83,13 +83,10 @@ fn finding(
 		let values = result.output.as_ref().and_then(|o| o.get("values"));
 		if step.kind == StepKind::Check
 			&& let Some(values) = values
+			&& let Some(exit) = values["exit_code"].as_u64()
 		{
-			if values["timed_out"] == true {
-				line.push_str(" Timed out.");
-			}
-			if let Some(exit) = values["exit_code"].as_u64() {
-				line.push_str(&format!(" Exit code {exit}."));
-			}
+			line.push(' ');
+			line.push_str(&exit_description(values["timed_out"] == true, exit));
 		}
 		let report = values.filter(|_| step.kind == StepKind::Check).and_then(report).filter(|s| !s.trim().is_empty());
 		reported = report.is_some();

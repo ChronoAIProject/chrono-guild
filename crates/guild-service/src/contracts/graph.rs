@@ -1,4 +1,8 @@
-use super::{orders::step_of, runs::invalid, turn};
+use super::{
+	orders::{exit_description, step_of},
+	runs::invalid,
+	turn,
+};
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
@@ -175,34 +179,34 @@ fn evidence(
 				.unwrap_or_default();
 			(NodeOutcome::Done, Evidence::Work { values, run_id, by })
 		}
-		What::Checked { passed, .. } => (
-			if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed },
-			Evidence::Check {
+		What::Checked { passed, .. } => {
+			let timed_out = values["timed_out"] == true;
+			let exit = values["exit_code"].as_u64()?;
+			let report = super::orders::report(values);
+			let reason = (step.report && !passed && report.is_none_or(|s| s.trim().is_empty())).then(|| {
+				if timed_out || exit != 0 {
+					format!("{} Reason: no report.", exit_description(timed_out, exit))
+				} else {
+					"no report".into()
+				}
+			});
+			let check = Evidence::Check {
 				command: step.run.clone()?,
 				argv_sha256: values["argv_sha256"].as_str().map(str::to_owned),
 				output_bytes: values["output_bytes"].as_u64(),
-				timed_out: values["timed_out"].as_bool().unwrap_or(false),
-				exit_code: values["exit_code"].as_u64()?.try_into().ok()?,
+				timed_out,
+				exit_code: exit.try_into().ok()?,
 				duration_ms: values["duration_ms"].as_u64()?,
 				output_sha256: values["output_sha256"].as_str()?.to_owned(),
 				commit: values["commit"].as_str().map(str::to_owned),
-				report: super::orders::report(values).map(str::to_owned),
-				reason: (step.report && !passed && super::orders::report(values).is_none_or(|s| s.trim().is_empty()))
-					.then(|| {
-						let timeout = values["timed_out"] == true;
-						let exit = values["exit_code"].as_u64().unwrap_or_default();
-						if timeout || exit != 0 {
-							let prefix = if timeout { "Timed out. " } else { "" };
-							format!("{prefix}Exit code {exit}. Reason: no report.")
-						} else {
-							"no report".into()
-						}
-					}),
+				report: report.map(str::to_owned),
+				reason,
 				passed: *passed,
 				run_id,
 				by,
-			},
-		),
+			};
+			(if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed }, check)
+		}
 		What::Reviewed { approved, .. } => {
 			let text = values["findings"].as_str().unwrap_or(&result?.summary);
 			let mut chars = text.chars();
@@ -318,9 +322,7 @@ fn open_point(
 					json!({"reason":"changes requested","findings":findings,"cut":cut})
 				}
 				Evidence::Check { reason, report, timed_out, exit_code, .. } => {
-					let reason = reason.unwrap_or_else(|| {
-						if timed_out { "timed out".into() } else { format!("exit code {exit_code}") }
-					});
+					let reason = reason.unwrap_or_else(|| exit_description(timed_out, exit_code.into()));
 					let mut point = json!({"reason":reason});
 					if let Some(report) = report {
 						point["report"] = json!(report);

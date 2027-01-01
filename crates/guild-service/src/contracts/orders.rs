@@ -229,6 +229,11 @@ pub(super) fn report(values: &Value) -> Option<&str> {
 	values["report"].as_str().filter(|s| s.len() <= MAX_CHECK_REPORT_BYTES)
 }
 
+pub(super) fn exit_description(timed_out: bool, code: u64) -> String {
+	let timeout = if timed_out { "Timed out. " } else { "" };
+	format!("{timeout}Exit code {code}.")
+}
+
 impl ContractRunDoc {
 	pub(super) async fn result(&self, cx: &mut Cx<'_>, q: OrderNo) -> Result<(ItemDoc, NodeSubject), Fault> {
 		let saved = self.steps.get(q.0.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
