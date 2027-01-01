@@ -19308,7 +19308,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "The newest 20 visible reviews, oldest first. Includes open or answered asks and work items that\ncheck this one. Only in `getWorkItem` when the caller can read the asks. An empty list means no\nvisible reviews. An absent field says nothing about them.",
+            "description": "Up to 20 recent visible reviews from asks and checking work, oldest first. Only in `getWorkItem`. An empty list means\nno reviews. Guild omits the field if the caller cannot read the asks or the workspace still has\nolder asks to rebuild. In briefings a shared read can also leave out rounds or whole lists.",
             "maxItems": 20
           },
           "notes": {
@@ -21589,7 +21589,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "As in `getWorkItem`, the newest 20 visible reviews, oldest first. Absent when the caller\ncannot read the asks. An empty list means no visible reviews.",
+            "description": "Up to 20 recent visible reviews from asks and checking work per item, oldest first. All items share one read, so a list\nmay show only the newest rounds. Guild omits the field if the caller cannot read the asks, if the\nread reaches its count or byte limit without finding a review for this item, or if the workspace\nstill has older asks to rebuild. Only an empty list means no visible reviews.",
             "maxItems": 20
           },
           "closed": {

@@ -6,7 +6,7 @@ use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, 
 
 use crate::{
 	boxed::boxed,
-	cx::{Cx, Who},
+	cx::{Cx, ENOUGH_BYTES, Who},
 	docs::*,
 	fault::{Fault, refuse},
 	leaders::is_up,
@@ -73,22 +73,44 @@ impl Cx<'_> {
 		&mut self,
 		who: &Who,
 		items: impl IntoIterator<Item = &'a WorkItemId>,
-		open_to: Option<(&Party, bool)>,
+		open_to: Option<(&Party, &BTreeMap<WorkItemId, (String, Status)>)>,
 	) -> Result<BTreeMap<WorkItemId, Vec<ItemReview>>, Fault> {
 		let mut reviews: BTreeMap<_, Vec<_>> = items.into_iter().map(|id| (id.clone(), vec![])).collect();
 		if reviews.is_empty() {
 			return Ok(reviews);
 		}
 		let limit = (reviews.len() * REVIEWS_PER_ITEM).min(200);
-		let ids = || reviews.keys().map(WorkItemId::as_str);
-		let mut asks = Query::default().one_of("review", ids()).newest(limit);
-		let mut checks = Query::default().one_of("checks", ids()).newest(limit);
-		let include_asks = if let Some((reviewer, in_review)) = open_to {
-			asks = asks.is("open_to", party_id(reviewer));
-			checks = checks.is("open", 1).is("assignee", party_id(reviewer));
-			in_review
+		let mut checks = Query::default().one_of("checks", reviews.keys().map(WorkItemId::as_str)).newest(limit);
+		let asks = if let Some((who, targets)) = open_to {
+			checks = checks.is("open", 1).is("assignee", party_id(who));
+			let reviews: BTreeSet<_> =
+				targets.iter().filter_map(|(id, (_, status))| (*status == Status::InReview).then_some(id)).collect();
+			if reviews.is_empty() {
+				None
+			} else {
+				let query = Query::default()
+					.one_of("review", reviews.iter().copied().map(open_review_key))
+					.limit(reviews.len());
+				let mut open = self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?;
+				// Each item in review has one open ask. An older writer can leave it without the search key.
+				if open.docs.len() < reviews.len() && open.bytes < ENOUGH_BYTES {
+					let indexed: BTreeSet<_> = open.docs.iter().filter_map(|d| d.ask.work_item_id.as_ref()).collect();
+					let missing = reviews.iter().copied().filter(|id| !indexed.contains(id)).map(WorkItemId::as_str);
+					let old = Query::default().one_of("item", missing).is("open_to", party_id(who)).newest(limit);
+					let fallback = self.tx.find_part::<AskDoc>(old, ENOUGH_BYTES - open.bytes).await?;
+					open.docs.extend(fallback.docs);
+				}
+				open.docs.retain(|doc| &doc.ask.to == who);
+				Some(open)
+			}
 		} else {
-			true
+			let old = Query::default().before(INDEX_VERSION, ASKS_VERSION).starting(self.workspace_id().as_str());
+			if !self.tx.keys_of::<AskDoc>(old.limit(1)).await?.is_empty() {
+				return Ok(BTreeMap::new());
+			}
+			// Ask ids follow workspace order even when replica clocks disagree.
+			let query = Query::default().one_of("review", reviews.keys().map(WorkItemId::as_str)).newest(limit);
+			Some(self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?)
 		};
 		let review = |AskDoc { ask, .. }: AskDoc| {
 			let AskBody::Review { run_id, round } = ask.body else { return None };
@@ -112,11 +134,13 @@ impl Cx<'_> {
 			};
 			Some((ask.work_item_id?, review))
 		};
-		let asks = if include_asks { self.tx.find::<AskDoc>(asks).await? } else { vec![] };
 		let checks = self.tx.find::<ItemDoc>(checks).await?;
-		let full = asks.len() == limit || checks.len() == limit;
-		for (id, review) in asks.into_iter().filter_map(review) {
-			reviews.entry(id).or_default().push(review);
+		let full =
+			checks.len() == limit || asks.as_ref().is_some_and(|asks| asks.next.is_some() || asks.docs.len() == limit);
+		if let Some(asks) = asks {
+			for (id, review) in asks.docs.into_iter().filter_map(review) {
+				reviews.entry(id).or_default().push(review);
+			}
 		}
 		let visible = self.visible_among(who, checks.iter().map(|doc| doc.item.id.clone()).collect()).await?;
 		for check in checks {
@@ -174,8 +198,7 @@ impl Cx<'_> {
 			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
 		}
 		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
-		let in_review = targets.values().any(|(_, status)| *status == Status::InReview);
-		for (id, reviews) in self.reviews(caller, targets.keys(), Some((&who, in_review))).await? {
+		for (id, reviews) in self.reviews(caller, targets.keys(), Some((&who, targets))).await? {
 			let others = reviews.into_iter().filter(|r| r.work_item_id.as_ref() != Some(&item.id));
 			let Some(review) = others.max_by_key(|r| (r.kind == ReviewKind::Ask, r.since)) else { continue };
 			let detail = format!(
