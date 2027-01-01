@@ -31,7 +31,7 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 
 **To release to production:**
 
-1. Choose a commit of `main` whose `staging sha256:…` job in Actions was successful. Keep that run available, because the release takes the image digest from it.
+1. Choose a commit of `main` whose whole `ci` run was successful, including its `staging sha256:…` job. Keep that run available, because the release takes the image digest from it.
 2. Push the tag `v` and the version in the `openapi.json` of that commit, such as `v1.0.0`. The service and the contract have [one number](../spec/versioning.md#one-version-number).
 3. Approve the `production` job of the Release workflow. It checks that the tag names this version. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
@@ -530,9 +530,8 @@ Run the entry point directly as 56419:56419, PID 1. Do not add an init
 process, sidecars in its PID namespace, host directories or other secrets.
 
 Reserve this user and group for the builder. Linux counts tasks, including
-threads, across the host for each real user ID. Map each copy on the same
-host to a different host user ID. To share a host user ID, replace the
-per-user limit with a per-container task limit.
+threads, across the host for each real user ID. Run one copy on a host, or
+give each copy a user namespace that maps 56419 to a host user ID of its own.
 
 Use `ghcr.io/chronoaiproject/chrono-guild-builder:main-<first 12 commit digits>`
 on amd64 or arm64. Pin the published digest for deployment. For a local build

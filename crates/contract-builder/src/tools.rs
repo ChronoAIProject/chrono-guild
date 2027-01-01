@@ -203,7 +203,8 @@ impl Tools {
 			if args == ADAPTER {
 				let mut linker = std::ffi::OsString::from("linker=");
 				linker.push(&self.linker);
-				command.arg("-C").arg(linker);
+				// The linker starts one thread for each processor of the host. The module is the same with one.
+				command.arg("-C").arg(linker).args(["-C", "link-arg=--threads=1"]);
 			}
 			run(&mut command, "compiler")?;
 		}

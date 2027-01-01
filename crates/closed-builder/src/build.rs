@@ -159,7 +159,10 @@ fn result_line(attempt_id: String, result: Outcome) -> ResultLine {
 pub async fn trial() -> Result<()> {
 	let line = match example("/input") {
 		Ok(input) => run(input, Instant::now()).await.0,
-		Err(_) => result_line("local".into(), Outcome::ToolFault),
+		Err(error) => {
+			eprintln!("cannot read the two files in /input: {error}");
+			result_line("local".into(), Outcome::ToolFault)
+		}
 	};
 	println!("{}", serde_json::to_string(&line)?);
 	Ok(())
