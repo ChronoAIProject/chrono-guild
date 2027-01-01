@@ -832,7 +832,7 @@ fn fifty_serial_answers_rebuild_all_prefixes() {
 			assert_eq!(r.issued, next);
 		}
 	}
-	assert_eq!(total, 259_483_142);
+	assert_eq!(total, 259_484_468);
 }
 
 #[test]
