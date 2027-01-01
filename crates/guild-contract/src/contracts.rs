@@ -254,6 +254,9 @@ pub struct StepOutline {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
 	pub run: Option<String>,
+	/// Only for a check. Passing also requires a nonblank report from the command.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub report: bool,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
 	pub options: Vec<String>,
@@ -262,6 +265,9 @@ pub struct StepOutline {
 	#[schemars(length(max = 200))]
 	pub release: Option<String>,
 }
+
+pub const CHECK_REPORTS: &str = "check_reports";
+pub const MAX_CHECK_REPORT_BYTES: usize = 2048;
 
 growing_enum!(StepKind { Work, Check, Review, Decide });
 
@@ -636,6 +642,10 @@ pub enum Evidence {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
 		commit: Option<String>,
+		/// Up to 2,048 bytes of UTF-8 from the command, including on failure.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
+		report: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		run_id: Option<RunId>,
@@ -688,6 +698,9 @@ pub struct ChainEntry {
 	/// Always an object. Absent only after erasure.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub body: Option<BTreeMap<String, Value>>,
+	/// Current evidence for a visible child. Outside the hashed body and absent after erasure.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub evidence: Option<Evidence>,
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub erased: bool,
 }

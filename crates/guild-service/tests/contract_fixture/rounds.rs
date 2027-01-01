@@ -249,3 +249,184 @@ async fn a_failed_deployment_keeps_the_rounds_before_the_merge() -> Outcome {
 async fn another_repair_keeps_the_rounds_before_the_merge() -> Outcome {
 	across_merge(2).await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_one_reviews_follow_the_reviewer_across_repairs() -> Outcome {
+	let (guild, o, cid, _) = engineering().await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let input = serde_json::from_value(json!({"needs":{"goal":"Update the note","ask_before_merge":true}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?.id;
+	let plan = latest(&o, &root).await?;
+	let mut proposed = submit(json!({}));
+	proposed.result.summary = "Keep the headings".into();
+	p.submit_run(&take(p, &plan).await?, &proposed, &random()).await?;
+	let first = "1".repeat(40);
+	let second = "2".repeat(40);
+	for (commit, reviewers) in [(&first, [1, 2]), (&second, [2, 1])] {
+		let work = latest(&o, &root).await?;
+		let built = submit(json!({"commit":commit,"link":"https://example.org/change"}));
+		p.submit_run(&take(p, &work).await?, &built, &random()).await?;
+		let items = children(&o, &root).await?;
+		let [check, reviews @ ..] = &items[items.len() - 3..] else { panic!() };
+		let worker = o.worker(0);
+		let mut report = checked("test", commit, 0);
+		let marker = if commit == &first { "First check" } else { "Second check" };
+		report.result.output.as_mut().unwrap()["values"]["report"] = json!(marker);
+		worker.submit_run(&take(&worker, check).await?, &report, &random()).await?;
+		for (review, n) in reviews.iter().zip(reviewers) {
+			let reviewer = o.worker(n);
+			let briefing = reviewer.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+			let goal = &briefing.work_item.goal;
+			assert!(goal.contains(marker));
+			if commit == &second {
+				assert!(!goal.contains("First check"));
+				assert!(goal.contains(if n == 1 { "not approved." } else { ": approved." }));
+				assert!(goal.contains(&first) && goal.contains(&second), "{goal}");
+				assert!(goal.contains(&format!("Finding {n}")) && !goal.contains(&format!("Finding {}", 3 - n)));
+				assert!(goal.contains("Keep the headings") && goal.contains("Confirm the difference"));
+			}
+			let result =
+				submit(json!({"approved":n==2 || commit == &second,"commit":commit,"findings":format!("Finding {n}")}));
+			reviewer.submit_run(&Held::from(&briefing), &result, &random()).await?;
+		}
+	}
+	follows(&o, &root).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outcome {
+	let (guild, o, cid, _) = engineering().await?;
+	let id = &o.workspace.id;
+	let root = planned(&o, &cid, true, "Update the note").await?;
+	let work = latest(&o, &root).await?;
+	let commit = "1".repeat(40);
+	let built = submit(json!({"commit":commit,"link":"https://example.org/change"}));
+	o.person.submit_run(&take(&o.person, &work).await?, &built, &random()).await?;
+	let check = children(&o, &root).await?.remove(2);
+	let worker = o.worker(0);
+	worker.submit_run(&take(&worker, &check).await?, &checked("test", &commit, 0), &random()).await?;
+
+	// Restore the original entries and their approval together. The test workspace has fresh member ids.
+	let entries: Vec<ChainEntry> = serde_json::from_str(include_str!("version-one.json"))?;
+	for entry in &entries {
+		let key = format!("{id}/{root}/{:020}", entry.number);
+		guild.edit("contract_history", &key, |doc| doc["entry"] = json!(entry)).await?;
+	}
+	// A workspace keeps the build that it stored, also after an upgrade brings a newer one of the same source.
+	let started = entries[0].body.as_ref().unwrap();
+	guild
+		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			for field in ["logic_sha256", "module_sha256"] {
+				doc["version"]["build"][field] = started[field].clone();
+			}
+		})
+		.await?;
+	let last = entries.last().unwrap();
+	guild
+		.edit("contract_runs", &format!("{id}/{root}"), |doc| {
+			doc["approval"] = started["approval"].clone();
+			doc["run"]["head"]["hash"] = json!(last.hash);
+		})
+		.await?;
+	follows(&o, &root).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn version_one_holders_can_open_only_the_results_in_their_briefing() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let o = Office::open_as(callers, Delivery::Stream, 5, 2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, _) = approve_engineering(&o).await?;
+	let mut a = approval(&o, &cid).await?;
+	for (role, n) in [("builder", 3), ("merger", 4)] {
+		register(&o, n, json!({})).await?;
+		a.roles.insert(role.into(), Assignee::Agent(o.agents[n].id.clone()));
+	}
+	p.approve_contract(id, &cid, 1, &a).await?;
+	let input = serde_json::from_value(json!({"needs":{"goal":"Change the note","ask_before_merge":true}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?.id;
+	let plan = latest(&o, &root).await?;
+	let mut proposed = submit(json!({}));
+	proposed.result.summary = "Plan the change. ".repeat(1050);
+	p.submit_run(&take(p, &plan).await?, &proposed, &random()).await?;
+	let hidden = Some(ErrorCode::NotFound);
+	let check_sources = async |worker: &Client, goal: &str, work: &WorkItem| -> Outcome {
+		assert!(goal.chars().count() <= 16_000);
+		for source in [&plan, work] {
+			assert!(goal.contains(&source.key), "missing key {}", source.key);
+			let read = worker.get_work_item(id, &source.key).await?;
+			assert_eq!(read.result, p.get_work_item(id, &source.key).await?.result);
+			assert!(read.result.unwrap().summary.len() >= 17_000);
+		}
+		Ok(())
+	};
+	let builder = o.worker(3);
+	let mut prior: Option<(WorkItem, String)> = None;
+	for round in 1..=2 {
+		let work = latest(&o, &root).await?;
+		let briefing = builder.claim_work_item(id, &work.id, &claim(None), &random()).await?;
+		if let Some((last, _)) = &prior {
+			check_sources(&builder, &briefing.work_item.goal, last).await?;
+		}
+		let commit = round.to_string().repeat(40);
+		let mut built = submit(json!({"commit":commit,"link":"https://example.org/change"}));
+		built.result.summary = format!("Round {round}. ").repeat(2000);
+		builder.submit_run(&Held::from(&briefing), &built, &random()).await?;
+		assert_eq!(builder.get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
+		let items = children(&o, &root).await?;
+		let [check, reviews @ ..] = &items[items.len() - 3..] else { panic!() };
+		let worker = o.worker(0);
+		let held = take(&worker, check).await?;
+		assert_eq!(worker.get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
+		for (review, n) in reviews.iter().zip(1..=2) {
+			let reader = o.worker(n);
+			let request = random();
+			let briefing = reader.claim_work_item(id, &review.id, &claim(None), &request).await?;
+			check_sources(&reader, &briefing.work_item.goal, &work).await?;
+			if n == 1 {
+				assert!(!briefing.work_item.goal.contains(&check.key));
+				worker.submit_run(&held, &checked("test", &commit, 0), &random()).await?;
+				let replay = reader.claim_work_item(id, &review.id, &claim(None), &request).await?;
+				assert_eq!(replay.work_item.goal, briefing.work_item.goal);
+				assert_eq!(reader.get_work_item(id, &check.key).await.unwrap_err().code(), hidden);
+			} else {
+				assert!(briefing.work_item.goal.contains(&check.key));
+				assert_eq!(
+					reader.get_work_item(id, &check.key).await?.result,
+					p.get_work_item(id, &check.key).await?.result
+				);
+			}
+			if let Some((_, old_check)) = &prior {
+				assert_eq!(reader.get_work_item(id, old_check).await.unwrap_err().code(), hidden);
+			}
+			assert_eq!(o.worker(3 - n).get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
+			assert_eq!(reader.list_artifacts(id, &plan.id, &PageQuery::default()).await.unwrap_err().code(), hidden);
+			assert_eq!(reader.list_comments(id, &plan.id, &CommentQuery::default()).await.unwrap_err().code(), hidden);
+			assert_eq!(reader.list_guidance(id, &plan.id, &Default::default()).await.unwrap_err().code(), hidden);
+			assert_eq!(
+				reader.list_contract_history(id, &root, &PageQuery::default()).await.unwrap_err().code(),
+				hidden
+			);
+			let listed = reader.list_work_items(id, &WorkItemQuery::default()).await?.items;
+			assert!(!listed.iter().any(|item| item.id == plan.id));
+			let result = submit(json!({"approved":round == 2,"commit":commit,"findings":"Read it"}));
+			reader.submit_run(&Held::from(&briefing), &result, &random()).await?;
+			assert_eq!(reader.get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
+		}
+		prior = Some((work, check.key.clone()));
+	}
+	choose(&o, &latest(&o, &root).await?, "Yes").await?;
+	let merge = latest(&o, &root).await?;
+	let merger = o.worker(4);
+	let briefing = merger.claim_work_item(id, &merge.id, &claim(None), &random()).await?;
+	let (work, check) = prior.unwrap();
+	check_sources(&merger, &briefing.work_item.goal, &work).await?;
+	assert!(briefing.work_item.goal.contains(&check));
+	assert!(merger.get_work_item(id, &check).await?.result.is_some());
+	guild.edit("contract_runs", &format!("{id}/{root}"), |doc| doc["erased"] = true.into()).await?;
+	assert_eq!(merger.get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
+	guild.clean().await
+}

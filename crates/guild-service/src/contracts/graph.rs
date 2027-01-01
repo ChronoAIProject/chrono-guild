@@ -1,6 +1,6 @@
 use super::{orders::step_of, runs::invalid, turn};
 use crate::{
-	cx::{Cx, Reply},
+	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found},
 };
@@ -186,6 +186,7 @@ fn evidence(
 				duration_ms: values["duration_ms"].as_u64()?,
 				output_sha256: values["output_sha256"].as_str()?.to_owned(),
 				commit: values["commit"].as_str().map(str::to_owned),
+				report: super::orders::report(values).map(str::to_owned),
 				passed: *passed,
 				run_id,
 				by,
@@ -263,6 +264,58 @@ fn replace(nodes: &mut [GraphNode], events: &[guild_contract_kit::kit::Event]) {
 	}
 }
 
+async fn visible_items(
+	cx: &mut Cx<'_>,
+	who: &Who,
+	doc: &ContractRunDoc,
+	include: impl Fn(u32) -> bool,
+) -> Result<BTreeMap<u32, ItemDoc>, Fault> {
+	let steps = doc.steps.iter().enumerate().map(|(i, s)| (i as u32 + 1, &s.item));
+	let ids = steps.clone().filter(|(n, _)| include(*n)).map(|(_, id)| id.clone()).collect();
+	let visible = cx.visible_among(who, ids).await?;
+	cx.tx.load::<ItemDoc>(visible.iter().map(|id| within(&doc.workspace_id, id))).await?;
+	let mut items = BTreeMap::new();
+	for (number, id) in steps {
+		if visible.contains(id) {
+			items.insert(number, cx.item(id).await?);
+		}
+	}
+	Ok(items)
+}
+
+pub(super) async fn history_evidence(
+	cx: &mut Cx<'_>,
+	who: &Who,
+	doc: &ContractRunDoc,
+	page: &mut [ChainEntry],
+) -> Result<(), Fault> {
+	let mut answers = BTreeMap::new();
+	for entry in page {
+		if entry.kind == ChainKind::Event
+			&& !entry.erased
+			&& let Some(number) = entry.body.as_ref().and_then(|b| b.get("order")).and_then(Value::as_u64)
+		{
+			answers.insert(u32::try_from(number).map_err(|_| invalid())?, entry);
+		}
+	}
+	let items = visible_items(cx, who, doc, |n| answers.contains_key(&n)).await?;
+	if items.is_empty() {
+		return Ok(());
+	}
+	let version = doc.version(cx).await?;
+	let (orders, events) = turn::prefix(doc).ok_or_else(invalid)?;
+	for event in events {
+		let n = event.order.0;
+		let Some(item) = items.get(&n) else { continue };
+		let i = n as usize - 1;
+		let step = step_of(&version.version.outline, orders.get(i).ok_or_else(invalid)?)?;
+		if let Some((_, proof)) = evidence(&event.what, &doc.steps[i], &item.item, step, None) {
+			answers.get_mut(&n).ok_or_else(invalid)?.evidence = Some(proof);
+		}
+	}
+	Ok(())
+}
+
 pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let root = cx.readable_item(&who).await?;
@@ -298,14 +351,12 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let version = doc.version(cx).await?;
 	let outline = &version.version.outline;
 	graph.contract.name.clone_from(&outline.name);
-	let visible = cx.visible_among(&who, doc.steps.iter().map(|s| s.item.clone()).collect()).await?;
-	graph.partial = visible.len() != doc.steps.len();
-	cx.tx.load::<ItemDoc>(visible.iter().map(|id| within(&workspace, id))).await?;
-	let mut items = BTreeMap::new();
+	let items = visible_items(cx, &who, &doc, |_| true).await?;
+	graph.partial = items.len() != doc.steps.len();
 	let mut runs = vec![];
 	let mut asks = vec![];
-	for (i, step) in doc.steps.iter().enumerate().filter(|(_, s)| visible.contains(&s.item)) {
-		let item = cx.item(&step.item).await?;
+	for (&number, item) in &items {
+		let step = &doc.steps[number as usize - 1];
 		if let Some(id) = step.run_id.as_ref().or(item.item.run_id.as_ref()) {
 			runs.push(within(&workspace, id));
 		}
@@ -314,7 +365,6 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		{
 			asks.push(within(&workspace, ask));
 		}
-		items.insert(i as u32 + 1, item);
 	}
 	cx.tx.load::<RunDoc>(runs).await?;
 	cx.tx.load::<AskDoc>(asks).await?;

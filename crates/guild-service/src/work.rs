@@ -115,11 +115,20 @@ impl Cx<'_> {
 		Ok(doc)
 	}
 
-	/// Like [`Cx::visible_item`]. An agent can also read what the work that it holds waits for, because its briefing
-	/// can leave the result out.
+	/// An agent can also fetch a direct blocker or an item named by its contract briefing.
 	pub async fn readable_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
-		let doc = self.named_item().await?;
-		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+		let mut doc = self.named_item().await?;
+		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? {
+			return Ok(doc);
+		}
+		if self.call().operation.id != "getWorkItem" || !self.in_briefing(who, &doc.item).await? {
+			return Err(not_found());
+		}
+		// An unaccepted submission may remain on a canceled step.
+		if doc.item.status != Status::Completed {
+			doc.item.result = None;
+		}
+		Ok(doc)
 	}
 
 	/// Whether the caller holds work that waited for this.
@@ -1541,7 +1550,20 @@ impl Cx<'_> {
 			(doc.item.returns, limits.max_returns, StopReason::Returns)
 		};
 		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
-			return self.stop(doc, Cause::LimitReached, reason, note).await;
+			let mut detail = note;
+			if let (Some(step), Some(id)) = (&doc.item.step, &doc.item.run_id) {
+				let why = match cause {
+					Cause::LeaseExpired => Some(" The runner stopped answering.".to_owned()),
+					Cause::RetryableFailure => {
+						self.run(id).await?.run.failure.as_ref().map(|f| crate::contracts::quote(&f.message))
+					}
+					_ => None,
+				};
+				if let Some(why) = why {
+					detail = Some(format!("{} could not run. See the log for run {id}.\nReason:{why}", step.name));
+				}
+			}
+			return self.stop(doc, Cause::LimitReached, reason, detail).await;
 		}
 		let delay = if counts { retry_delay_seconds(doc.item.attempts) } else { RETURN_DELAY_SECONDS };
 		doc.ready_ms = self.now_ms() + delay * 1000;
@@ -1900,7 +1922,7 @@ pub async fn create_checked(
 	}
 	let mut item = boxed(|| cx.settled_item(&who, &id)).await?;
 	if cx.call().operation.id == "createWorkItem" {
-		item.notes = cx.review_notes(&item, &targets).await?;
+		item.notes = cx.review_notes(&who, &item, &targets).await?;
 	}
 	Reply::json(201, &item)
 }
@@ -1959,7 +1981,7 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if visible {
 		let there = Query::default().is("item", item.id.as_str());
 		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
-		item.reviews = cx.reviews([&item.id], None).await?.remove(&item.id);
+		item.reviews = cx.reviews(&who, [&item.id]).await?.remove(&item.id);
 	}
 	Reply::json(200, &item)
 }
@@ -2526,7 +2548,7 @@ async fn briefing(
 	}
 	let blockers = doc.item.blocked_by.iter().cloned().collect();
 	visible.extend(cx.visible_among(who, blockers).await?);
-	let reviews = cx.reviews(&visible, None).await?;
+	let reviews = cx.reviews(who, &visible).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
@@ -2545,10 +2567,15 @@ async fn briefing(
 	peers.retain(|peer| peer.item.id != doc.item.id);
 	let peers = peers.into_iter().map(|d| d.item.bare());
 	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
+	let continuation = doc.continuations.get(party_id(&run.holder)).cloned();
+	let mut work_item = cx.shown(who, doc).await?;
+	if work_item.step.is_some() {
+		boxed(|| cx.brief_step(&mut work_item, &run)).await?;
+	}
 	Ok(Briefing {
-		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
+		continuation,
 		run,
-		work_item: cx.shown(who, doc).await?,
+		work_item,
 		department,
 		inherited_resources,
 		skills,

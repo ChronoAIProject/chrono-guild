@@ -150,9 +150,9 @@ pub(super) async fn available(
 	assignee: &Assignee,
 	field: &str,
 	values: bool,
-	command: Option<&str>,
+	check: Option<&StepOutline>,
 ) -> Result<(), Fault> {
-	if let Some(agent) = eligible(cx, who, originator, assignee, field, values, command).await?
+	if let Some(agent) = eligible(cx, who, originator, assignee, field, values, check).await?
 		&& (!agent.enabled || agent.state != AgentState::Active)
 	{
 		return Err(Fault::field(field, "choose an active agent that can take work here"));
@@ -169,7 +169,7 @@ async fn eligible(
 	assignee: &Assignee,
 	field: &str,
 	values: bool,
-	command: Option<&str>,
+	check: Option<&StepOutline>,
 ) -> Result<Option<Agent>, Fault> {
 	if let Assignee::Department { id, role } = assignee {
 		cx.open_department(id, field).await?;
@@ -198,12 +198,27 @@ async fn eligible(
 			"this agent returns text only. Choose one that can return the required values",
 		));
 	}
-	if let Some(name) = command
-		&& (!agent.supports.iter().any(|s| s == "commands") || !agent.capabilities.contains(&format!("command:{name}")))
-	{
-		return Err(Fault::field(field, format!("choose an agent that offers the command {name}")));
+	if let Some(step) = check {
+		check_command(&agent, step)?;
 	}
 	Ok(Some(agent))
+}
+
+pub(super) fn check_command(agent: &Agent, step: &StepOutline) -> Result<(), Fault> {
+	let name = step.run.as_deref().ok_or_else(invalid)?;
+	let supports = |part: &str| agent.supports.iter().any(|s| s == part);
+	let field = format!("/checks/{name}");
+	if !supports("commands") || !agent.capabilities.contains(&format!("command:{name}")) {
+		return Err(Fault::field(field, format!("choose an agent that offers the command {name}")));
+	}
+	if step.report && !supports(CHECK_REPORTS) {
+		return Err(Fault::field(field, format!("choose an agent that can report what {name} checked")));
+	}
+	Ok(())
+}
+
+pub(super) fn report(values: &Value) -> Option<&str> {
+	values["report"].as_str().filter(|s| s.len() <= MAX_CHECK_REPORT_BYTES)
 }
 
 impl ContractRunDoc {
@@ -385,6 +400,13 @@ impl ContractRunDoc {
 			StepKind::Decide if matches!(assignee, Assignee::Member(_)) => vec![],
 			_ => return Err(invalid()),
 		};
+		if step.report {
+			wanted.expected_values.push(ExpectedValue {
+				required: false,
+				description: "Up to 2,048 bytes of UTF-8. A blank or missing report fails the check.".into(),
+				..expected("report", ValueType::Text)
+			});
+		}
 		if matches!(step.kind, StepKind::Review | StepKind::Check)
 			&& subject.as_ref().is_some_and(|s| s.commit.is_some())
 		{
@@ -408,7 +430,7 @@ impl ContractRunDoc {
 				&assignee,
 				&field,
 				requires_values(&wanted.expected_values),
-				step.run.as_deref(),
+				(step.kind == StepKind::Check).then_some(step),
 			)
 			.await?;
 		}

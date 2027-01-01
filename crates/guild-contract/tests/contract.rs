@@ -260,6 +260,7 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
+	version["outline"]["steps"][0]["report"] = json!(true);
 	version["outline"]["states"][0]["phase"] = json!("Challenging");
 	let legacy: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
 	assert_eq!(legacy.library_phase(&legacy.states[0]), None);
@@ -483,6 +484,9 @@ fn a_run_links_its_steps_evidence_and_history() {
 	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
 	entry.as_object_mut().unwrap().remove("erased");
+	entry["kind"] = json!("event");
+	entry["evidence"] = evidence;
+	entry["evidence"]["report"] = json!("Ran two cases");
 	entry["body"] = json!({"action":"again"});
 	wire::<ChainEntry>(entry.clone());
 	for body in [json!([1]), json!("text"), json!(1)] {
@@ -522,6 +526,7 @@ fn work_items_and_questions_keep_their_old_shape() {
 
 #[test]
 fn reviews_and_notes_allow_older_and_newer_answers() {
+	wire::<ItemReview>(json!({"kind":"work_item","work_item_id":ITEM,"since":AT,"open":true,"status":"queued"}));
 	let schema = schema_for!(WorkItem).to_value();
 	let mut item = sample(&schema, &schema, false);
 	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});

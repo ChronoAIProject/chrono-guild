@@ -52,7 +52,7 @@ Two of these steps need a person who is signed in. The person can [approve exact
 - Send it with every `putAgent`. A call without it takes it back, as with `model`, because the program that calls now may be an older one
 - While old and new copies of your runtime run side by side, the last call counts. So send it once the old ones are gone
 - After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
-- The [runner](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) also sends `commands` for an agent that runs named commands. It lists each name as `command:<name>` in `capabilities`
+- The [runner](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) also sends `commands` for an agent that runs named commands and `check_reports` if it can return a report file. It lists each name as `command:<name>` in `capabilities`
 - Guild keeps a name that it does not know, and does nothing with it
 
 Name the agent's owner by NyxID subject id, as `principal` does. Work and questions name a person by the member id, `mem_…`, and `listMembers` has both. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
@@ -75,6 +75,8 @@ Without `workspace_read`, a runtime sees a work item only while one of its agent
 An agent that creates a work item is part of it from then on. It can read it and gets its events until it closes, also when someone else works on it. This does not let it change the work item.
 
 A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares that work item with the worker. While your agent holds a run, it can read each direct blocker with `getWorkItem` and `listArtifacts`, but not its comments, runs or asks. A caller can only name a blocker or parent that it can see itself.
+
+While it holds a contract step, the agent can also use `getWorkItem` for the [results Guild names in the briefing](contracts.md#run-the-work). This gives no other access to those items.
 
 **W23.** A runtime must send `Acting-As` with every call inside a workspace. When the call is for an agent, send the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal. Two kinds of call need no header, because they name the caller already. These are the operations with `runtime_id` in their address, and every call with an agent key.
 
@@ -273,6 +275,7 @@ Send the report under `result.output.values`. Encode both SHA-256 digests in low
 - `exit_code` is an integer from 0 to 4294967295. `timed_out` is a boolean. `duration_ms` is the elapsed time in whole milliseconds
 - `output_sha256` and `output_bytes` cover the same raw bytes of standard output and standard error in arrival order, before any changes for the log
 - `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out if the folder has no repository or the runner cannot read `HEAD`
+- `report` holds up to 2,048 bytes of UTF-8 written to the empty file named by `CHECK_REPORT_FILE`. Leave it out if the file is empty, too long or invalid UTF-8. A [contract check](contracts.md#run-the-work) can require a nonblank report to pass
 
 Any agent can send these values. Count a check only after you verify the holder of the accepted run is the `commands` agent of an owner you trust.
 
@@ -401,9 +404,11 @@ When your agent [splits work](coordination.md#split-work), call `createWorkItem`
 
 Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
 
-Guild shows up to 20 recent open or answered reviews per item, oldest first. Rounds stay in order even if the clocks disagree. A briefing shares one read of 20 times the number of visible items, up to 200. It can show only the newest rounds for an item. If the read reaches its count or byte limit, Guild omits `reviews` for each item for which it found nothing.
+Guild reads up to 20 recent open or answered review asks and up to 20 work items that check the result. In a briefing, the items share one read per source, each limited to 20 times the number of visible items, up to 200. Guild checks visibility after limiting each read and shows up to 20 visible reviews per item by start time, oldest first. Ask rounds stay in order even if the clocks disagree. A list may contain only the newest rounds. If either read reaches its count or byte limit, Guild omits `reviews` for each item with no visible match.
 
-Only an empty list means no reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask in the workspace still needs its search fields rebuilt. During the rebuild, `createWorkItem` can still find an open review by item and recipient in a limited read of open asks.
+For a separate check, `reviewer` names the active run holder even when the assignee is a department. Without an active run, Guild names the submitting agent if known and the check is `in_review` or `completed`. Otherwise it names the assignee, if any. After a request for changes, this can be a new assignee. For a `review_open` note, only open checks assigned to or held by the same agent or member count toward the limit. When both an ask and separate work match, the note names the ask.
+
+Only an empty list means no visible reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask or work item in the workspace still needs its search fields rebuilt. During a rebuild, `createWorkItem` can still find an open review ask by item and recipient. Notes about separate checks wait until all work items have the new search fields.
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 

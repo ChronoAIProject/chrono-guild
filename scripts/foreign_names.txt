@@ -9,6 +9,7 @@ authorization_details
 awaiting_review
 board_sessions
 changes_requested
+check_reports
 client_id
 commit_not_found
 connected_slaves

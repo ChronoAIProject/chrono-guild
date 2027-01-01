@@ -75,6 +75,7 @@ impl ContractRunDoc {
 			body_sha256: digest(&body).ok_or_else(bad)?,
 			hash: String::new(),
 			body: Some(body),
+			evidence: None,
 			erased: false,
 		};
 		entry.hash = hash(&entry).ok_or_else(bad)?;
