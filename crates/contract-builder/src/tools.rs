@@ -312,6 +312,15 @@ mod tests {
 
 	#[cfg(unix)]
 	#[test]
+	fn a_rewritten_tool_runs_while_an_old_writer_is_open() {
+		let dir = tempfile::tempdir().unwrap();
+		let _writer = fs::File::create(dir.path().join("tool")).unwrap();
+		let tool = script(dir.path(), "tool", "echo ready");
+		assert_eq!(run(&mut Command::new(tool), "compiler").unwrap(), b"ready\n");
+	}
+
+	#[cfg(unix)]
+	#[test]
 	fn module_uses_two_fresh_folders_and_both_proof_checks() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
