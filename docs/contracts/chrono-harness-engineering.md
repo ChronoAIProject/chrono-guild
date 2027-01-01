@@ -19,7 +19,7 @@ The planner changes nothing. Plan returns the purpose of the change in `purpose`
 When asked **Shall we build this plan?**, choose one answer.
 
 - **Build it** approves this plan. Repairs follow the same plan without another plan vote.
-- **Plan again** returns the plan for revision. You can add a note of up to 2,000 characters. The challenger reviews the new plan in full. You and the challenger share two replans after the first plan. A further request uses the stuck-run rule.
+- **Plan again** returns the plan for revision. You can add a note of up to 2,000 characters. The planner and challenger see the feedback until a plan is accepted. The challenger reviews each new plan in full. You and the challenger share two replans after the first plan. On the last plan, only **Stop** and **Build it** remain. If the challenger rejects that plan, the stuck-run rule applies.
 - **Stop** ends the run before anything is built. A failed plan decision also stops the run.
 
 ### Review and merge the change
@@ -58,6 +58,7 @@ Set `timeout_seconds` above the longest time each command can take. Allow time f
 | `full` | The complete test suite passes on exactly the merged commit. |
 | `deployed` | Wait for the merged commit to run on the test system, then pass a small check on that commit. |
 
+When an outline sets `reviewed.delegate_input`, the builder, approval and start all require `"report": true` on both risk checks.
 The `prove`, `safe` and `keeps_data` runners must advertise `check_reports`. Each command must write nonblank UTF-8 text of at most 2,048 bytes to `CHECK_REPORT_FILE`. Exit zero without a valid report cannot pass. The graph and history show valid reports even on a negative answer. Report text informs the decision. Guild uses the verdicts to choose who decides.
 
 For example, a proof command can save its summary in the empty file supplied by the runner.
@@ -71,7 +72,7 @@ printf '%s\n' "$summary" > "$CHECK_REPORT_FILE"
 
 ### Assign the roles
 
-A named person approves. The judge must be one named agent, even if you choose to vote on every merge. Different agents may share an owner. The judge can also challenge the plan and try the merged result. The judge cannot plan, build, repair, read, break, merge or run a check in this run. Guild checks both directions, including earlier attempts and reviews of parts of the work.
+A named person approves. The judge must be one named agent, even if you choose to vote on every merge. Guild refuses approval if the judge is also the assigned agent for any check. Different agents may share an owner. The judge can also challenge the plan and try the merged result. The judge cannot plan, build, repair, read, break or merge in this run. Guild checks both directions, including earlier attempts and reviews of parts of the work.
 
 | Assignment | May share with | Must stay separate from |
 | --- | --- | --- |
@@ -108,7 +109,7 @@ A retryable failure of a check or review gets one more attempt on the same item,
 
 Failure to run costs no repair. Outside the two risk checks, outstanding siblings finish first. A failure takes precedence over a negative verdict. A failed work step or exhausted repair or plan budget also leaves the run stuck.
 
-- With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see.
+- With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see. A separate part below a step still asks a person if the part exhausts its own retries.
 - With **No**, Guild asks who takes over. **Nobody** and **I take over** both stop the run.
 
 Stopping leaves earlier merges in place. The limits are **63 orders including End, 62 answers, three open orders at once and seven days**. With agents deciding there is no handoff, so at most **62 orders and 61 answers** are possible. The order bound cannot guarantee an answer by the deadline.
