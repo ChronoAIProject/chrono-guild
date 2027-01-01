@@ -15,8 +15,9 @@ esac
 # Let rustup install the toolchain from rust-toolchain.toml on a fresh runner.
 rustc --version
 mkdir -p target
-work=$(mktemp -d target/verus.XXXXXXXX)
+work=$(mktemp -d "${PROOF_REPORTS:-$PWD/target}/verus.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
 url=https://github.com/verus-lang/verus/releases/download/release/$version
 curl --proto '=https' -fsSL --retry 3 "$url/verus-$version-$platform.zip" -o "$work/verus.zip" || exit 1
 printf '%s  %s\n' "$sum" "$work/verus.zip" | shasum -a 256 -c -
@@ -43,7 +44,7 @@ reports=$work
 if "$controls"; then
 	python3 scripts/openchrono.py "$work"
 	reports=${PROOF_REPORTS:-$work}
-	export VERUS="$PWD/$work/verus-$platform/verus"
+	export VERUS="$work/verus-$platform/verus"
 fi
 
 verify_crate() {
@@ -54,7 +55,7 @@ verify_crate() {
 	python3 scripts/check_proofs.py "$crate" "$work/$crate.json" >"$reports/$crate.inventory"
 	cat "$reports/$crate.inventory"
 	if "$controls"; then
-		"$work/openchrono" gates proof-controls --root "crates/$crate" \
+		"$work/openchrono" gates proof-controls --root "${PROOF_REPORTS:-crates}/$crate" \
 			--config proof-controls.json >"$reports/$crate.controls"
 		cat "$reports/$crate.controls"
 	fi
@@ -75,6 +76,6 @@ cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
 
 # Use the very same verifier and checksum for the generated logical crate.
 if "$contracts"; then
-    VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
+    VERUS="$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
         --include-ignored --test-threads 2 --nocapture
 fi

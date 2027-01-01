@@ -2,11 +2,78 @@
 import json
 import os
 import re
-import subprocess
+import shutil
 import sys
 from pathlib import Path
 
-from openchrono import run
+from openchrono import execute, run
+
+CRATES = ("guild-rules", "guild-contract-kit")
+FIELDS = {"id", "source", "root", "function", "find", "replace", "expect_output", "extra_args"}
+VERUS = re.compile(
+    rb"#\s*\[\s*cfg\s*\(\s*verus_only\s*\)\s*\]\s*(?:proof|verus)\s*!\s*\{"
+    rb"|#\s*!?\s*\[\s*cfg_attr\s*\(\s*verus_only\b"
+)
+
+
+def verus_parts(source):
+    code = re.sub(rb"//[^\n]*", lambda match: b" " * len(match[0]), source)
+    parts = []
+    for start in VERUS.finditer(code):
+        left, right = b"{}" if start[0].endswith(b"{") else b"[]"
+        depth = 1
+        for at in range(start.end(), len(code)):
+            depth += (code[at] == left) - (code[at] == right)
+            if not depth:
+                parts.append(source[start.start() : at + 1])
+                break
+        else:
+            raise ValueError("unterminated Verus block")
+    return parts
+
+
+def validate(control, root, ids):
+    if control.keys() != FIELDS or not all(isinstance(control[k], str) for k in FIELDS - {"extra_args"}):
+        raise ValueError("unexpected control fields")
+    if control["id"] in ids:
+        raise ValueError("duplicate id")
+    ids.add(control["id"])
+    if control["extra_args"] != ["--crate-name", root.name.replace("-", "_"), "--edition", "2024"]:
+        raise ValueError("wrong crate name, edition or extra arguments")
+    if control["root"] != "src/lib.rs":
+        raise ValueError("root must be src/lib.rs")
+    if control["expect_output"] != "postcondition not satisfied":
+        raise ValueError("expected diagnostic must be postcondition not satisfied")
+    source = Path(control["source"])
+    path = (root / source).resolve()
+    if not source.is_relative_to("src") or ".." in source.parts or not path.is_relative_to(root / "src"):
+        raise ValueError("source must stay inside src/")
+    original = path.read_bytes()
+    find = control["find"].encode()
+    if original.count(find) != 1:
+        raise ValueError("find must match exactly once")
+    changed = original.replace(find, control["replace"].encode())
+    if changed == original or verus_parts(original) != verus_parts(changed):
+        raise ValueError("change executable code only, keeping every Verus promise and proof")
+
+
+def snapshot(work):
+    controls = {}
+    ids = set()
+    for crate in CRATES:
+        folder = Path("crates") / crate
+        root = work / crate
+        shutil.copytree(folder / "src", root / "src", symlinks=True)
+        shutil.copyfile(folder / "Cargo.toml", root / "Cargo.toml")
+        config = root / "proof-controls.json"
+        shutil.copyfile(folder / config.name, config)
+        controls[crate] = json.loads(config.read_bytes())["proof_controls"]
+        for control in controls[crate]:
+            try:
+                validate(control, root, ids)
+            except (OSError, RuntimeError, ValueError) as error:
+                sys.exit(f"{crate} control {control.get('id')}: {error}")
+    return controls
 
 
 def inventory(line, label):
@@ -21,19 +88,18 @@ def inventory(line, label):
 
 
 def prove(work):
+    by_crate = snapshot(work)
     env = {**os.environ, "PROOF_REPORTS": str(work)}
-    subprocess.run(["scripts/verify.sh", "--contracts", "--controls"], check=True, env=env)
+    execute(["scripts/verify.sh", "--contracts", "--controls"], env=env)
     proved = []
     rejected = []
     rules = set()
     lemmas = set()
-    for crate in ("guild-rules", "guild-contract-kit"):
+    for crate, controls in by_crate.items():
         first, second = (work / f"{crate}.inventory").read_text().splitlines()
         functions = inventory(first, r"Verus checked (\d+) rules")
         proofs = inventory(second, r"and (\d+) proofs about them")
         proved.append(f"{crate}:{len(functions)}+{len(proofs)}")
-        config = Path("crates") / crate / "proof-controls.json"
-        controls = json.loads(config.read_text())["proof_controls"]
         gate = json.loads((work / f"{crate}.controls").read_text())
         if gate["status"] != "passed" or gate["results"]["proof_controls"]["controls_verified"] != len(controls):
             sys.exit(f"Incomplete proof controls for {crate}")
@@ -49,13 +115,14 @@ def prove(work):
         lemmas.update(f"{crate}::{name}" for name in proofs - challenged)
     for kind, names in (("rules", rules), ("lemmas", lemmas)):
         print(f"Unchallenged {kind}: " + (", ".join(sorted(names)) or "none"))
+    workspace = {manifest.parent.name for manifest in Path("crates").glob("*/Cargo.toml")}
+    unproved = sorted(workspace.difference(CRATES)) + ["compat", "guest"]
     return (
         f"proved={','.join(proved)}\n"
         f"rejected={len(rejected)}:{','.join(rejected)}\n"
         f"unchallenged=rules:{len(rules)},lemmas:{len(lemmas)}\n"
-        "unproved=contract-builder,guild-client,guild-conformance,guild-contract,guild-examples,"
-        "guild-runner,guild-service,guild-valkey,program-engine,compat,guest"
+        f"unproved={','.join(unproved)}"
     )
 
 
-run(prove)
+run("prove", prove)

@@ -48,6 +48,7 @@ questions_to_nyxid
 readWrite
 reader_takes_nothing
 result_of
+rust_verify
 serde_json
 service_account
 service_id

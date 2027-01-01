@@ -1,5 +1,6 @@
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,9 @@ def install(work):
 
 
 def checkout():
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).rstrip("\n")
+    if Path(top).resolve() != Path(__file__).resolve().parents[1]:
+        sys.exit("The scripts must be in the top folder of their own checkout")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     changed = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"])
     if "CHECK_COMMIT" in os.environ:
@@ -45,18 +49,39 @@ def checkout():
     return commit, bool(changed)
 
 
-def run(check):
-    name = Path(sys.argv[0]).name
+def execute(command, **kwargs):
+    with subprocess.Popen(command, start_new_session=True, **kwargs) as child:
+        try:
+            output, _ = child.communicate()
+        except BaseException:
+            os.killpg(child.pid, signal.SIGTERM)
+            raise
+        if child.returncode:
+            raise subprocess.CalledProcessError(child.returncode, command)
+        return output
+
+
+def interrupted(signum, frame):
+    sys.exit(128 + signum)
+
+
+def run(name, check):
     if len(sys.argv) != 1:
         print(f"usage: scripts/{name}", file=sys.stderr)
         sys.exit(2)
     os.chdir(Path(__file__).resolve().parents[1])
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            del os.environ[key]
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"
+    for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, interrupted)
     try:
         release(unsupported=3)
         commit, changed = checkout()
         Path("target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir="target") as work:
-            summary = check(Path(work))
+            summary = check(Path(work).resolve())
         head, final_changed = checkout()
         if head != commit:
             sys.exit("HEAD changed during the check")

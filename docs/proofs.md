@@ -1,19 +1,36 @@
 # Add a proof
 
 Read [decision 13](decisions/0013-verus.md) for service rules and [decision 15](decisions/0015-contract-kit.md) for workflow contracts.
-Use Linux or macOS on x86-64 or Arm64 with rustup, Cargo, curl, shasum, unzip, and Python 3.
+
+## What you need
+
+Use Linux or macOS on x86-64 or Arm64. Install the following tools before the first run.
+
+- Use a POSIX shell (`sh`), `env`, `python3` (3.9 or later), `git`, `curl`, `uname`, `shasum` (from `perl`) and `unzip`.
+  The scripts and builder tests also use `cat`, `chmod`, `dirname`, `mkdir`, `mktemp`, `mv`, `rm` and `tr`.
+  The shell supplies `echo`, `printf`, `test` and `wait`.
+- Install a C compiler (`cc`), linker (`ld`) and archiver (`ar`).
+  Native dependencies can also use `cmake`, `make` and `pkg-config`.
+- Install `rustup`. The [toolchain file](../rust-toolchain.toml) selects `cargo`, `rustc`, `rustdoc`,
+  `cargo-fmt`, `rustfmt`, `cargo-clippy` and `clippy-driver`. The proof check adds the WebAssembly target
+  and uses Rust's bundled linker (`rust-lld`).
+
+The commands fetch and check the pinned tools themselves. The `openchrono` dependency gate calls
+`cargo metadata`. The proof gate uses the same `verus` as the passing run. Its archive includes
+`rust_verify` and the `z3` solver. Cargo builds the local `spec` and `contract-builder` programs.
 
 ## Run the checks
 
 On Linux x86-64 or macOS Arm64, run [scripts/prove](../scripts/prove) and [scripts/rules](../scripts/rules).
+In [CI](../.github/workflows/ci.yml), the job `lint` runs `scripts/rules` and the job `proofs` runs `scripts/prove`.
 Both take no arguments. You can call them from any directory. Neither reads `CHECK_WITH_*` settings.
-They check the SHA-256 of the OpenChrono release before use and remove the binary on exit.
+They check the SHA-256 of the OpenChrono release before use and remove the tools on exit, including on SIGHUP or SIGTERM.
 
 - `scripts/prove` runs `scripts/verify.sh --contracts --controls`. It checks the two crates and the generated
   contracts, then reports which proofs caught a planted mistake. In `proved`, each pair counts executable rules
   and lemmas, in that order. `rejected` lists the mistakes that failed in the expected function.
   The names above the last five lines account for every `unchallenged` rule and lemma.
-  The builder itself is among the `unproved` crates. The two separate workspaces are
+  `unproved` lists the remaining crates under `crates/`, including the builder, and two separate workspaces,
   [compat](../compat/Cargo.toml) and the [guest](../crates/program-engine/guests/typescript/Cargo.toml).
 - `scripts/rules` checks the [allowed crate dependencies](../scripts/boundaries.json) before
   `scripts/check.sh lint`. Cargo must resolve the graph. The optional client dependency of the service
@@ -21,6 +38,8 @@ They check the SHA-256 of the OpenChrono release before use and remove the binar
   The report lists the rule sets that passed. This command proves no Rust code.
 
 On success the last five lines name the check, the commit at `HEAD`, the state of the tree and the results.
+Both commands discard inherited `GIT_*` settings, disable replacement objects and check that Git found the checkout
+that contains the scripts. A link to a command keeps the command's original name.
 With a pull request checkout, `HEAD` is the proposed merge commit. Leave `CHECK_COMMIT` unset there.
 For a particular revision, set it to the full commit ID. The check then requires that commit and a clean tree
 both before and after the run. Otherwise the report says `tree=clean` or `tree=changed`.
@@ -43,7 +62,7 @@ on all four platforms without OpenChrono.
    Properties of many steps go into a `verus!` block with `spec fn` and `proof fn`. [steps.rs](../crates/guild-rules/src/steps.rs) is an example.
 3. Add a boundary test to [rules.rs](../crates/guild-rules/tests/rules.rs) and test the service through its public calls.
 4. Run `scripts/verify.sh` at the root. It checks the pinned archive before unpacking it and removes the tools on exit.
-   CI includes this job in `rust`. Every function that the service or a module can call needs a promise that Verus has checked. No proof skips are allowed.
+   Every function that the service or a module can call needs a promise that Verus has checked. No proof skips are allowed.
    [check_proofs.py](../scripts/check_proofs.py) compares each crate's source with its own Verus report.
 
 ## Workflow contracts
@@ -67,9 +86,15 @@ Keeping the target in that step avoids an extra download for unrelated workspace
 
 ## Check that the proof fails
 
-`scripts/prove` tests one change at a time in copies of [guild-rules](../crates/guild-rules/proof-controls.json)
-and [guild-contract-kit](../crates/guild-contract-kit/proof-controls.json). Each change must match once.
-Verus must report `postcondition not satisfied` in the named function.
+`scripts/prove` takes a private copy of the sources and the control lists for
+[guild-rules](../crates/guild-rules/proof-controls.json) and [guild-contract-kit](../crates/guild-contract-kit/proof-controls.json)
+under `target/` before it starts the verifier. The gate and the report use those same lists.
+The gate returns a count for each crate. The names in `rejected` come from the checked lists.
+
+Give each change a unique ID across both lists. Use only the eight fields in the examples.
+Keep `src/lib.rs` as the root, use the same crate name and edition as the passing run and edit a file under `src/`.
+Each change must match once and alter executable code. Leave Verus attributes, specifications and proofs byte for byte intact.
+Verus must report `postcondition not satisfied` in the named function, even if the edit was in a function it calls.
 Changes to `spend::raise` and `trace::is_pending` failed in those functions.
 The lemmas `spend::a_report_counts_once` and `trace::once` use the specifications and remain unchallenged.
 Changing `>` to `>=` in `wire::read_u32` still passed because the promise only describes a successful decode.
