@@ -2655,9 +2655,15 @@ struct Busy {
 	/// What the runner says that its agents support, each time that it registers one.
 	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
+	hold_parts: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<HeldPart>>>>,
 	omit_note_detail: Arc<AtomicBool>,
 	/// Whether it answers as a later version of v1 can.
 	later: Arc<AtomicBool>,
+}
+
+struct HeldPart {
+	request: reqwest::Request,
+	answer: tokio::sync::oneshot::Sender<axum::response::Response>,
 }
 
 /// Some changes that go wrong on their way.
@@ -2791,7 +2797,17 @@ impl Busy {
 					}
 				}
 				let lost_part = lost && parts.uri.path().ends_with("/work-items");
+				let create = parts.method == Method::POST && parts.uri.path().ends_with("/work-items");
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
+				if create {
+					let hold = seen.hold_parts.lock().unwrap().clone();
+					if let Some(hold) = hold {
+						let (answer, wait) = tokio::sync::oneshot::channel();
+						let request = sent.body(body).build().unwrap();
+						hold.send(HeldPart { request, answer }).unwrap();
+						return wait.await.unwrap();
+					}
+				}
 				match sent.body(body).send().await {
 					Ok(_) if lost_part => (StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response(),
 					Ok(answer)
@@ -2982,6 +2998,72 @@ async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<
 	busy.trouble().times = 0;
 	busy.reads.lock().unwrap().clear();
 	Ok((setup, busy, root, first))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn overlap_reordered() -> Outcome {
+	let mut observed = vec![];
+	for second_status in [StatusCode::FORBIDDEN, StatusCode::CREATED] {
+		let mut setup = Setup::new().await?;
+		let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+		setup.again_at(&port).await?;
+		let http = reqwest::Client::new();
+		let (hold, mut parts) = tokio::sync::mpsc::unbounded_channel();
+		*busy.hold_parts.lock().unwrap() = Some(hold);
+		let to = &setup.office.agents[1].id;
+		let give = json!(["tool", "give_work", { "title": "Write", "goal": "Write", "to": to }]);
+		let goal = json!({
+			"first": [
+				["parallel",
+					[give, ["write", "first.txt", "$give_work"]],
+					[
+						["wait_for_file", "stored"],
+						["tool", "give_work", { "to": to, "goal": "Write", "title": "Write" }],
+						["write", "second.txt", "$give_work"],
+					],
+				],
+				give,
+				["write", "repeat.json", "$give_work"],
+				["tool", "wait", { "for": "children" }],
+			],
+			"again": [["tool", "finish", { "summary": "Done" }]],
+		});
+		let root = setup.give(0, goal).await?;
+		let mut keys = vec![];
+		let mut next = async || {
+			let part = tokio::time::timeout(Duration::from_secs(15), parts.recv()).await.unwrap().unwrap();
+			keys.push(part.request.headers()["idempotency-key"].clone());
+			part
+		};
+		let first = next().await;
+		assert_eq!(http.execute(first.request).await?.status(), StatusCode::CREATED);
+		let original = only_part(&setup, &root).await?;
+		fs::write(setup.file(&root.id, "stored"), "")?;
+		let second = next().await;
+		first.answer.send((StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response()).unwrap();
+		setup.wait_for_file(&root.id, "first.txt").await?;
+		let reply = if second_status == StatusCode::FORBIDDEN {
+			StatusCode::FORBIDDEN.into_response()
+		} else {
+			hand_on(http.execute(second.request).await?)
+		};
+		second.answer.send(reply).unwrap();
+		let repeat = next().await;
+		repeat.answer.send(hand_on(http.execute(repeat.request).await?)).unwrap();
+		let done = setup.reach(&root.id, Status::Completed, 60).await?;
+		let lost = setup.committed(&done, "first.txt");
+		assert!(lost.contains("exactly the same words"), "{lost}");
+		let answer = setup.committed(&done, "second.txt");
+		assert_eq!(answer.starts_with("refused: "), second_status == StatusCode::FORBIDDEN, "{answer}");
+		let result: Value = serde_json::from_str(&setup.committed(&done, "repeat.json"))?;
+		let order: Vec<_> = keys.iter().map(|key| keys.iter().position(|k| k == key).unwrap() + 1).collect();
+		let query = WorkItemQuery { parent_id: Some(root.id), ..Default::default() };
+		let count = setup.office.person.list_work_items(&setup.office.workspace.id, &query).await?.items.len();
+		observed.push((count, order, result["work_item"] == original.id.as_str()));
+		setup.clean().await?;
+	}
+	assert_eq!(observed, [(1, vec![1, 2, 1], true), (2, vec![1, 2, 1], true)]);
+	Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3416,6 +3498,34 @@ async fn a_lead_can_name_the_roles_that_do_and_review_a_part() -> Outcome {
 	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
 	assert_eq!(look["accepted"]["run"]["holder"], json!(is(1)));
 	assert_eq!(look["accepted"]["by"], json!(is(2)));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grandparent_reviewer() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let agents = &setup.office.agents;
+	let reviewer = &agents[2].id;
+	let lead = json!({
+		"first": [
+			["tool", "give_work", { "title": "Write", "goal": "Write", "to": agents[0].id }],
+			["tool", "give_work", { "title": "Check", "goal": "Check", "to": reviewer, "checks": "$give_work.work_item" }],
+			["write", "refused.txt", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let mut goal = give_part(&agents[1].id, lead);
+	goal["review"] = json!([[["tool", "review", { "approve": true }]]]);
+	let review = ReviewPolicy::Reviewer { reviewer: Party::Agent(reviewer.clone()) };
+	let task = CreateWorkItem { goal: goal.to_string(), review, ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	setup.reach(&root.id, Status::Completed, 60).await?;
+	let lead = only_part(&setup, &root).await?;
+	let refused = setup.committed(&lead, "refused.txt");
+	assert!(refused.contains("The assignee is named to review this work."), "{refused}");
+	assert!(refused.contains("your work or any work above it"), "{refused}");
+	assert!(refused.contains("give the part to somebody else"), "{refused}");
 	setup.clean().await
 }
 
