@@ -897,8 +897,10 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let person = office.person();
 	for key in [item.key.clone(), item.key.to_lowercase()] {
 		let read = person.get_work_item(id, &key).await?;
-		// Only this answer counts the comments.
-		ensure!(WorkItem { comment_count: None, ..read } == done, "reading by {key} gives something else");
+		ensure!(
+			WorkItem { comment_count: None, reviews: None, ..read } == done,
+			"reading by {key} gives something else"
+		);
 		let query = WorkItemQuery { q: Some(key.clone()), ..Default::default() };
 		let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
 		ensure!(found == [item.id.clone()], "`q` with {key} finds {found:?}");

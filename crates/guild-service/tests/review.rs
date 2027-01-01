@@ -15,11 +15,19 @@ use guild_client::{
 	},
 };
 use mongodb::bson::{Document, doc};
+use serde_json::{json, to_value};
 use support::*;
 
 async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	Office::open_as(callers, Delivery::Stream, agents, 9).await
+}
+
+async fn with_revisions(guild: &Guild, agents: usize) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let ceilings = Limits { max_revisions: Some(10), ..Default::default() };
+	let limits = WorkspaceLimits { ceilings, period_seconds: None };
+	Office::limited(callers, Delivery::Stream, agents, 9, limits).await
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
@@ -84,6 +92,294 @@ fn stopped_for(ask: &Ask) -> Option<StopReason> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_child_and_its_parents_briefing_show_the_same_review() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let reviewer = agent(&office, 1);
+	let child = create(&office, &office.person, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.review = by(&reviewer);
+	})
+	.await?;
+	let note = &to_value(&child)?["notes"][0];
+	assert_eq!(note["code"], "review_by_itself");
+	let detail = note["detail"].as_str().unwrap();
+	assert!(detail.contains(office.agents[1].id.as_str()) && detail.contains(&child.key));
+	let before = to_value(read(&office, &child).await?)?;
+	assert_eq!(before["reviews"], json!([]));
+	assert!(before.get("notes").is_none());
+	let (_, held) = hold(&office, 0, &child).await?;
+	let submitted = hand_in(&office, 0, &held).await?;
+	assert!(to_value(submitted)?.get("reviews").is_none());
+	let ask = asked(&office, &child).await?;
+	let reviews = json!([{"kind":"ask","ask_id":ask.id,"reviewer":reviewer,"since":ask.created_at,
+		"run_id":held.run_id,"round":1,"open":true}]);
+	assert_eq!(to_value(read(&office, &child).await?)?["reviews"], reviews);
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	assert_eq!(briefing.related[0].work_item_id, child.id);
+	assert_eq!(to_value(&briefing.related[0])?["reviews"], reviews);
+	assert!(to_value(briefing.work_item)?.get("reviews").is_none());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_read_of_the_item_reports_no_reviews() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1).await?;
+	let item = office.assign(0).await?;
+	let created = to_value(&item)?;
+	assert!(created.get("notes").is_none() && created.get("reviews").is_none());
+	let listed = office.person.list_work_items(&office.workspace.id, &WorkItemQuery::default()).await?;
+	assert!(to_value(&listed.items[0])?.get("reviews").is_none());
+	assert_eq!(to_value(read(&office, &item).await?)?["reviews"], json!([]));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 3).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let item = create(&office, person, |task| task.review = by(&agent(&office, 1))).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	let check = CreateWorkItem { checks_id: Some(item.id.clone()), ..office.task(1) };
+	let after = CreateWorkItem { blocked_by: vec![item.id.clone()], ..office.task(1) };
+	let both = CreateWorkItem { checks_id: check.checks_id.clone(), ..after.clone() };
+	let different = CreateWorkItem { assignee: office.task(2).assignee, ..check.clone() };
+	let other = person.create_work_item(id, &different, &random()).await?;
+	assert!(to_value(other)?.get("notes").is_none());
+	let key = random();
+	let first = person.create_work_item(id, &check, &key).await?;
+	let blocked = person.create_work_item(id, &after, &random()).await?;
+	let twice = person.create_work_item(id, &both, &random()).await?;
+	let review = to_value(read(&office, &item).await?)?["reviews"][0].clone();
+	for made in [&first, &blocked, &twice] {
+		assert_eq!(read(&office, made).await?.id, made.id);
+		let notes = &to_value(made)?["notes"];
+		assert_eq!(notes[0]["code"], "review_open");
+		assert_eq!(notes.as_array().unwrap().len(), 1);
+		assert_eq!(notes[0]["work_item_id"], json!(item.id));
+		assert_eq!(notes[0]["review"], review);
+		let detail = notes[0]["detail"].as_str().unwrap();
+		assert!(detail.contains(&item.key) && detail.contains(office.agents[1].id.as_str()));
+		assert!(detail.contains(&format!("The review began at {}", ask.created_at.0)));
+	}
+	office.worker(1).answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
+	assert_eq!(person.create_work_item(id, &check, &key).await?, first);
+	let later = person.create_work_item(id, &check, &random()).await?;
+	assert!(to_value(later)?.get("notes").is_none());
+	let (visible, _) = hold(&office, 1, &blocked).await?;
+	let done = to_value(read(&office, &item).await?)?;
+	assert_eq!(to_value(&visible.related[0])?["reviews"], done["reviews"]);
+	let hidden = CreateWorkItem { assignee: office.task(2).assignee, ..after };
+	let hidden = person.create_work_item(id, &hidden, &random()).await?;
+	let (briefing, _) = hold(&office, 2, &hidden).await?;
+	assert!(to_value(&briefing.related[0])?.get("reviews").is_none());
+	let blocker = office.worker(2).get_work_item(id, &item.key).await?;
+	assert!(to_value(blocker)?.get("reviews").is_none());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reviews_are_unknown_until_the_workspace_has_rebuilt_its_asks() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = with_revisions(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let child = async || {
+		create(&office, &office.person, |task| {
+			task.parent_id = Some(parent.id.clone());
+			task.review = by(&agent(&office, 1));
+		})
+		.await
+	};
+	let first = child().await?;
+	let later = child().await?;
+	request_changes(&office, &first, 0, "Shorter").await?;
+	request_changes(&office, &later, 20, "Shorter").await?;
+	let open = [asked(&office, &first).await?, asked(&office, &later).await?];
+	let id = &office.workspace.id;
+	let asks = guild.data().await?.collection::<Document>("asks");
+	let keys = open.each_ref().map(|ask| format!("{id}/{}", ask.id));
+	let wanted = CreateWorkItem { blocked_by: vec![first.id.clone(), later.id.clone()], ..office.task(1) };
+	let notes = async || -> Outcome<_> {
+		let made = office.person.create_work_item(id, &wanted, &random()).await?;
+		Ok(made.notes.into_iter().filter_map(|n| n.review?.ask_id).collect::<Vec<_>>())
+	};
+
+	guild.replicas[0].kill().await;
+	let old = doc! { "$set": { "i.v": 2_i64 }, "$unset": { "i.review": "" } };
+	assert_eq!(asks.update_many(doc! { "_id": { "$in": &keys[..] } }, old).await?.matched_count, 2);
+	let mut lock = asks.client().start_session().await?;
+	lock.start_transaction().await?;
+	asks.update_one(doc! { "_id": &keys[0] }, doc! { "$inc": { "held": 1 } }).session(&mut lock).await?;
+	guild.add().await?;
+	let single = read(&office, &first).await?;
+	let partial = read(&office, &later).await?;
+	let other = read(&office, &parent).await?;
+	let (before, held) = hold(&office, 2, &parent).await?;
+	let during = notes().await?;
+	assert_eq!(asks.count_documents(doc! { "i.v": 2_i64 }).await?, 2);
+	assert_eq!(single.status, Status::InReview);
+	assert!(single.reviews.is_none());
+	assert!(partial.reviews.is_none());
+	assert!(other.reviews.is_none());
+	assert_eq!(before.related.len(), 2);
+	assert!(before.related.iter().all(|r| r.reviews.is_none()));
+	assert_eq!(during.len(), 2);
+	let release = Release { reason: String::new(), counts: false, continuation: None, usage: None };
+	office.worker(2).release_run(&held, &release, &random()).await?;
+	lock.abort_transaction().await?;
+	guild.replicas[1].kill().await;
+	guild.add().await?;
+	until("both reviews are indexed", 30, async || {
+		Ok((asks.count_documents(doc! { "_id": { "$in": &keys[..] }, "i.review": { "$exists": true } }).await? == 2)
+			.then_some(()))
+	})
+	.await?;
+	until("the parent is on offer again", 20, async || {
+		Ok(read(&office, &parent).await?.holds.is_empty().then_some(()))
+	})
+	.await?;
+	let (after, _) = hold(&office, 2, &parent).await?;
+	let rebuilt = notes().await?;
+	assert_eq!(rebuilt, during);
+	for ((item, ask), count) in [&first, &later].into_iter().zip(open).zip([1, 20]) {
+		let list = read(&office, item).await?.reviews.unwrap();
+		assert_eq!(list.len(), count);
+		assert_eq!(list.last().unwrap().ask_id.as_ref(), Some(&ask.id));
+		assert!(rebuilt.contains(&ask.id));
+		let child = after.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+		assert_eq!(child.reviews.as_ref(), Some(&list));
+	}
+	assert_eq!(read(&office, &parent).await?.reviews, Some(vec![]));
+	guild.clean().await
+}
+
+async fn request_changes(office: &Office, item: &WorkItem, rounds: u32, feedback: &str) -> Outcome {
+	let changes = verdict(Verdict::RequestChanges, feedback);
+	for round in 1..=rounds {
+		let (_, held) = hold(office, 0, item).await?;
+		hand_in(office, 0, &held).await?;
+		let ask = asked(office, item).await?;
+		office.worker(1).answer_ask(&office.workspace.id, &ask.id, &changes, &random()).await?;
+		if round % 10 == 0 {
+			let stop = asked(office, item).await?;
+			let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+			let more = AnswerAsk { answer, usage: None };
+			office.person.answer_ask(&office.workspace.id, &stop.id, &more, &random()).await?;
+		}
+	}
+	let (_, held) = hold(office, 0, item).await?;
+	hand_in(office, 0, &held).await?;
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_does_not_rule_out_reviews_beyond_the_limit() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = with_revisions(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let child = async || {
+		create(&office, &office.person, |task| {
+			task.parent_id = Some(parent.id.clone());
+			task.review = by(&agent(&office, 1));
+		})
+		.await
+	};
+	let earlier = child().await?;
+	let recent = child().await?;
+	request_changes(&office, &earlier, 0, "Shorter").await?;
+	request_changes(&office, &recent, 40, "Shorter").await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	let related = |item: &WorkItem| briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+	assert!(related(&earlier).reviews.is_none());
+	let reviews = related(&recent).reviews.as_ref().unwrap();
+	assert_eq!(reviews.len(), 20);
+	assert_eq!(reviews[0].round, Some(22));
+	assert_eq!(reviews[19].round, Some(41));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_omits_unknown_reviews_at_the_byte_limit() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = with_revisions(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let earlier = create(&office, &office.person, |task| task.parent_id = Some(parent.id.clone())).await?;
+	let recent = create(&office, &office.person, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.review = by(&agent(&office, 1));
+	})
+	.await?;
+	request_changes(&office, &recent, 37, &"字".repeat(20_000)).await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	let related = |item: &WorkItem| briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+	assert_eq!(related(&recent).reviews.as_ref().unwrap().last().unwrap().round, Some(38));
+	assert!(related(&earlier).reviews.is_none());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_note_examines_only_the_open_review() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let office = with_revisions(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let item = create(&office, person, |task| task.review = by(&agent(&office, 1))).await?;
+	request_changes(&office, &item, 20, "Shorter").await?;
+	let ask = asked(&office, &item).await?;
+	let question = CreateAsk {
+		to: ask.to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	few_at_a_time((0..60).map(|_| async { person.create_ask(id, &item.id, &question, &random()).await })).await?;
+	line.heard();
+	let task = CreateWorkItem { checks_id: Some(item.id.clone()), ..office.task(1) };
+	let made = person.create_work_item(id, &task, &random()).await?;
+	assert_eq!(made.notes[0].review.as_ref().unwrap().ask_id, Some(ask.id));
+	let read =
+		line.heard().into_iter().find(|q| q.what == "find asks" && q.command().to_string().contains(item.id.as_str()));
+	let command = read.ok_or("no review query")?.command();
+	let mut find = Document::new();
+	for field in ["find", "filter", "projection", "limit", "hint", "sort"] {
+		if let Some(value) = command.get(field) {
+			find.insert(field, value.clone());
+		}
+	}
+	let plan = guild.data().await?.run_command(doc! { "explain": find, "verbosity": "executionStats" }).await?;
+	let stats = plan.get_document("executionStats")?;
+	let number = |field| stats.get_i64(field).or_else(|_| stats.get_i32(field).map(i64::from));
+	assert_eq!(number("nReturned")?, 1);
+	assert_eq!(number("totalDocsExamined")?, 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_twenty_reviews_stay_in_order() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = with_revisions(&guild, 2).await?;
+	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
+	request_changes(&office, &item, 20, "Shorter").await?;
+	let last = asked(&office, &item).await?;
+	let key = format!("{}/{}", item.workspace_id, last.id);
+	let earlier = item.created_at.0 - std::time::Duration::from_secs(5);
+	guild.edit("asks", &key, |doc| doc["ask"]["created_at"] = earlier.to_string().into()).await?;
+	let item = to_value(read(&office, &item).await?)?;
+	assert_eq!(item["reviews"][0]["round"], 2);
+	assert_eq!(item["reviews"].as_array().unwrap().len(), 20);
+	assert_eq!(item["reviews"][19]["round"], 21);
+	assert_eq!(item["reviews"][19]["open"], true);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 2).await?;
@@ -105,7 +401,7 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	assert_eq!(code(reviewer.answer_ask(id, &ask.id, &silent, &random()).await), Some(ErrorCode::InvalidRequest));
 	let mut changes = verdict(Verdict::RequestChanges, "Add a table");
 	changes.usage = Some(Usage { spend_micros: 7, ..Default::default() });
-	reviewer.answer_ask(id, &ask.id, &changes, &random()).await?;
+	let changed = reviewer.answer_ask(id, &ask.id, &changes, &random()).await?;
 
 	// It is on offer at once, to the same worker, who reads the feedback.
 	let back = read(&office, &item).await?;
@@ -116,10 +412,19 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	hand_in(&office, 0, &held).await?;
 	let ask = asked(&office, &item).await?;
 	assert_eq!(review_of(&ask), Some(2));
-	reviewer.answer_ask(id, &ask.id, &approve, &random()).await?;
+	let approved = reviewer.answer_ask(id, &ask.id, &approve, &random()).await?;
 	let done = read(&office, &item).await?;
 	assert_eq!(done.status, Status::Completed);
 	assert_eq!(done.first_agent_started_at, Some(first.run.started_at));
+	let reviews = &to_value(done)?["reviews"];
+	assert_eq!(reviews[0]["round"], 1);
+	assert_eq!(reviews.as_array().unwrap().len(), 2);
+	assert_eq!(reviews[0]["verdict"], "request_changes");
+	assert_eq!(reviews[0]["ended_at"], json!(changed.answered_at));
+	assert_eq!(reviews[1]["round"], 2);
+	assert_eq!(reviews[1]["open"], false);
+	assert_eq!(reviews[1]["verdict"], "approve");
+	assert_eq!(reviews[1]["ended_at"], json!(approved.answered_at));
 	guild.clean().await
 }
 
@@ -333,6 +638,15 @@ async fn a_person_replaces_the_reviewer_and_ends_the_rounds() -> Outcome {
 	assert_eq!(alice.get_ask(id, &first.id).await?.state, AskState::Canceled);
 	let ask = asked(&office, &item).await?;
 	assert_eq!((review_of(&ask), &ask.to, ask.escalates_at), (Some(1), &bob_id, None));
+	let current = to_value(read(&office, &item).await?)?;
+	assert_eq!(current["reviews"][0]["ask_id"], json!(ask.id));
+	assert_eq!(current["reviews"].as_array().unwrap().len(), 1);
+	let check = create(&office, alice, |task| {
+		task.checks_id = Some(item.id.clone());
+		task.assignee = to(&bob_id).assignee;
+	})
+	.await?;
+	assert_eq!(to_value(check)?["notes"][0]["review"]["reviewer"], json!(bob_id));
 
 	let more = verdict(Verdict::RequestChanges, "Shorter");
 	bob.answer_ask(id, &ask.id, &more, &random()).await?;

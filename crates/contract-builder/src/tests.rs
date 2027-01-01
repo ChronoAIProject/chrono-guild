@@ -269,6 +269,43 @@ fn changed(source: &str) -> Artifact {
 	build(dir.path()).unwrap()
 }
 
+fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
+	let step = "step: Step(1)";
+	assert_eq!(rust.matches(step).count(), 1, "{name}");
+	let dir = source_dir(outline, &rust.replace(step, "step: Step(2)"));
+	let artifact = build(dir.path()).unwrap();
+	let v = artifact.version;
+	assert_eq!(v.state, VersionState::Refused, "{name}");
+	assert!(!v.proven && v.build.is_none() && artifact.module.is_none(), "{name}");
+	let p = &v.problems[0];
+	let line = rust.lines().position(|s| s.contains("ensures initial(n, out)")).unwrap() + 1;
+	assert_eq!((p.file.as_str(), p.line as usize), (PROGRAM, line), "{name}: {p:?}");
+	assert!(p.text.contains("postcondition not satisfied"), "{name}: {p:?}");
+	println!("{name} rejected step 2 at the start postcondition on line {line}");
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn wrong_start_order_in_examples_and_built_ins() {
+	for name in
+		["builder/tests/small", "builder/tests/confirm", "built-in/write-a-text", "built-in/chrono-harness-engineering"]
+	{
+		let dir = Path::new(CONTRACTS).join(name);
+		let outline = fs::read_to_string(dir.join(source::OUTLINE)).unwrap();
+		let rust = fs::read_to_string(dir.join(PROGRAM)).unwrap();
+		rejects_wrong_start_order(name, &outline, &rust);
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn wrong_start_order_in_both_phase_sets() {
+	for code in [false, true] {
+		let (outline, rust) = phases(code);
+		rejects_wrong_start_order(if code { "code" } else { "text" }, &outline, &rust);
+	}
+}
+
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn false_promise_fails_in_verus_and_has_no_module() {

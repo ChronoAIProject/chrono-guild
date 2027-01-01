@@ -499,6 +499,25 @@ fn work_items_and_questions_keep_their_old_shape() {
 }
 
 #[test]
+fn reviews_and_notes_allow_older_and_newer_answers() {
+	let schema = schema_for!(WorkItem).to_value();
+	let mut item = sample(&schema, &schema, false);
+	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
+	let old: WorkItem = serde_json::from_value(item.clone()).unwrap();
+	assert!(json!(old).get("reviews").is_none() && json!(old).get("notes").is_none());
+	wire::<RelatedResult>(related.clone());
+	let reviews = json!([{"kind":"future","since":AT,"open":true}]);
+	item["reviews"] = reviews.clone();
+	related["reviews"] = reviews;
+	item["notes"] = json!([{"code":"future","detail":"Check this."}]);
+	let item: WorkItem = serde_json::from_value(item).unwrap();
+	let related: RelatedResult = serde_json::from_value(related).unwrap();
+	assert_eq!(json!(item)["reviews"][0]["kind"], "unknown");
+	assert_eq!(json!(item)["notes"][0]["code"], "unknown");
+	assert_eq!(json!(related)["reviews"][0]["kind"], "unknown");
+}
+
+#[test]
 fn contracts_have_one_event_and_three_person_only_changes() {
 	wire::<ContractChanged>(json!({"id":CONTRACT,"revision":2,"fields":["approved_version"],
 		"newest_version":1,"approved_version":1}));
@@ -886,7 +905,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
-		BlockerFailed OnFailure
+		BlockerFailed OnFailure ReviewKind NoteCode
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState

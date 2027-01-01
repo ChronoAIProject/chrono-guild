@@ -84,15 +84,6 @@ impl Cx<'_> {
 		Err(Fault::Refused(at_limit(&why, limit)))
 	}
 
-	/// How many there are, for whoever can read them. An agent can read what its work waits for without its comments.
-	pub async fn comments_on(&mut self, who: &Who, doc: &ItemDoc) -> Result<Option<u64>, Fault> {
-		if !self.may_see(who, doc).await? {
-			return Ok(None);
-		}
-		let there = Query::default().is("item", doc.item.id.as_str());
-		self.tx.count::<CommentDoc>(there).await.map(Some)
-	}
-
 	async fn comment(&mut self, item: &WorkItemId, id: &CommentId) -> Result<CommentDoc, Fault> {
 		let found: Option<CommentDoc> = self.tx.get(&within(&self.workspace_id(), id)).await?;
 		found.filter(|doc| doc.comment.work_item_id == *item).ok_or_else(not_found)

@@ -6,7 +6,7 @@ use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, 
 
 use crate::{
 	boxed::boxed,
-	cx::{Cx, Who},
+	cx::{Cx, ENOUGH_BYTES, Who},
 	docs::*,
 	fault::{Fault, refuse},
 	leaders::is_up,
@@ -64,7 +64,108 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 	}
 }
 
+const REVIEWS_PER_ITEM: usize = 20;
+
 impl Cx<'_> {
+	pub async fn reviews<'a>(
+		&mut self,
+		items: impl IntoIterator<Item = &'a WorkItemId>,
+		open_to: Option<&Party>,
+	) -> Result<BTreeMap<WorkItemId, Vec<ItemReview>>, Fault> {
+		let mut reviews: BTreeMap<_, Vec<_>> = items.into_iter().map(|id| (id.clone(), vec![])).collect();
+		if reviews.is_empty() {
+			return Ok(reviews);
+		}
+		let limit = (reviews.len() * REVIEWS_PER_ITEM).min(200);
+		let asks = if let Some(who) = open_to {
+			let query = Query::default().one_of("review", reviews.keys().map(open_review_key)).limit(reviews.len());
+			let mut open = self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?;
+			// Each item in review has one open ask. An older writer can leave it without the search key.
+			if open.docs.len() < reviews.len() && open.bytes < ENOUGH_BYTES {
+				let indexed: BTreeSet<_> = open.docs.iter().filter_map(|d| d.ask.work_item_id.as_ref()).collect();
+				let missing = reviews.keys().filter(|id| !indexed.contains(id)).map(WorkItemId::as_str);
+				let old = Query::default().one_of("item", missing).is("open_to", party_id(who)).newest(limit);
+				let fallback = self.tx.find_part::<AskDoc>(old, ENOUGH_BYTES - open.bytes).await?;
+				open.docs.extend(fallback.docs);
+			}
+			open.docs.retain(|doc| &doc.ask.to == who);
+			open
+		} else {
+			let old = Query::default().before(INDEX_VERSION, ASKS_VERSION).starting(self.workspace_id().as_str());
+			if !self.tx.keys_of::<AskDoc>(old.limit(1)).await?.is_empty() {
+				return Ok(BTreeMap::new());
+			}
+			// Ask ids follow workspace order even when replica clocks disagree.
+			let query = Query::default().one_of("review", reviews.keys().map(WorkItemId::as_str)).newest(limit);
+			self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?
+		};
+		let review = |AskDoc { ask, .. }: AskDoc| {
+			let AskBody::Review { run_id, round } = ask.body else { return None };
+			let verdict = match (ask.state, ask.answer) {
+				(AskState::Open, _) => None,
+				(AskState::Answered, Some(Answer::Review { verdict, .. })) => Some(verdict),
+				_ => return None,
+			};
+			let review = ItemReview {
+				kind: ReviewKind::Ask,
+				ask_id: Some(ask.id),
+				work_item_id: None,
+				reviewer: Some(assignee_of(&ask.to)),
+				since: ask.created_at,
+				run_id: Some(run_id),
+				round: Some(round),
+				open: ask.state == AskState::Open,
+				verdict,
+				status: None,
+				ended_at: ask.answered_at,
+			};
+			Some((ask.work_item_id?, review))
+		};
+		let full = asks.next.is_some() || asks.docs.len() == limit;
+		for (id, review) in asks.docs.into_iter().filter_map(review) {
+			reviews.entry(id).or_default().push(review);
+		}
+		reviews.retain(|_, list| {
+			list.drain(..list.len().saturating_sub(REVIEWS_PER_ITEM));
+			!full || !list.is_empty()
+		});
+		Ok(reviews)
+	}
+
+	pub async fn review_notes(
+		&mut self,
+		item: &StoredItem,
+		targets: &BTreeMap<WorkItemId, (String, Status)>,
+	) -> Result<Vec<Note>, Fault> {
+		let mut notes = vec![];
+		let reviewer = match &item.review {
+			ReviewPolicy::Reviewer { reviewer } => Some(party_id(reviewer)),
+			ReviewPolicy::Leader { .. } => Some("the reviewer"),
+			_ => None,
+		};
+		if let Some(who) = reviewer {
+			let detail = format!(
+				"Guild starts the review of {} by itself when a result is submitted. Its reviewer is set to {who}. No separate work is needed for the review.",
+				item.key
+			);
+			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
+		}
+		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
+		let items = targets.iter().filter_map(|(id, (_, status))| (*status == Status::InReview).then_some(id));
+		for (id, mut reviews) in self.reviews(items, Some(&who)).await? {
+			let Some(review) = reviews.pop() else { continue };
+			let detail = format!(
+				"{} has the open review of {}. The review began at {}. Guild created {} anyway.",
+				party_id(&who),
+				targets[&id].0,
+				review.since.0,
+				item.key
+			);
+			notes.push(Note { code: NoteCode::ReviewOpen, detail, work_item_id: Some(id), review: Some(review) });
+		}
+		Ok(notes)
+	}
+
 	/// Read the tree and its runs together for all orders in this transaction.
 	/// A named assignment counts while open. Every actual run continues to count.
 	pub(crate) async fn step_workers(

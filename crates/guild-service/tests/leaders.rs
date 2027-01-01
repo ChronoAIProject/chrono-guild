@@ -509,6 +509,7 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 		task.review = ReviewPolicy::Leader { role: None };
 	};
 	let item = create(&office, reviewed).await?;
+	assert_eq!(serde_json::to_value(&item)?["notes"][0]["code"], "review_by_itself");
 	let done = submit(&office, 1, &take(&office, 1, &item).await?).await?;
 	assert_eq!(done.status, Status::InReview);
 	let ask = asked(&office, &item).await?;

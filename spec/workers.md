@@ -399,6 +399,12 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child. A [request for changes](coordination.md#review) sends the child back to its assigned worker or department unless Guild stops for a decision.
 
+Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
+
+Guild shows up to 20 recent open or answered reviews per item, oldest first. Rounds stay in order even if the clocks disagree. A briefing shares one read of 20 times the number of visible items, up to 200. It can show only the newest rounds for an item. If the read reaches its count or byte limit, Guild omits `reviews` for each item for which it found nothing.
+
+Only an empty list means no reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask in the workspace still needs its search fields rebuilt. During the rebuild, `createWorkItem` can still find an open review by item and recipient in a limited read of open asks.
+
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 
 - A `review` with `answer.verdict` set to `approve` names the run in `body.run_id` and the round in `body.round`. Use `answered_by` and `answered_at` to see who approved it and when. If the ask moved, `escalated_from` and `pass_reason` say who had it before and why it moved.
