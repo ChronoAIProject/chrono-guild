@@ -11,15 +11,15 @@ fn source() -> CreateContract {
 async fn team(o: &Office, version: &ContractVersion) -> Outcome<ApproveContract> {
 	let agent = |n: usize| Assignee::Agent(o.agents[n].id.clone());
 	let person = Assignee::Member(o.workspace.escalation_contact.clone());
-	let (work, judge, checker) = match o.agents.len() {
-		3 => (person.clone(), agent(0), 0),
-		4 => (agent(0), agent(3), 1),
+	let (work, judge, challenger) = match o.agents.len() {
+		3 => (person.clone(), agent(0), agent(0)),
+		4 => (agent(0), agent(3), agent(1)),
 		_ => panic!("expected three or four agents"),
 	};
 	let commands = &version.outline.commands;
 	let capabilities = commands.iter().map(|c| format!("command:{c}")).collect::<Vec<_>>();
 	for n in 0..o.agents.len() {
-		let options = if n == checker {
+		let options = if n == 1 {
 			json!({"capabilities":capabilities,"supports":["commands","expected_values","check_reports"]})
 		} else if n == 0 {
 			json!({"capabilities":["command:test","command:safe","command:deployed"]})
@@ -30,17 +30,17 @@ async fn team(o: &Office, version: &ContractVersion) -> Outcome<ApproveContract>
 	}
 	let roles = [
 		("planner".into(), work.clone()),
-		("challenger".into(), agent(checker)),
+		("challenger".into(), challenger.clone()),
 		("builder".into(), work.clone()),
 		("reader".into(), agent(1)),
 		("breaker".into(), agent(2)),
 		("approver".into(), person),
 		("judge".into(), judge),
 		("merger".into(), work),
-		("tester".into(), agent(checker)),
+		("tester".into(), challenger),
 	]
 	.into();
-	let checks = commands.iter().map(|c| (c.clone(), o.agents[checker].id.clone())).collect();
+	let checks = commands.iter().map(|c| (c.clone(), o.agents[1].id.clone())).collect();
 	Ok(ApproveContract { hash: version.hash.clone(), roles, checks })
 }
 
@@ -462,7 +462,7 @@ async fn three_agents_suffice_when_the_approver_also_does_the_work() -> Outcome 
 	for role in ["challenger", "tester"] {
 		assert_eq!(approval.roles[role], approval.roles["judge"]);
 	}
-	assert!(approval.checks.values().all(|worker| Assignee::Agent(worker.clone()) == approval.roles["judge"]));
+	assert!(approval.checks.values().all(|worker| Assignee::Agent(worker.clone()) == approval.roles["reader"]));
 	let run = Run::with_options(&o, &cid, true, false, true).await?;
 	let (commit, merged) = ("a".repeat(40), "b".repeat(40));
 	run.send(&run.plan().await?, submit(json!({"approved":true}))).await?;

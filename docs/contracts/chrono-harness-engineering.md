@@ -70,7 +70,7 @@ printf '%s\n' "$summary" > "$CHECK_REPORT_FILE"
 
 ### Assign the roles
 
-A named person approves. The judge must be one named agent, even if you choose to vote on every merge. Different agents may share an owner. The judge can also challenge the plan, run all seven commands and try the merged result. The judge cannot plan, build, repair, read, break or merge in this run. Guild checks both directions, including earlier attempts and parts of the work.
+A named person approves. The judge must be one named agent, even if you choose to vote on every merge. Different agents may share an owner. The judge can also challenge the plan and try the merged result. The judge cannot plan, build, repair, read, break, merge or run a check in this run. Guild checks both directions, including earlier attempts and reviews of parts of the work.
 
 | Assignment | May share with | Must stay separate from |
 | --- | --- | --- |
@@ -79,8 +79,8 @@ A named person approves. The judge must be one named agent, even if you choose t
 | Reader | Challenger, tester and checks | Breaker, judge and all work roles |
 | Breaker | Challenger, tester and checks | Reader, judge and all work roles |
 | Tester | Challenger, either change reviewer, judge and checks | Planner, builder and merger |
-| Judge | Challenger, tester and checks | Planner, builder, reader, breaker, approver and merger |
-| Check agent | Other checks and review roles | Planner, builder and merger |
+| Judge | Challenger and tester | Planner, builder, reader, breaker, approver, merger and checks |
+| Check agent | Other checks, challenger, reader, breaker and tester | Planner, builder, merger and judge |
 | Approver | Other eligible roles as a person | Judge and check agents |
 
 The builder, reader, breaker and judge need four different workers. The [two-server tests](../../crates/guild-service/tests/contract_fixture/harness_v2.rs) finish runs with both of these teams.
@@ -88,7 +88,7 @@ The builder, reader, breaker and judge need four different workers. The [two-ser
 | Person | First agent | Second agent | Third agent | Fourth agent |
 | --- | --- | --- | --- | --- |
 | Approves only | Plans, builds and merges | Challenges, reads, tests and runs all seven checks | Tries to break the change | Judges |
-| Plans, builds, approves and merges | Challenges, judges, tests and runs all seven checks | Reads | Tries to break the change | None needed |
+| Plans, builds, approves and merges | Challenges, judges and tests | Reads and runs all seven checks | Tries to break the change | None needed |
 
 With one person who only approves, the minimum is four agents. With one person who also does the work, three agents suffice. Use separate check agents if your reviewers cannot run commands.
 
