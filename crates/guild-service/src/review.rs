@@ -330,7 +330,7 @@ impl Cx<'_> {
 		};
 		if let Some(who) = reviewer {
 			let detail = format!(
-				"Guild automatically asks {who} to review {} as soon as a result is submitted, so no separate work is needed for the review.",
+				"Guild starts the review of {} by itself when a result is submitted. Its reviewer is set to {who}. No separate work is needed for the review.",
 				item.key
 			);
 			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
