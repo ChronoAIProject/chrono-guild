@@ -190,6 +190,17 @@ async fn an_older_ask_appears_in_reviews_after_the_rebuild() -> Outcome {
 	let old = doc! { "$set": { "i.v": 2_i64 }, "$unset": { "i.review": "" } };
 	assert_eq!(asks.update_one(doc! { "_id": &key }, old).await?.matched_count, 1);
 	guild.add().await?;
+	let before = to_value(read(&office, &item).await?)?;
+	assert!(before.get("reviews").is_none());
+	let check = CreateWorkItem {
+		checks_id: Some(item.id.clone()),
+		assignee: Some(Assignee::Agent(office.agents[1].id.clone())),
+		..office.task(0)
+	};
+	let made = office.person.create_work_item(&item.workspace_id, &check, &random()).await?;
+	let note = &to_value(made)?["notes"][0];
+	assert_eq!(note["code"], "review_open");
+	assert_eq!(note["review"]["ask_id"], json!(ask.id));
 	until("the review is indexed", 30, async || {
 		Ok(asks.find_one(doc! { "_id": &key, "i.v": 3_i64, "i.review": item.id.as_str() }).await?)
 	})
