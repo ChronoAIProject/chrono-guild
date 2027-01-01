@@ -4,6 +4,12 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.2.0
+
+Contract authors can set `reviewed` on an [outline](spec/contracts.md) to require a plan review and separate groups of checks and reviews. Omit it for existing contracts. Rust callers that construct an `Outline` add `reviewed: None`.
+
+**You can go back** to `1.1.0`. Wait for every replica to support the new field before using it. An older replica ignores it on stored outlines and can drop it when rewriting them. Keep the original files to republish affected versions.
+
 ## 1.1.0
 
 This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.

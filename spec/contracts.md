@@ -33,6 +33,8 @@ The name and built-in key describe how the contract started. Publishing a versio
 
 Every version has a valid outline. If Guild cannot read the outline, it returns `invalid_request` with field errors and creates no version. A state's `name` is what people see and cannot be blank. If the state uses a library block with a different name, give that block's name in `phase` (up to 100 characters). For example, a state called `Writing` can use the `Building` block. Omit `phase` to look up the block by `name`. Each library block can belong to only one state.
 
+Set `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}` to select the [reviewed plan](../docs/contract-builder.md) blocks. The input must be a required yes/no question. Only this profile recognizes the phases `Challenging`, `Reviewing`, `Trying` and `Draining`. Omit `reviewed` for earlier outlines.
+
 When the builder reports `build.logic_sha256`, it covers exactly the files the prover checked, including the library, generated tables and wrappers, and the author's file. A change to a wrapper can change this hash even if both source files stay the same.
 
 ## Approve a version

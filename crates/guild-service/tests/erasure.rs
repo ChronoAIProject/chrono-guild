@@ -691,6 +691,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	let files = |text: &str| CreateContract::Source {
 		outline: json!({
 			"name":text, "limits":{"steps":2,"at_once":1,"days":1},
+			"reviewed":{"replans":2,"repairs":3,"vote_input":text},
 			"needs":[{"name":"value","type":"choice","about":text,"required":true,"choices":[text]}],
 			"roles":[{"name":"role","about":text}],"commands":["lint"],
 			"steps":[
@@ -706,6 +707,7 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	guild.build_contract(id, &contract.id).await?;
 	let version = office.person.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(version.outline.states[0].phase.as_deref(), Some("Building"));
+	assert_eq!(version.outline.reviewed.as_ref().unwrap().vote_input, THEIRS);
 	let wanted = ApproveContract {
 		hash: version.hash.clone(),
 		roles: [("role".into(), Assignee::Member(office.workspace.escalation_contact.clone()))].into(),
@@ -789,10 +791,12 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 	assert_eq!(erased.hash, version.hash);
 	assert_eq!(erased.state, VersionState::Refused);
 	assert!(erased.outline.states.is_empty());
+	assert!(erased.outline.reviewed.is_none());
 	assert!(erased.source.is_none() && erased.approval.is_none() && erased.build.is_none());
 	assert!(!erased.proven && erased.promises.is_empty() && erased.problems.is_empty() && erased.examples.is_empty());
 	let other = bob.get_contract_version(id, &contract.id, next.number).await?;
 	assert_eq!(other.outline.states[0].phase.as_deref(), Some("Building"));
+	assert_eq!(other.outline.reviewed.unwrap().vote_input, OTHERS);
 	assert_eq!(other.source.unwrap().rust, OTHERS);
 	let hers = bob.get_work_item(id, first.as_str()).await?;
 	assert_eq!((hers.title, hers.goal.as_str()), (said(OTHERS, "better title"), "Erased"));

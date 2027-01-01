@@ -149,6 +149,29 @@ pub struct Outline {
 	pub states: Vec<StateOutline>,
 	#[schemars(inner(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$")))]
 	pub commands: Vec<String>,
+	/// Selects the library blocks for a reviewed plan and two stages of checks.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reviewed: Option<Reviewed>,
+}
+
+impl Outline {
+	pub fn library_phase<'a>(&self, state: &'a StateOutline) -> Option<&'a str> {
+		let phase = state.phase.as_deref().unwrap_or(&state.name);
+		if self.reviewed.is_some() && matches!(phase, "Challenging" | "Reviewing" | "Trying" | "Draining") {
+			Some(phase)
+		} else {
+			state.library_phase()
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Reviewed {
+	pub replans: u32,
+	pub repairs: u32,
+	/// Name of the required yes/no input that asks for a vote.
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub vote_input: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

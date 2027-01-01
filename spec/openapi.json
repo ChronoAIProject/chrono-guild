@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -27260,6 +27260,17 @@
               "maxLength": 56,
               "pattern": "^[A-Za-z0-9_.-]+$"
             }
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reviewed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selects the library blocks for a reviewed plan and two stages of checks."
           }
         },
         "required": [
@@ -27528,6 +27539,35 @@
         },
         "required": [
           "to"
+        ]
+      },
+      "Reviewed": {
+        "type": "object",
+        "properties": {
+          "replans": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "repairs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "vote_input": {
+            "type": "string",
+            "description": "Name of the required yes/no input that asks for a vote.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          }
+        },
+        "required": [
+          "replans",
+          "repairs",
+          "vote_input"
         ]
       },
       "Promise": {

@@ -671,6 +671,7 @@ impl Job<'_> {
 				outline.needs.clear();
 				outline.roles.clear();
 				outline.commands.clear();
+				outline.reviewed = None;
 				outline.steps.clear();
 				outline.states.clear();
 				version.examples.clear();
