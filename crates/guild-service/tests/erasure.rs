@@ -681,7 +681,8 @@ async fn every_workspace_that_knows_a_person_is_found() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
-	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let guild =
+		Guild::with(2, vec![("GUILD_CONTRACTS", "true".into()), ("GUILD_REVIEWED_CONTRACTS", "true".into())]).await?;
 	let office = open(&guild).await?;
 	let (id, bob, root) = (&office.workspace.id, person(&guild, "bob"), person(&guild, "root"));
 	office.person.put_member(id, "bob", &PutMember::new("Bob", Role::Admin)).await?;

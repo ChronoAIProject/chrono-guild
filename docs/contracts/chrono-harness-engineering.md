@@ -109,7 +109,7 @@ A retryable failure of a check or review gets one more attempt on the same item,
 
 Failure to run costs no repair. Outside the two risk checks, outstanding siblings finish first. A failure takes precedence over a negative verdict. A failed work step or exhausted repair or plan budget also leaves the run stuck.
 
-- With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see. A separate part below a step still asks a person if the part exhausts its own retries.
+- With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see. A separate part below a step still asks a person if it exhausts its own retries or has no eligible reviewer left.
 - With **No**, Guild asks who takes over. **Nobody** and **I take over** both stop the run.
 
 Stopping leaves earlier merges in place. The limits are **63 orders including End, 62 answers, three open orders at once and seven days**. With agents deciding there is no handoff, so at most **62 orders and 61 answers** are possible. The order bound cannot guarantee an answer by the deadline.

@@ -128,7 +128,7 @@ A check records the command, exit code and duration in milliseconds. Its evidenc
 
 The run item carries `contract`. Each step is a child work item with `step` pointing back to the run item. When a question has `closed` set to true, the answer must equal one of its choices. A question without that field still accepts free text.
 
-When the run starts with the input named by `reviewed.delegate_input` set to Yes, exhausting retries on a step sends one failure to the program. The earlier attempts send none. A part below a step that exhausts its own retries still asks a person. Workspace stops, spend limits and the controls on ordinary work still apply.
+When the run starts with the input named by `reviewed.delegate_input` set to Yes, exhausting retries on a step sends one failure to the program. The earlier attempts send none. A part below a step still asks a person if it exhausts its own retries or has no eligible reviewer left. Workspace stops, spend limits and the controls on ordinary work still apply.
 
 If that run ends as `stopped`, read the root with `getWorkItem`. The response includes `result.output.open_points` and `result.output.merges`. Each open point names the step, order, reason, key and work item ID. It includes the findings or report and commit when available. The `item` and `log` paths open the full work item and the run log when there is a run. The merge list records completed merges, even if later checks failed. A shortened finding has `cut` set to true. If the output would exceed 64 KiB, `omitted` counts entries left out.
 
