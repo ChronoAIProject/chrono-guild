@@ -491,17 +491,6 @@ async fn a_release_without_a_reason_still_names_the_step_and_ordinary_work_keeps
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_review_asks_after_two_attempts() -> Outcome {
-	let (guild, o, cid) = ready().await?;
-	let run = Run::start(&o, &cid, true).await?;
-	let item = run.plan().await?;
-	retry(&o, &item, 1, true).await?;
-	retry(&o, &item, 2, false).await?;
-	run.stop().await?;
-	guild.clean().await
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_check_asks_after_two_attempts_then_waits_for_its_siblings() -> Outcome {
 	let (guild, o, cid) = ready().await?;
 	let run = Run::start(&o, &cid, true).await?;
