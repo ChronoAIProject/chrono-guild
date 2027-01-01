@@ -384,6 +384,7 @@ async fn leaving_cancels_the_question_without_an_answer_on_someone_elses_behalf(
 	let history = p.list_contract_history(id, &root.id, &PageQuery::default()).await?;
 	assert_eq!(history.items.last().unwrap().body.as_ref().unwrap()["reason"], "assignee_gone");
 	follows(&o, &root.id).await?;
+	legacy_end(&guild, &o, &root.id, "assignee_gone").await?;
 	guild.clean().await
 }
 

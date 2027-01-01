@@ -286,6 +286,62 @@ fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
 
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_point_to_model_functions() {
+	let reviewed = include_str!("../../../contracts/builder/tests/reviewed/contract.rs");
+	let outline = include_str!("../../../contracts/builder/tests/reviewed/outline.json");
+	let private = |rust: &str| rust.replace("pub open spec fn initial", "open spec fn initial");
+	let cases = [
+		(JSON, private(RUST)),
+		(JSON, RUST.replace("pub open spec fn reacts", "open spec fn reacts")),
+		(JSON, RUST.replace("initial(n: Needs,", "initial(").replace("initial(n, out)", "initial(out)")),
+		(outline, private(reviewed)),
+	];
+	let places = cases.map(|(outline, rust)| {
+		let dir = source_dir(outline, &rust);
+		let p = build(dir.path()).unwrap().version.problems.remove(0);
+		(p.file, p.line)
+	});
+	assert_eq!(places, [10, 14, 10, 19].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_skip_commented_functions() {
+	let places = [("start", "initial(n, out)"), ("next", "reacts(n, s, e, out)")].map(|(name, post)| {
+		let rust = RUST.replace(&format!("ensures {post}"), "ensures true");
+		let source = format!("/*\npub fn {name}(s: Old) {{}}\n*/\n{rust}");
+		let p = changed(&source).version.problems.remove(0);
+		assert!(p.text.contains("postcondition"), "{p:?}");
+		(p.file, p.line)
+	});
+	assert_eq!(places, [30, 39].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_prefer_a_live_promise_then_its_lemma() {
+	let rust = RUST.replace("ensures claim_outline(model(), ids(), r, i)", "ensures true");
+	let places = ["", "/* /* nested */\n// promise outline\n*/\n", "// /*\n// promise outline\n"].map(|prefix| {
+		let p = changed(&format!("{prefix}{rust}")).version.problems.remove(0);
+		assert!(p.text.contains("Promise outline"), "{p:?}");
+		(p.file, p.line)
+	});
+	assert_eq!(places, [83, 86, 2].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn commented_promises_cannot_claim_an_author_rule() {
+	let rust = RUST.replace(
+		"// promise one_order The first turn issues one order.",
+		"/*\n/* nested */\n// promise one_order A hidden claim.\n*/\n// /*\n// promise visible A live claim.",
+	);
+	let (v, _) = built(changed(&rust));
+	assert_eq!(v.promises.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["outline", "visible"]);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
 fn wrong_start_order_in_examples_and_built_ins() {
 	for name in
 		["builder/tests/small", "builder/tests/confirm", "built-in/write-a-text", "built-in/chrono-harness-engineering"]
@@ -749,6 +805,23 @@ fn supplier_invoice_proves_all_ten_promises_with_the_text_program() {
 			assert!(!p.text.to_lowercase().contains(word), "{p:?}");
 		}
 	}
+}
+
+#[test]
+fn planning_without_merging_describes_the_three_library_rules() {
+	let (json, _) = phases(true);
+	let o = outline::parse(&json.replace("Merging", "Finishing")).unwrap();
+	let mut claims = promises("// promise start_order\n// promise frontier\n// promise progress").unwrap();
+	outline::ids(&o, &mut claims).unwrap();
+	let sentences = claims[1..].iter().map(|p| p.text.as_str()).collect::<Vec<_>>();
+	assert_eq!(
+		sentences,
+		[
+			"The run orders a plan exactly once, alone on the first turn. It orders the first result if and only if the plan succeeds, alone on the next turn and based solely on that plan.",
+			"Each open turn leaves at least one order awaiting an answer. The run ends with a single end order and no pending answers or later turns.",
+			"Each answer lowers a nonnegative rank that reaches zero exactly when the run ends. The run takes at most 19 answers and 20 orders, including the final order.",
+		]
+	);
 }
 
 #[test]
