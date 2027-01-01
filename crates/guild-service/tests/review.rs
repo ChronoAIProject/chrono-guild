@@ -23,6 +23,13 @@ async fn open(guild: &Guild, agents: usize) -> Outcome<Office> {
 	Office::open_as(callers, Delivery::Stream, agents, 9).await
 }
 
+async fn with_revisions(guild: &Guild, agents: usize) -> Outcome<Office> {
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let ceilings = Limits { max_revisions: Some(10), ..Default::default() };
+	let limits = WorkspaceLimits { ceilings, period_seconds: None };
+	Office::limited(callers, Delivery::Stream, agents, 9, limits).await
+}
+
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 	outcome.expect_err("it must be refused").code()
 }
@@ -177,42 +184,78 @@ async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> O
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_older_ask_appears_in_reviews_after_the_rebuild() -> Outcome {
+async fn reviews_are_unknown_until_the_workspace_has_rebuilt_its_asks() -> Outcome {
 	let mut guild = Guild::start(1).await?;
-	let office = open(&guild, 2).await?;
-	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
-	let (_, held) = hold(&office, 0, &item).await?;
-	hand_in(&office, 0, &held).await?;
-	let ask = asked(&office, &item).await?;
-	guild.replicas[0].kill().await;
-	let asks = guild.data().await?.collection::<Document>("asks");
-	let key = format!("{}/{}", item.workspace_id, ask.id);
-	let old = doc! { "$set": { "i.v": 2_i64 }, "$unset": { "i.review": "" } };
-	assert_eq!(asks.update_one(doc! { "_id": &key }, old).await?.matched_count, 1);
-	guild.add().await?;
-	let before = to_value(read(&office, &item).await?)?;
-	assert!(before.get("reviews").is_none());
-	let check = CreateWorkItem {
-		checks_id: Some(item.id.clone()),
-		assignee: Some(Assignee::Agent(office.agents[1].id.clone())),
-		..office.task(0)
+	let office = with_revisions(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let child = async || {
+		create(&office, &office.person, |task| {
+			task.parent_id = Some(parent.id.clone());
+			task.review = by(&agent(&office, 1));
+		})
+		.await
 	};
-	let made = office.person.create_work_item(&item.workspace_id, &check, &random()).await?;
-	let note = &to_value(made)?["notes"][0];
-	assert_eq!(note["code"], "review_open");
-	assert_eq!(note["review"]["ask_id"], json!(ask.id));
-	until("the review is indexed", 30, async || {
-		Ok(asks.find_one(doc! { "_id": &key, "i.v": 3_i64, "i.review": item.id.as_str() }).await?)
+	let first = child().await?;
+	let later = child().await?;
+	request_changes(&office, &first, 0, "Shorter").await?;
+	request_changes(&office, &later, 20, "Shorter").await?;
+	let open = [asked(&office, &first).await?, asked(&office, &later).await?];
+	let id = &office.workspace.id;
+	let asks = guild.data().await?.collection::<Document>("asks");
+	let keys = open.each_ref().map(|ask| format!("{id}/{}", ask.id));
+	let wanted = CreateWorkItem { blocked_by: vec![first.id.clone(), later.id.clone()], ..office.task(1) };
+	let notes = async || -> Outcome<_> {
+		let made = office.person.create_work_item(id, &wanted, &random()).await?;
+		Ok(made.notes.into_iter().filter_map(|n| n.review?.ask_id).collect::<Vec<_>>())
+	};
+
+	guild.replicas[0].kill().await;
+	let old = doc! { "$set": { "i.v": 2_i64 }, "$unset": { "i.review": "" } };
+	assert_eq!(asks.update_many(doc! { "_id": { "$in": &keys[..] } }, old).await?.matched_count, 2);
+	let mut lock = asks.client().start_session().await?;
+	lock.start_transaction().await?;
+	asks.update_one(doc! { "_id": &keys[0] }, doc! { "$inc": { "held": 1 } }).session(&mut lock).await?;
+	guild.add().await?;
+	let single = read(&office, &first).await?;
+	let partial = read(&office, &later).await?;
+	let other = read(&office, &parent).await?;
+	let (before, held) = hold(&office, 2, &parent).await?;
+	let during = notes().await?;
+	assert_eq!(asks.count_documents(doc! { "i.v": 2_i64 }).await?, 2);
+	assert_eq!(single.status, Status::InReview);
+	assert!(single.reviews.is_none());
+	assert!(partial.reviews.is_none());
+	assert!(other.reviews.is_none());
+	assert_eq!(before.related.len(), 2);
+	assert!(before.related.iter().all(|r| r.reviews.is_none()));
+	assert_eq!(during.len(), 2);
+	let release = Release { reason: String::new(), counts: false, continuation: None, usage: None };
+	office.worker(2).release_run(&held, &release, &random()).await?;
+	lock.abort_transaction().await?;
+	guild.replicas[1].kill().await;
+	guild.add().await?;
+	until("both reviews are indexed", 30, async || {
+		Ok((asks.count_documents(doc! { "_id": { "$in": &keys[..] }, "i.review": { "$exists": true } }).await? == 2)
+			.then_some(()))
 	})
 	.await?;
-	let reviews = read(&office, &item).await?.reviews.unwrap();
-	assert_eq!(reviews.len(), 1);
-	assert_eq!(reviews[0].ask_id, Some(ask.id));
+	let (after, _) = hold(&office, 2, &parent).await?;
+	let rebuilt = notes().await?;
+	assert_eq!(rebuilt, during);
+	for ((item, ask), count) in [&first, &later].into_iter().zip(open).zip([1, 20]) {
+		let list = read(&office, item).await?.reviews.unwrap();
+		assert_eq!(list.len(), count);
+		assert_eq!(list.last().unwrap().ask_id.as_ref(), Some(&ask.id));
+		assert!(rebuilt.contains(&ask.id));
+		let child = after.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+		assert_eq!(child.reviews.as_ref(), Some(&list));
+	}
+	assert_eq!(read(&office, &parent).await?.reviews, Some(vec![]));
 	guild.clean().await
 }
 
-async fn request_changes(office: &Office, item: &WorkItem, rounds: u32) -> Outcome {
-	let changes = verdict(Verdict::RequestChanges, "Shorter");
+async fn request_changes(office: &Office, item: &WorkItem, rounds: u32, feedback: &str) -> Outcome {
+	let changes = verdict(Verdict::RequestChanges, feedback);
 	for round in 1..=rounds {
 		let (_, held) = hold(office, 0, item).await?;
 		hand_in(office, 0, &held).await?;
@@ -233,10 +276,7 @@ async fn request_changes(office: &Office, item: &WorkItem, rounds: u32) -> Outco
 #[tokio::test(flavor = "multi_thread")]
 async fn a_briefing_does_not_rule_out_reviews_beyond_the_limit() -> Outcome {
 	let guild = Guild::start(1).await?;
-	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
-	let ceilings = Limits { max_revisions: Some(10), ..Default::default() };
-	let limits = WorkspaceLimits { ceilings, period_seconds: None };
-	let office = Office::limited(callers, Delivery::Stream, 3, 9, limits).await?;
+	let office = with_revisions(&guild, 3).await?;
 	let parent = office.assign(2).await?;
 	let child = async || {
 		create(&office, &office.person, |task| {
@@ -247,8 +287,8 @@ async fn a_briefing_does_not_rule_out_reviews_beyond_the_limit() -> Outcome {
 	};
 	let earlier = child().await?;
 	let recent = child().await?;
-	request_changes(&office, &earlier, 0).await?;
-	request_changes(&office, &recent, 40).await?;
+	request_changes(&office, &earlier, 0, "Shorter").await?;
+	request_changes(&office, &recent, 40, "Shorter").await?;
 	let (briefing, _) = hold(&office, 2, &parent).await?;
 	let related = |item: &WorkItem| briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
 	assert!(related(&earlier).reviews.is_none());
@@ -260,14 +300,69 @@ async fn a_briefing_does_not_rule_out_reviews_beyond_the_limit() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_omits_unknown_reviews_at_the_byte_limit() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = with_revisions(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let earlier = create(&office, &office.person, |task| task.parent_id = Some(parent.id.clone())).await?;
+	let recent = create(&office, &office.person, |task| {
+		task.parent_id = Some(parent.id.clone());
+		task.review = by(&agent(&office, 1));
+	})
+	.await?;
+	request_changes(&office, &recent, 37, &"字".repeat(20_000)).await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	let related = |item: &WorkItem| briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+	assert_eq!(related(&recent).reviews.as_ref().unwrap().last().unwrap().round, Some(38));
+	assert!(related(&earlier).reviews.is_none());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_note_examines_only_the_open_review() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let office = with_revisions(&guild, 2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let item = create(&office, person, |task| task.review = by(&agent(&office, 1))).await?;
+	request_changes(&office, &item, 20, "Shorter").await?;
+	let ask = asked(&office, &item).await?;
+	let question = CreateAsk {
+		to: ask.to,
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	few_at_a_time((0..60).map(|_| async { person.create_ask(id, &item.id, &question, &random()).await })).await?;
+	line.heard();
+	let task = CreateWorkItem { checks_id: Some(item.id.clone()), ..office.task(1) };
+	let made = person.create_work_item(id, &task, &random()).await?;
+	assert_eq!(made.notes[0].review.as_ref().unwrap().ask_id, Some(ask.id));
+	let read =
+		line.heard().into_iter().find(|q| q.what == "find asks" && q.command().to_string().contains(item.id.as_str()));
+	let command = read.ok_or("no review query")?.command();
+	let mut find = Document::new();
+	for field in ["find", "filter", "projection", "limit", "hint", "sort"] {
+		if let Some(value) = command.get(field) {
+			find.insert(field, value.clone());
+		}
+	}
+	let plan = guild.data().await?.run_command(doc! { "explain": find, "verbosity": "executionStats" }).await?;
+	let stats = plan.get_document("executionStats")?;
+	let number = |field| stats.get_i64(field).or_else(|_| stats.get_i32(field).map(i64::from));
+	assert_eq!(number("nReturned")?, 1);
+	assert_eq!(number("totalDocsExamined")?, 1);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_last_twenty_reviews_stay_in_order() -> Outcome {
 	let guild = Guild::start(2).await?;
-	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
-	let ceilings = Limits { max_revisions: Some(10), ..Default::default() };
-	let limits = WorkspaceLimits { ceilings, period_seconds: None };
-	let office = Office::limited(callers, Delivery::Stream, 2, 9, limits).await?;
+	let office = with_revisions(&guild, 2).await?;
 	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
-	request_changes(&office, &item, 20).await?;
+	request_changes(&office, &item, 20, "Shorter").await?;
 	let last = asked(&office, &item).await?;
 	let key = format!("{}/{}", item.workspace_id, last.id);
 	let earlier = item.created_at.0 - std::time::Duration::from_secs(5);
