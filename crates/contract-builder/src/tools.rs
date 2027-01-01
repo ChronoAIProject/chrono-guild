@@ -215,13 +215,16 @@ fn identical(a: Vec<u8>, b: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 fn stopped(tool: &str) -> crate::BuildError {
-	problem(PROGRAM, 1, 1, format!("the {tool} stopped without reporting a result")).into()
+	io::Error::other(format!("the {tool} stopped without reporting a result")).into()
 }
 
 fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 	let Output { status, stdout, stderr } = cmd.output()?;
 	if status.success() {
 		return Ok(stdout);
+	}
+	if status.code().is_none() {
+		return Err(stopped(tool));
 	}
 	let mut message = None;
 	for line in stderr.split(|b| *b == b'\n') {
@@ -245,7 +248,7 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 		}
 	}
 	let reason = message.unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_owned());
-	if status.code().is_none() || reason.is_empty() {
+	if reason.is_empty() {
 		return Err(stopped(tool));
 	}
 	Err(io::Error::other(format!("{tool} failed with {status}: {}", excerpt(&reason))).into())
