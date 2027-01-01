@@ -126,6 +126,13 @@ A plain `cargo test` skips the measurements in the last two rows, so run [`tests
 
 `tests/streams.rs` proves the rows about replay, events between replicas and withdrawn permission for open streams. `tests/runtimes.rs` proves those about an agent that moves. `tests/own_ids.rs` proves that an `external_id` names one thing, also when many requests come at once. `tests/creators.rs` proves those about `creator_ref`, `follows_id` and work that an agent gave away. `tests/messages.rs` proves those about messages. `tests/asks.rs` proves those about asks, and `tests/pauses.rs` those about pauses and work that goes in circles. `tests/products.rs` proves that an example product continues a conversation once for each event, also when all events come again, for work that waits and completes.
 
+## Executable test scripts
+
+When a test writes a script, a process started by another test can inherit the open file.
+Linux then refuses to run the script with `Text file busy`. The builder, runner and sample tests
+use a [helper](../scripts/test_script.rs) that pipes the script to `tee`. Only `tee` opens the new file
+for writing. Once it exits, the helper makes the file executable and moves it into place.
+
 ## WebAssembly contracts
 
 See [Build a contract](contract-builder.md) for source checks and proofs.
