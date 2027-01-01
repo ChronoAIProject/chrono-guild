@@ -63,6 +63,38 @@ struct Active {
 	over: watch::Sender<bool>,
 }
 
+#[derive(Default)]
+struct Room {
+	/// Work that an agent has or tries to get.
+	busy: HashSet<(AgentId, WorkItemId)>,
+	/// Offers that found no room. Guild repeats them only after minutes.
+	missed: BTreeMap<AgentId, Vec<WorkItemId>>,
+}
+
+impl Room {
+	/// Whether the agent can take this work now. An offer without room is remembered.
+	fn take(&mut self, at_once: u32, agent: &AgentId, item: &WorkItemId) -> bool {
+		let work = (agent.clone(), item.clone());
+		if self.busy.contains(&work) {
+			return false;
+		}
+		if self.busy.iter().filter(|(who, _)| who == agent).count() < at_once as usize {
+			return self.busy.insert(work);
+		}
+		let missed = self.missed.entry(agent.clone()).or_default();
+		if missed.len() < ENOUGH_WORK as usize && !missed.contains(item) {
+			missed.push(item.clone());
+		}
+		false
+	}
+
+	/// Gives the room back. Returns what the agent missed since the last time.
+	fn leave(&mut self, agent: &AgentId, item: &WorkItemId) -> Vec<WorkItemId> {
+		self.busy.remove(&(agent.clone(), item.clone()));
+		self.missed.remove(agent).unwrap_or_default()
+	}
+}
+
 /// A question that is being answered.
 #[derive(Default)]
 struct Answering {
@@ -83,8 +115,7 @@ pub struct Runner {
 	/// By the id in Guild.
 	agents: Mutex<BTreeMap<AgentId, Registered>>,
 	active: Mutex<HashMap<RunId, Active>>,
-	/// Work that an agent has or tries to get.
-	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
+	room: Mutex<Room>,
 	asks: Mutex<HashMap<AskId, Answering>>,
 	answering: Semaphore,
 	tasks: Mutex<JoinSet<()>>,
@@ -128,7 +159,7 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 		machine,
 		agents: Mutex::default(),
 		active: Mutex::default(),
-		busy: Mutex::default(),
+		room: Mutex::default(),
 		asks: Mutex::default(),
 		answering: Semaphore::new(ANSWERS_AT_ONCE),
 		tasks: Mutex::default(),
@@ -762,26 +793,19 @@ impl Runner {
 	/// Claims the work item if the agent is ours and has room.
 	fn start(self: &Arc<Self>, agent: &AgentId, workspace: &WorkspaceId, item: &WorkItemId) {
 		let Some(settings) = self.settings(agent) else { return };
-		if !self.take_room(&settings, agent, item) {
+		if !lock(&self.room).take(settings.at_once, agent, item) {
 			return;
 		}
 		let (runner, agent, workspace, item) = (self.clone(), agent.clone(), workspace.clone(), item.clone());
 		self.spawn(async move {
-			if let Err(error) = runner.claim(&settings, &agent, &workspace, &item).await {
+			let claimed = runner.claim(&settings, &agent, &workspace, &item).await;
+			let missed = lock(&runner.room).leave(&agent, &item);
+			// The end of work looks for everything that waits. After a claim that failed nobody looks.
+			if let Err(error) = claimed {
 				tracing::info!(%agent, work_item = %item, %error, "not claimed");
+				missed.iter().for_each(|item| runner.start(&agent, &workspace, item));
 			}
-			runner.leave(&agent, &item);
 		});
-	}
-
-	fn take_room(&self, settings: &Agent, agent: &AgentId, item: &WorkItemId) -> bool {
-		let mut busy = lock(&self.busy);
-		let many = busy.iter().filter(|(who, _)| who == agent).count();
-		many < settings.at_once as usize && busy.insert((agent.clone(), item.clone()))
-	}
-
-	fn leave(self: &Arc<Self>, agent: &AgentId, item: &WorkItemId) {
-		lock(&self.busy).remove(&(agent.clone(), item.clone()));
 	}
 
 	async fn claim(
@@ -858,7 +882,9 @@ impl Runner {
 		let active = kept.is_ok_and(|run| run.state == RunState::Active);
 		// Only a run that goes on takes room, because nobody gives back the room of one that is over.
 		let settings = self.settings(&run.agent).filter(|_| active);
-		let Some(settings) = settings.filter(|settings| self.take_room(settings, &run.agent, &run.work_item)) else {
+		let Some(settings) =
+			settings.filter(|settings| lock(&self.room).take(settings.at_once, &run.agent, &run.work_item))
+		else {
 			tracing::info!(run = %run.held.run_id, "this run of an earlier process is over");
 			return Ok(self.machine.folder.done_run(&run.held.run_id)?);
 		};
@@ -869,7 +895,7 @@ impl Runner {
 		self.spawn(async move {
 			let (agent, item) = (run.agent.clone(), run.work_item.clone());
 			runner.work(&settings, run, true, sent).await;
-			runner.leave(&agent, &item);
+			lock(&runner.room).leave(&agent, &item);
 		});
 		Ok(())
 	}

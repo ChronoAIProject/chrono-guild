@@ -14,6 +14,8 @@ A person can [approve workspace limits on a page](spec/security.md#one-request-a
 
 `person_required` now says whether a page can help in `approvable_on_page`. Older clients can ignore the field. Wait until every replica reports `1.2.0` in `X-Guild-Version` before asking for approval of workspace limits. A `1.1.0` replica refuses them with `person_required` and omits the field. Guild does not save that refusal for repeats, so the same approved request can succeed on a newer replica if the revision still matches.
 
+The [runner](docs/runner.md) no longer leaves an offer for minutes when its agent had no room only because of claims that Guild then refused, for example after a restart.
+
 ## 1.1.0
 
 This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.
