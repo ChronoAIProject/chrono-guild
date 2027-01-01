@@ -24,18 +24,28 @@ pub fn outline() -> Value {
 }
 
 pub async fn build(guild: &Guild, office: &Office, outline: Value) -> Outcome<(ContractId, ApproveContract)> {
+	assert_eq!(body_digest(GUEST), &include_str!("guest.sha256")[..64]);
+	build_module(guild, office, outline, include_str!("guest.rs"), GUEST).await
+}
+
+pub async fn build_module(
+	guild: &Guild,
+	office: &Office,
+	outline: Value,
+	source: &str,
+	module: &[u8],
+) -> Outcome<(ContractId, ApproveContract)> {
 	let (id, person) = (&office.workspace.id, &office.person);
-	let files = CreateContract::Source { outline: outline.to_string(), source: include_str!("guest.rs").into() };
+	let files = CreateContract::Source { outline: outline.to_string(), source: source.into() };
 	let cid = person.create_contract(id, &files, &random()).await?.id;
 	let hash = person.get_contract_version(id, &cid, 1).await?.hash;
-	assert_eq!(body_digest(GUEST), &include_str!("guest.sha256")[..64]);
 	guild
 		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
-			doc["module"] = json!(BASE64_STANDARD.encode(GUEST));
+			doc["module"] = json!(BASE64_STANDARD.encode(module));
 			let version = &mut doc["version"];
 			version["state"] = json!("built");
 			version["build"] = json!({
-				"source_sha256":hash, "logic_sha256":"1".repeat(64),"module_sha256":body_digest(GUEST), "compiler":"1","verus":"1","library":"1",
+				"source_sha256":hash, "logic_sha256":"1".repeat(64),"module_sha256":body_digest(module), "compiler":"1","verus":"1","library":"1",
 				"built_by":{"type":"system"},"built_at":version["published_at"]
 			});
 		})

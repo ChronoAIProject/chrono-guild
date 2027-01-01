@@ -638,6 +638,7 @@ fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 fn reviewed_plan_and_risk_decisions() {
 	use Reply::*;
 	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
+	assert!(wasm == include_bytes!("../../../guild-service/tests/contract_fixture/reviewed.wasm").as_slice());
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven));
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("62 answers and 63 orders.")));
 	let engine = Engine::new().unwrap();

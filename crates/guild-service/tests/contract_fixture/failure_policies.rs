@@ -222,30 +222,6 @@ async fn end_still_requires_the_routed_holder_to_belong_to_the_approved_departme
 	guild.clean().await
 }
 
-async fn next_check_attempt(guild: &Guild, o: &Office, item: &WorkItem) -> Outcome {
-	assert_eq!(item.status, Status::Queued);
-	assert_eq!(item.holds, [Hold::NotBefore]);
-	let delay = match item.attempts {
-		1 => 10_000,
-		2 => 60_000,
-		_ => panic!("unexpected retry"),
-	};
-	let id = &o.workspace.id;
-	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	guild
-		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", item.id), due, |doc| {
-			assert_eq!(doc["ready_ms"], item.updated_at.0.as_millisecond() + delay);
-			assert_eq!(doc["wake_ms"], doc["ready_ms"]);
-			doc["ready_ms"] = due.as_millisecond().into();
-			doc["wake_ms"] = due.as_millisecond().into();
-		})
-		.await?;
-	until("next check attempt", 20, async || {
-		Ok(o.person.get_work_item(id, item.id.as_str()).await?.holds.is_empty().then_some(()))
-	})
-	.await
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_check_waits_for_a_person_before_the_program_hears_an_answer() -> Outcome {
 	use guild_client::contract::ask::StopReason;

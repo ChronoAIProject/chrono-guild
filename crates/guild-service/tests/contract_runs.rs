@@ -7,6 +7,8 @@ use workflow::*;
 mod decisions;
 #[path = "contract_fixture/repairs.rs"]
 mod repairs;
+#[path = "contract_fixture/reviewed.rs"]
+mod reviewed;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use guild_client::contract::{
@@ -24,9 +26,13 @@ use serde_json::{Value, json};
 use support::*;
 
 async fn setup(n: usize) -> Outcome<(Guild, Office)> {
+	with_agents(n, 3).await
+}
+
+async fn with_agents(n: usize, agents: usize) -> Outcome<(Guild, Office)> {
 	let guild = Guild::with(n, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
-	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
+	let office = Office::open_as(callers, Delivery::Stream, agents, 2).await?;
 	Ok((guild, office))
 }
 
@@ -165,6 +171,30 @@ async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<Contrac
 	approval.checks.insert("validate".into(), office.agents[0].id.clone());
 	office.person.approve_contract(id, &cid, 1, &approval).await?;
 	Ok(cid)
+}
+
+async fn next_check_attempt(guild: &Guild, o: &Office, item: &WorkItem) -> Outcome {
+	assert_eq!(item.status, Status::Queued);
+	assert_eq!(item.holds, [Hold::NotBefore]);
+	let delay = match item.attempts {
+		1 => 10_000,
+		2 => 60_000,
+		_ => panic!("unexpected retry"),
+	};
+	let id = &o.workspace.id;
+	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+	guild
+		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", item.id), due, |doc| {
+			assert_eq!(doc["ready_ms"], item.updated_at.0.as_millisecond() + delay);
+			assert_eq!(doc["wake_ms"], doc["ready_ms"]);
+			doc["ready_ms"] = due.as_millisecond().into();
+			doc["wake_ms"] = due.as_millisecond().into();
+		})
+		.await?;
+	until("next check attempt", 20, async || {
+		Ok(o.person.get_work_item(id, item.id.as_str()).await?.holds.is_empty().then_some(()))
+	})
+	.await
 }
 
 async fn take(client: &Client, item: &WorkItem) -> Outcome<Held> {
