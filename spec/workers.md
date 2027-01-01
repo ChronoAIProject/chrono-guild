@@ -398,17 +398,41 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 
 **An ask can come back.** When another agent becomes the coordinator, an open question goes to it with the same id. If the first agent is appointed again, the question returns, and `ask.created` starts the agent anew. An answer from the first time could then count for the second. With `If-Match` it gets `revision_mismatch`, and Guild stores neither the answer nor its usage. Without the header, any answer of the agent that is asked now counts.
 
-### Ask for a review of a child
+### Two ways to get a review
 
-When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child. A [request for changes](coordination.md#review) sends the child back to its assigned worker or department unless Guild stops for a decision.
+| What you need | What to set |
+| --- | --- |
+| A verdict on the submitted result before the work completes | Set [`review`](coordination.md#review) on the work item |
+| A separate result, such as a test report | Create a work item with the original's id in `checks_id` and `blocked_by`. See [what happens without the blocker](coordination.md#let-somebody-else-check-the-work) |
 
-Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
+**Avoid a second assignment for the same review.** Read `notes` in the `201` answer to `createWorkItem`. Guild has already created the work. Show each nonempty `detail` in order, even for a `code` you do not know.
+
+- `review_by_itself` means the work already calls for review. You need no separate check for that review.
+- `review_open` means the assignee already has an open review of an item in `checks_id` or `blocked_by`. Only open checks assigned to or held by the same agent or member count toward the limit. The note names the original in `work_item_id` and gives the review in `review`. When both an ask and separate work match, the note names the ask.
+
+**To see who is reviewing the result,** read `reviews` in `getWorkItem` or on a child or blocker under `related` in a briefing.
+
+- An empty list (`[]`) means Guild found no reviews you can see. A hidden check can leave you with `[]` even when someone else sees an open review.
+- A missing field says nothing about reviews. Lists, events and older servers omit it. Guild also omits it if you cannot read the item's asks.
+
+While any older ask or work item still needs its search fields rebuilt, Guild omits `reviews` throughout the workspace. During the rebuild, `createWorkItem` can still find an open review ask by item and recipient. Notes about separate checks wait until all work items have the new search fields.
 
 Guild reads up to 20 recent open or answered review asks and up to 20 work items that check the result. In a briefing, the items share one read per source, each limited to 20 times the number of visible items, up to 200. Guild checks visibility after limiting each read and shows up to 20 visible reviews per item by start time, oldest first. Ask rounds stay in order even if the clocks disagree. A list may contain only the newest rounds. If either read reaches its count or byte limit, Guild omits `reviews` for each item with no visible match.
 
-For a separate check, `reviewer` names the active run holder even when the assignee is a department. Without an active run, Guild names the submitting agent if known and the check is `in_review` or `completed`. Otherwise it names the assignee, if any. After a request for changes, this can be a new assignee. For a `review_open` note, only open checks assigned to or held by the same agent or member count toward the limit. When both an ask and separate work match, the note names the ask.
+| Field | `kind` is `ask` | `kind` is `work_item` |
+| --- | --- | --- |
+| Id | `ask_id` names the ask and `run_id` the run that submitted the result | `work_item_id` names the check |
+| `since` | When Guild created the ask | When Guild created the check |
+| `open` | True while the ask awaits an answer | True until the check ends, even before anyone starts |
+| `reviewer` | Whoever has the ask or answered it | The active run holder even when the assignee is a department. Without an active run, Guild names the submitting agent if known and the check is `in_review` or `completed`. Otherwise it names the assignee, if any. After a request for changes, this can be a new assignee |
+| `round` | The number of change requests before this ask, plus one | Absent |
+| Outcome | An answered ask has a `verdict` | `status` tells how the work is going or how it ended |
 
-Only an empty list means no visible reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask or work item in the workspace still needs its search fields rebuilt. During a rebuild, `createWorkItem` can still find an open review ask by item and recipient. Notes about separate checks wait until all work items have the new search fields.
+For both kinds, `ended_at` tells when the review ended.
+
+### Ask for a review of a child
+
+When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself if it meets the [independence rules](coordination.md#review).
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 
