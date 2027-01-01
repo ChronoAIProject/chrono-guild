@@ -883,7 +883,7 @@ spec fn reviewed_profile() -> ReviewedIds {
 
 spec fn reviewed_model() -> Model {
 	Model {
-		command: |s: Step| s.0,
+		command: |s: Step| if s == Step(17) { 5u32 } else { s.0 },
 		follows: |p: u32, q: u32| p == 1 && q == 3 || p == 3 && q == 2,
 		valid: |n: Needs| n.values@ == seq![Val::Flag(false)],
 		release_choice: |s: Step| if s == Step(12) { 2u32 } else { 0u32 },
@@ -1026,16 +1026,19 @@ proof fn failed_trial(values: Vec<Val>, flags: Vec<Val>, merge: Vec<Order>, tria
 }
 
 proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Vec<Order>, pair: Vec<Order>,
-	safety: Vec<Order>, merge: Vec<Order>, empty: Vec<Order>) -> (cases: (Trace, Trace))
+	safety: Vec<Order>, repeat: Vec<Order>, merge: Vec<Order>, empty: Vec<Order>) -> (cases: (Trace, Trace, Trace, Trace))
 	requires values.len() == 0, flags@ == seq![Val::Flag(false)], empty.len() == 0,
 		draft.len() == 1, job(draft@[0], ids(true).make),
 		triple@ == check_orders(subject(), Some(Step(5)), Step(8), Step(9)),
 		pair@ == review_orders(subject(), (Step(6), Role(2)), (Step(15), Role(5))),
 		safety@ == seq![Order::Check { step: Step(7), of: subject() }],
+		repeat@ == seq![Order::Check { step: Step(17), of: subject() }, safety@[0]],
 		merge.len() == 1, uses(ids(true), merge@[0], subject()),
 	ensures
 		claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.0, 7),
 		!claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.1, 7),
+		!claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.2, 8),
+		!claim_reviewed_all_required(reviewed_model(), reviewed_profile(), cases.3, 7),
 {
 	let m = reviewed_model();
 	let d = reviewed_profile();
@@ -1076,7 +1079,30 @@ proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Ve
 	}
 	assert(permission(m, d, r, 7, s));
 	assert(!permission(m, d, red, 7, s));
-	(r, red)
+
+	let repeated = Trace {
+		t: r.t.update(6, turn(Phase::Weighing(s), 3, repeat)),
+		e: r.e.update(6, check(8, 8, 1, true)),
+		h: Facts {
+			actor: |q: OrderNo| if q.0 == 7 { 2int } else if q.0 == 8 { 7int } else { q.0 as int },
+			ran: |q: OrderNo| if q.0 == 7 { 5u32 } else { (h.ran)(q) },
+			..h
+		},
+		..r
+	};
+	let failed = Trace {
+		t: repeated.t.take(7).push(turn(Phase::Weighing(s), 3, empty)).push(r.t[7]),
+		e: r.e.take(6).push(check(7, 8, 1, false)).push(check(8, 8, 1, true)),
+		..repeated
+	};
+	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, repeated, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
+	}
+	assert forall|j: int| 0 <= j < 8 implies #[trigger] edge(m, failed, j) by {
+		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
+	}
+	assert(history(m, repeated) && history(m, failed));
+	(r, red, failed, repeated)
 }
 
 proof fn tried(values: Vec<Val>, flags: Vec<Val>, merge: Vec<Order>, checks: Vec<Order>, trial: Vec<Order>,
@@ -1145,6 +1171,9 @@ pub fn reviewed_examples() -> usize {
 	let (_, pair) = crate::reviewed::review_batch(OrderNo(1), 4, (Step(6), Role(2)), (Step(15), Role(5)));
 	let mut safety = Vec::new();
 	safety.push(Order::Check { step: Step(7), of: OrderNo(1) });
+	let mut repeat = Vec::new();
+	repeat.push(Order::Check { step: Step(17), of: OrderNo(1) });
+	repeat.push(Order::Check { step: Step(7), of: OrderNo(1) });
 	let mut after = Vec::new();
 	after.push(OrderNo(1));
 	let mut merge = Vec::new();
@@ -1169,6 +1198,7 @@ pub fn reviewed_examples() -> usize {
 		assert(deps@ =~= seq![OrderNo(1), OrderNo(2)]);
 		assert(challenge@ =~= seq![challenge@[0]]);
 		assert(safety@ =~= seq![safety@[0]]);
+		assert(repeat@ =~= seq![repeat@[0], safety@[0]]);
 		assert(trial@ =~= seq![trial@[0]]);
 		assert(done@ =~= seq![done@[0]]);
 		assert(after@ =~= seq![OrderNo(1)]);
@@ -1176,7 +1206,7 @@ pub fn reviewed_examples() -> usize {
 		assert(one@ =~= after@);
 		plans(values, flags, plan, challenge, build, empty, fresh, fix);
 		failed_trial(values, flags, merge, trial, fix, missing);
-		merged(values, flags, draft, triple, pair, safety, merge, empty);
+		merged(values, flags, draft, triple, pair, safety, repeat, merge, empty);
 		tried(values, flags, merge, checks, trial, done, empty);
 	}
 	triple.len()

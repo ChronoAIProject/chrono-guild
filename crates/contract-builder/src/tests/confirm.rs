@@ -399,6 +399,36 @@ fn reviewed_bindings_follow_positions_and_keep_old_names_available() {
 }
 
 #[test]
+fn reviewed_checks_cannot_assign_a_role() {
+	reviewed_error(r#""run":"test""#, r#""run":"test","role":"builder""#, "check step 4 cannot have a role");
+}
+
+#[test]
+fn reviewed_steps_cannot_review_their_own_role() {
+	for (from, to) in [("challenger", "planner"), ("reader", "builder"), ("breaker", "reader"), ("tester", "merger")] {
+		reviewed_error(&format!(r#""role":"{from}""#), &format!(r#""role":"{to}""#), "a role of its own");
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn null_reviewed_builds_like_an_absent_profile() {
+	let json = JSON.replacen('{', r#"{"reviewed":null,"#, 1);
+	let (version, wasm) = built(build(source_dir(&json, RUST).path()).unwrap());
+	let (original, module) = built(example().unwrap());
+	assert_eq!(version.outline, original.outline);
+	assert_eq!(wasm, module);
+}
+
+fn reviewed_error(before: &str, after: &str, expected: &str) {
+	let json = REVIEWED_JSON.replacen(before, after, 1);
+	let err = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
+	assert_eq!(err.file, "outline.json");
+	assert!(err.text.contains(expected), "{err:?}");
+	assert_eq!(err.line as usize, REVIEWED_JSON.lines().position(|s| s.contains(before)).unwrap() + 1, "{err:?}");
+}
+
+#[test]
 fn reviewed_errors_name_the_missing_part_and_its_line() {
 	for (before, after, expected) in [
 		("[4,5,6]", "[4,5]", "Checking needs 3"),
@@ -409,16 +439,13 @@ fn reviewed_errors_name_the_missing_part_and_its_line() {
 		(r#""vote_input":"ask_before_merge""#, r#""vote_input":"none""#, "required yes_no"),
 		(r#""never":["planner"]"#, r#""never":[]"#, "list planner"),
 		(r#""never":["builder"]"#, r#""never":[]"#, "list builder"),
+		(r#""never":["builder","reader"]"#, r#""never":["builder"]"#, "list reader"),
 		(r#""never":["builder","merger"]"#, r#""never":["builder"]"#, "list merger"),
 		(r#""steps":56"#, r#""steps":55"#, "56 steps"),
 		(r#""at_once":3"#, r#""at_once":2"#, "3 orders"),
 		(r#""replans":2"#, r#""replan":2"#, "unknown field"),
 	] {
-		let json = REVIEWED_JSON.replacen(before, after, 1);
-		let err = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
-		assert_eq!(err.file, "outline.json");
-		assert_eq!(err.line as usize, REVIEWED_JSON.lines().position(|s| s.contains(before)).unwrap() + 1, "{err:?}");
-		assert!(err.text.contains(expected), "{err:?}");
+		reviewed_error(before, after, expected);
 	}
 }
 
@@ -429,6 +456,8 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven && p.text.chars().count() <= 300));
 	assert!(v.promises.iter().all(|p| !p.text.contains('{')));
+	let plan = v.promises.iter().find(|p| p.id == "plan_accepted").unwrap();
+	assert!(plan.text.contains("at most two new plans"), "{}", plan.text);
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("55 answers and 56 orders.")));
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();

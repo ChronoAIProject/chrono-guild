@@ -89,6 +89,10 @@ fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &
 	Ok(line)
 }
 
+fn vote_input(_outline: &Outline) -> &str {
+	"ask_before_merge"
+}
+
 fn phase(outline: &Outline, number: u32) -> Option<&str> {
 	outline.states.iter().find(|s| s.number == number)?.library_phase()
 }
@@ -183,17 +187,18 @@ impl ContractRunDoc {
 				notes.findings.push(finding(step, what, &item.item, by.as_deref())?);
 			}
 		}
+		let vote = vote_input(outline);
 		if work
 			&& notes.decisions.is_empty()
 			&& subject.commit.is_some()
 			&& self.run.steps.open == 0
-			&& needs["ask_before_merge"] == false
+			&& needs[vote] == false
 			&& merging
 			&& let Some(check) = safety
 			&& notes.findings.iter().all(|f| f.green)
 		{
 			notes.decisions.push(format!(
-				"No person has to approve: {check} passed for this commit, and the run was started with ask_before_merge = no."
+				"No person has to approve: {check} passed for this commit, and the run was started with {vote} = no."
 			));
 		}
 		if question && next.release.is_none() {
@@ -248,6 +253,18 @@ impl ContractRunDoc {
 mod tests {
 	use super::*;
 	use guild_contract_kit::kit::{Role, Step};
+
+	#[test]
+	fn merge_uses_the_outlines_vote_input() {
+		let mut outline: Outline = serde_json::from_value(json!({
+			"name":"Edit","roles":[],"needs":[],"commands":[],"states":[],"steps":[],
+			"limits":{"steps":56,"at_once":3,"days":1}
+		}))
+		.unwrap();
+		assert_eq!(vote_input(&outline), "ask_before_merge");
+		outline.reviewed = Some(Reviewed { replans: 2, repairs: 3, vote_input: "vote".into() });
+		assert_eq!(vote_input(&outline), "vote");
+	}
 
 	#[test]
 	fn a_failed_build_stays_in_the_rounds_even_without_checks() {

@@ -339,7 +339,7 @@ mod tests {
 		.unwrap();
 		let item = serde_json::from_value(json!({
 			"id":id,"key":"TS-3","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Write",
-			"step":{"name":"Write","kind":"work","number":1,"run_item_id":id},
+			"step":{"name":"Write","kind":"work","number":1,"step":1,"run_item_id":id},
 			"goal":"Write","acceptance_criteria":[],"status":"completed","holds":[],"priority":"normal","labels":[],
 			"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
 			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
@@ -388,5 +388,20 @@ mod tests {
 		assert_eq!(page.matches("did not pass. Exit code 1.").count(), 120);
 		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
 		assert!(!page.contains("input.needs"));
+		assert!(page.contains("All 3 repairs have been used."));
+
+		outline.reviewed =
+			Some(guild_contract::contracts::Reviewed { replans: 2, repairs: 2, vote_input: "vote".into() });
+		let rounds = Rounds { used: 2, limit: 2 };
+		for (phase, budget) in [("Planning", "new plans"), ("Challenging", "new plans"), ("Building", "repairs")] {
+			outline.states = serde_json::from_value(json!([
+				{"number":1,"name":"Write","phase":phase,"steps":[1],"next":[]}
+			]))
+			.unwrap();
+			let page =
+				question(&outline, &outline.steps[1], &item, &subject, Notes::default(), rounds, ("TS-1", &empty))
+					.unwrap();
+			assert!(page.contains(&format!("All 2 {budget} have been used.")), "{phase}: expected {budget}");
+		}
 	}
 }
