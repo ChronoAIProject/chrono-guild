@@ -110,8 +110,9 @@ pub struct ItemReview {
 	/// The work item that carries out the review, if separate.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
-	/// For an ask, its recipient. For checking work, the holder of its active run. Once the run ends,
-	/// Guild names the agent that submitted the result if known. Otherwise it names the assignee, if any.
+	/// For an ask, its recipient. For a separate check, the active run holder. Without an active run,
+	/// Guild names the submitting agent if known and the check is `in_review` or `completed`.
+	/// Otherwise it names the assignee, if any.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reviewer: Option<Assignee>,
 	/// When the review began, even if it later went to someone else.
