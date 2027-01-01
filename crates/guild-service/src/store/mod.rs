@@ -614,7 +614,8 @@ impl Tx {
 		}
 	}
 
-	/// Only the selected scalar search fields of stored documents, in no particular order.
+	/// Selected scalar search fields of stored documents. `body_bytes` gives the size without reading
+	/// the body. With `newest`, returns the last matches in key order. Otherwise the order is unspecified.
 	pub async fn project<D: Doc, T: DeserializeOwned + Send + Sync>(
 		&mut self,
 		query: &Query,

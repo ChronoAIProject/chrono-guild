@@ -52,9 +52,12 @@ impl MemoryTx {
 
 	pub fn project<T: DeserializeOwned>(&self, name: &str, query: &Query, fields: &[&str]) -> Result<Vec<T>, Fault> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
-		let mut found = Vec::new();
-		for (_, row) in rows.take(query.limit.unwrap_or(usize::MAX)) {
+		let limit = query.limit.unwrap_or(usize::MAX);
+		let project = |(_, row): (&String, &Row)| {
 			let mut data = serde_json::json!({});
+			if fields.contains(&"body_bytes") {
+				data["body_bytes"] = row.body.len().into();
+			}
 			for (field, value) in &row.index {
 				if fields.contains(field) {
 					data[*field] = match value {
@@ -63,9 +66,15 @@ impl MemoryTx {
 					};
 				}
 			}
-			found.push(serde_json::from_value(data).map_err(Fault::internal)?);
+			serde_json::from_value(data).map_err(Fault::internal)
+		};
+		if query.newest {
+			let mut found = rows.rev().take(limit).map(project).collect::<Result<Vec<_>, _>>()?;
+			found.reverse();
+			Ok(found)
+		} else {
+			rows.take(limit).map(project).collect()
 		}
-		Ok(found)
 	}
 
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {

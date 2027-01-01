@@ -245,9 +245,12 @@ async fn during_the_item_rebuild_only_asks_can_give_review_notes() -> Outcome {
 	hand_in(&office, 0, &held).await?;
 	let ask = asked(&office, &child).await?;
 	let item = office.assign(0).await?;
+	let indexed = office.assign(0).await?;
+	check(&office, &indexed, 1).await?;
 	let check = check(&office, &item, 1).await?;
 	let id = &office.workspace.id;
-	let task = CreateWorkItem { blocked_by: vec![child.id.clone(), item.id.clone()], ..office.task(1) };
+	let task =
+		CreateWorkItem { blocked_by: vec![child.id.clone(), item.id.clone(), indexed.id.clone()], ..office.task(1) };
 	let notes = async || -> Outcome<_> { Ok(office.person.create_work_item(id, &task, &random()).await?.notes) };
 	guild.replicas[0].kill().await;
 	let items = guild.data().await?.collection::<Document>("work_items");
@@ -271,7 +274,7 @@ async fn during_the_item_rebuild_only_asks_can_give_review_notes() -> Outcome {
 	let list = until("work item reviews are known", 30, async || Ok(read(&office, &item).await?.reviews)).await?;
 	assert_eq!(list[0].work_item_id.as_ref(), Some(&check.id));
 	assert_eq!(read(&office, &child).await?.reviews.unwrap()[0].ask_id, Some(ask.id));
-	assert_eq!(notes().await?.len(), 2);
+	assert_eq!(notes().await?.len(), 3);
 	guild.clean().await
 }
 
