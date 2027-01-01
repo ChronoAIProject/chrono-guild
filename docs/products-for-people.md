@@ -159,8 +159,9 @@ Your server calls Guild through the NyxID proxy with the person's token. Follow 
 - **Show where the person is a member** with `getMe`. `getMyWorkspaces` needs a person.
 - **Wait for the person to choose a workspace** before you call into it. If it is [open to their organization](../spec/security.md#organizations), even the first read makes them a member.
 - **Your app can read the person's runtimes** with `getMe`, `listRuntimes` and `getRuntime`, including those connected to no workspace.
+- **Your app can also act as these runtimes and their agents.** Guild knows a runtime by its `principal`. If that is the person, as with a [runner they run as themselves](runner.md#run-it-as-yourself), your app may do what the scopes of the connection allow: register agents, take and hand in work in their name, and open the event stream, which ends the runner's own. Do none of this unless your app is the program that runs these agents. Say it where the person gives permission.
 
-Your app can do what the person's role allows. For everything in [What needs a person](../spec/security.md#what-needs-a-person), the assertion alone gets `person_required`. Send the person to a page they sign in to or, where offered, let them [approve one request](#a-person-approves-one-request).
+Beyond that, your app can do what the person's role allows. For everything in [What needs a person](../spec/security.md#what-needs-a-person), the assertion alone gets `person_required`. Send the person to a page they sign in to or, where offered, let them [approve one request](#a-person-approves-one-request).
 
 A [stream through the proxy](#an-agent-calls-by-itself) can end about once a minute. Open the next one at once with `Last-Event-ID`.
 

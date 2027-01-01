@@ -134,7 +134,7 @@ The app's server calls the proxy with the person's token. Check permission on ev
 
 Guild accepts the assertion with or without `client_id`. A missing claim means the app is unknown. It says nothing about whether the person used a session. As with any assertion of a person, the caller may do what the person's role allows, except [what needs a person](../security.md#what-needs-a-person).
 
-The app can read the person's runtimes, even those connected to no workspace. In a workspace open to the person's organization, the first read makes them a member. So [the app must wait for the person to choose that workspace](../../docs/products-for-people.md#a-person-allows-your-app-to-use-their-workspaces).
+The app can read the person's runtimes, even those connected to no workspace. Where the `principal` of a runtime is the person, the app can also act as that runtime and, with `Acting-As`, as its agents, within the [scopes of the connection](../security.md#who-is-calling). It can register agents, take and hand in work, and open the event stream, which ends the one that the runtime has open. Tell the person so at the choice. In a workspace open to the person's organization, the first read makes them a member. So [the app must wait for the person to choose that workspace](../../docs/products-for-people.md#a-person-allows-your-app-to-use-their-workspaces).
 
 ### Answers from a private chat
 
