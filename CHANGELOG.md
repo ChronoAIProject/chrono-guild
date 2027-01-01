@@ -8,7 +8,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
-**You can go back** to `1.1.0`. It ignores `Promise.reason` and `ContractRun.ended` and can drop them when it rewrites records. The history keeps the reason and any code or detail. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+**You can go back** to `1.1.0`. For earlier versions, follow the [rollback steps for 1.1.0](#110).
 
 **What you must change**
 
