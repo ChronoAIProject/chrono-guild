@@ -2657,6 +2657,7 @@ struct Busy {
 	/// What the runner says that its agents support, each time that it registers one.
 	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
+	omit_note_detail: Arc<AtomicBool>,
 	/// Whether it answers as a later version of v1 can.
 	later: Arc<AtomicBool>,
 }
@@ -2795,6 +2796,15 @@ impl Busy {
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
 				match sent.body(body).send().await {
 					Ok(_) if lost_part => (StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response(),
+					Ok(answer)
+						if answer.status() == StatusCode::CREATED
+							&& parts.uri.path().ends_with("/work-items")
+							&& seen.omit_note_detail.swap(false, Ordering::Relaxed) =>
+					{
+						let mut item: Value = serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
+						item["notes"][0].as_object_mut().unwrap().remove("detail").unwrap();
+						(StatusCode::CREATED, axum::Json(item)).into_response()
+					}
 					Ok(answer) if seen.later.load(Ordering::Relaxed) => from_a_later_version(answer).await,
 					Ok(answer) if !lost => match short {
 						Some(lasts) => hand_on_for(answer, lasts),
@@ -2995,6 +3005,38 @@ async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Ou
 	assert_eq!(only_part(&setup, &root).await?.id, part.id);
 	let reads = busy.reads.lock().unwrap().clone();
 	assert!(!reads.iter().any(|path| path == root.id.as_str() || path.starts_with(AgentId::PREFIX)), "{reads:?}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeating_give_work_after_an_unreadable_note_creates_one_part() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.omit_note_detail.store(true, Ordering::Relaxed);
+	setup.again_at(&port).await?;
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Written" }]],
+		"review": [[["tool", "review", { "approve": true }]]],
+	});
+	let give = json!(["tool", "give_work", {
+		"title": "Write", "goal": write.to_string(), "to": setup.office.agents[1].id, "reviewer": "me"
+	}]);
+	let goal = json!({
+		"first": [
+			give, ["write", "first.txt", "$give_work"],
+			give, ["write", "second.json", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let root = setup.give(0, goal).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let first = setup.committed(&done, "first.txt");
+	assert!(first.starts_with("refused: "), "{first}");
+	let part = only_part(&setup, &root).await?;
+	let second: Value = serde_json::from_str(&setup.committed(&done, "second.json"))?;
+	assert_eq!(second["work_item"], json!(part.id));
+	assert!(first.contains("may already exist") && first.contains("list_work"), "{first}");
 	setup.clean().await
 }
 
@@ -3410,10 +3452,14 @@ async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcom
 			["tool", "finish", { "summary": "Reviewed once" }],
 		],
 	});
-	let root = setup.give(0, goal).await?;
+	let blocker = setup.give(1, json!([["tool", "finish", { "summary": "Ready" }]])).await?;
+	let task = CreateWorkItem { goal: goal.to_string(), blocked_by: vec![blocker.id], ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
 	let read = |name| serde_json::from_str::<Value>(&setup.committed(&done, name));
 	assert!(read("plain.json")?.get("notes").is_none());
+	assert!(told_of(&setup, &done, &blocker.title)?.get("reviews").is_none());
+	assert_eq!(told_of(&setup, &done, "Plan")?["reviews"], json!([]));
 	let (part, check) = (read("part.json")?, read("check.json")?);
 	assert_eq!(check["work_item"], told_of(&setup, &done, "Check")?["work_item_id"]);
 	let look = read("look.json")?;

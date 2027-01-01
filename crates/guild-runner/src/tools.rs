@@ -1130,10 +1130,18 @@ pub mod tests {
 		let mut made = work_item();
 		made.notes = serde_json::from_value(json!([
 			{ "code": "review_by_itself", "detail": "Guild will ask for review." },
+			{ "code": "review_open", "detail": "" },
 			{ "code": "new_code", "detail": "Read this too." },
 		]))
 		.unwrap();
 		assert_eq!(part_answer(made, None)["notes"], json!(["Guild will ask for review.", "Read this too."]));
+	}
+
+	#[test]
+	fn give_work_omits_notes_when_all_details_are_empty() {
+		let mut made = work_item();
+		made.notes = serde_json::from_value(json!([{ "code": "review_open", "detail": "" }])).unwrap();
+		assert!(part_answer(made, None).get("notes").is_none());
 	}
 
 	#[test]
