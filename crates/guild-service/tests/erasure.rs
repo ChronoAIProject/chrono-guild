@@ -564,12 +564,14 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	until("it looked once", 20, first_look).await?;
 	// This does not wait for the last look, which someone who is active elsewhere never gets.
 	assert_eq!(bob.list_connections(id, &PageQuery::default()).await?.items, []);
+	let now = jiff::Timestamp::now();
+	let audit_id: AuditId = guild_service::vault::new_id(now);
 	let record = json!({
-		"id": "aud_01jgfj0000e8g9q8q8q8q8q8q8", "at": "2026-01-01T00:00:00Z", "subject": "alice",
+		"id": audit_id, "at": now, "subject": "alice", "app": "shop",
 		"operation": "putMember", "target": "alice", "request_id": "", "outcome": "denied", "fields": [],
 	});
 	let body = json!({ "workspace_id": id, "record": record }).to_string();
-	let late = doc! { "_id": "aud_01jgfj0000e8g9q8q8q8q8q8q8", "i": { "workspace": id.to_string() }, "b": body };
+	let late = doc! { "_id": audit_id.as_str(), "i": { "workspace": id.to_string() }, "b": body };
 	guild.data().await?.collection::<Document>("audit").insert_one(late).await?;
 
 	let ended = done(&root, &begun.id).await?;
@@ -585,6 +587,8 @@ async fn nothing_says_who_an_erased_person_was() -> Outcome {
 	assert_eq!(created.ok_or("no audit record")?.target, member.as_str());
 	let audit = bob.list_audit(id, &PageQuery { limit: Some(200), cursor: None }).await?.items;
 	assert!(audit.iter().any(|r| r.subject == member.as_str()) && audit.iter().any(|r| r.target == member.as_str()));
+	let late = audit.iter().find(|r| r.id == audit_id).ok_or("missing late record")?;
+	assert_eq!(json!(late)["app"], "shop");
 
 	// The agent is archived, its runtime is out, and the work and its text stay.
 	let agent = bob.get_agent(id, &office.agents[0].id, &Default::default()).await?;

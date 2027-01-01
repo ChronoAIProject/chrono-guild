@@ -205,6 +205,80 @@ async fn only_tokens_meant_for_guild_count() -> Outcome {
 	setup.guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_takes_the_app_only_from_the_signed_identity() -> Outcome {
+	let setup = Setup::new().await?;
+	let (nyxid, id, alice) = (&setup.nyxid, &setup.workspace, &setup.alice[0]);
+	let (key, key_id) = nyxid.agent_key("alice");
+	let agent = json!({ "name": "Helper", "owner": { "type": "person", "id": "alice" } });
+	alice.create_agent(id, &serde_json::from_value(json!({ "agent": agent, "key_id": key_id }))?, &random()).await?;
+	alice.put_member(id, "robot", &PutMember::new("Robot", Role::Member)).await?;
+
+	let person = bearer(nyxid.access_for("board", "alice"));
+	let signed = |claims: &Value| asserted(nyxid.sign(claims));
+	let mut claims = NyxId::assertion_claims("alice");
+	let unnamed = signed(&claims);
+	claims["client_id"] = "shop".into();
+	let named = signed(&claims);
+	let mut service = NyxId::assertion_claims("robot");
+	service["principal_kind"] = "service_account".into();
+	service["client_id"] = "shop".into();
+	let mut agent = NyxId::key_claims(&key_id, "alice");
+	agent["client_id"] = "shop".into();
+
+	let http = reqwest::Client::new();
+	let workspace = format!("{}/v1/workspaces/{id}", setup.guild.url);
+	let member = serde_json::to_string(&PutMember::new("Member", Role::Member))?;
+	let (ok, denied) = (StatusCode::OK, StatusCode::FORBIDDEN);
+	let mut apps = vec![];
+	for (who, headers, status) in [
+		("both", vec![person.clone(), named.clone()], ok),
+		("unnamed", vec![person.clone(), unnamed], ok),
+		("bearer", vec![person], ok),
+		("assertion", vec![named], denied),
+		("key", vec![bearer(key)], denied),
+		("agent", vec![signed(&agent)], denied),
+		("service", vec![bearer(nyxid.service("robot"))], denied),
+		("account", vec![signed(&service)], denied),
+	] {
+		let mut request = http.put(format!("{workspace}/members/{who}")).header("content-type", "application/json");
+		for (name, value) in headers {
+			request = request.header(name, value);
+		}
+		let answer = request.body(member.clone()).send().await?;
+		assert_eq!(answer.status(), status, "{who}");
+		let request_id = answer.headers()["x-request-id"].to_str()?;
+		let audit = http.get(format!("{workspace}/audit")).bearer_auth(nyxid.person("alice")).send().await?;
+		let page: Page<Value> = serde_json::from_slice(&audit.error_for_status()?.bytes().await?)?;
+		let record = page.items.iter().find(|r| r["request_id"] == request_id).ok_or("missing audit record")?;
+		if let Some(app) = record.get("app") {
+			apps.push((who, app.clone()));
+		}
+	}
+	assert_eq!(apps, [("both", json!("shop")), ("assertion", json!("shop"))]);
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_operator_audit_names_the_operators_app() -> Outcome {
+	let setup = Setup::new().await?;
+	setup.nyxid.make_operator("root");
+	let mut claims = NyxId::assertion_claims("root");
+	claims["client_id"] = "console".into();
+	let mut headers = reqwest::header::HeaderMap::new();
+	headers.insert("x-nyxid-identity-token", setup.nyxid.sign(&claims).parse()?);
+	let http = reqwest::Client::builder().default_headers(headers).build()?;
+	let root = Client::new(http, &setup.guild.url, Some(Credential::Bearer(setup.nyxid.person("root"))));
+	root.stop_workspace(&setup.workspace, &StopWorkspace { reason: "Pause".into() }).await?;
+	let outside = root.list_operator_audit(&PageQuery::default()).await?.items;
+	let inside = setup.alice[0].list_audit(&setup.workspace, &PageQuery::default()).await?.items;
+	let stop = outside.iter().find(|r| r.operation == "stopWorkspace").ok_or("no operator record")?;
+	let copy = inside.iter().find(|r| r.request_id == stop.request_id).ok_or("no workspace copy")?;
+	assert_eq!(json!(stop)["app"], "console");
+	assert!(json!(copy).get("app").is_none());
+	setup.guild.clean().await
+}
+
 /// While NyxID moves to another address, some apps get tokens with its new name and others with the old one.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_nyxid_can_have_two_names() -> Outcome {
