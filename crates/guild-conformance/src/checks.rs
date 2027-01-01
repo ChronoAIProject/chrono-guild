@@ -187,7 +187,22 @@ async fn sign_in(kit: Arc<Kit>) -> Outcome {
 	kit.anonymous.get_health().await?;
 	let wanted = kit.new_workspace();
 	refused("no token", kit.anonymous.create_workspace(&wanted, &key()).await, E::Unauthenticated)?;
-	refused("a service account", kit.runtime.1.create_workspace(&wanted, &key()).await, E::PersonRequired)
+	let service = &kit.runtime.1;
+	let runtime = serde_json::from_value(json!({"name":"Desk","delivery":{"type":"stream"}}))?;
+	for (operation, error, allowed) in [
+		("createWorkspace", service.create_workspace(&wanted, &key()).await.err(), false),
+		("createRuntime", service.create_runtime(&runtime, &key()).await.err(), true),
+	] {
+		let Some(guild_client::Error::Refused(refusal)) = error else {
+			bail!("{operation} by a service account expected person_required, got {error:?}");
+		};
+		ensure!(
+			refusal.problem.code == E::PersonRequired && json!(refusal.problem)["approvable_on_page"] == allowed,
+			"{operation} expected person_required with approvable_on_page {allowed}, got {:?}",
+			refusal.problem
+		);
+	}
+	Ok(())
 }
 
 async fn where_a_person_can_work(kit: Arc<Kit>) -> Outcome {

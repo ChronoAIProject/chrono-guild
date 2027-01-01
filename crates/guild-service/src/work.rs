@@ -1705,6 +1705,30 @@ pub fn raises(old: &Limits, new: &Limits) -> bool {
 	both != *new
 }
 
+#[test]
+fn workspace_limits_use_the_ceiling_and_period_in_effect() {
+	use serde_json::json;
+
+	for (old, change, raised) in [
+		(json!({}), json!({"max_depth":4}), false),
+		(json!({}), json!({"max_depth":5}), true),
+		(json!({}), json!({"max_depth":null}), true),
+		(json!({"max_depth":6}), json!({"max_depth":5}), false),
+		(json!({"max_depth":2}), json!({"max_depth":3}), true),
+		(json!({"max_depth":2}), json!({"max_depth":null}), true),
+		(json!({}), json!({"period_seconds":86_399}), true),
+		(json!({}), json!({"period_seconds":86_400}), false),
+		(json!({}), json!({"period_seconds":null}), true),
+		(json!({"period_seconds":90_000}), json!({"period_seconds":89_999}), true),
+		(json!({"period_seconds":90_000}), json!({"period_seconds":90_001}), false),
+		(json!({"period_seconds":90_000}), json!({"max_depth":2}), false),
+	] {
+		let before: WorkspaceLimits = serde_json::from_value(old.clone()).unwrap();
+		let patch: UpdateWorkspaceLimits = serde_json::from_value(change.clone()).unwrap();
+		assert_eq!(raises(&before.ceilings, &patch.on(&before).ceilings), raised, "{old} to {change}");
+	}
+}
+
 pub fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
 	match value.map(|v| v.to_string().len()) {
 		Some(size) if size > MAX_JSON_BYTES => {

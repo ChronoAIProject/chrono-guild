@@ -44,6 +44,12 @@ async fn response(request: RequestBuilder, status: u16, code: &str) -> Outcome<V
 	Ok(value)
 }
 
+async fn person_required(request: RequestBuilder, approvable: bool) -> Outcome {
+	let problem = response(request, 403, "person_required").await?;
+	assert_eq!(problem["approvable_on_page"], approvable);
+	Ok(())
+}
+
 fn claims(subject: &str, details: &Value) -> Value {
 	let mut claims = NyxId::confirmed_claims(subject, json!([details]));
 	claims["client_id"] = json!("setup");
@@ -52,6 +58,10 @@ fn claims(subject: &str, details: &Value) -> Value {
 
 impl Page {
 	async fn open() -> Outcome<Self> {
+		Self::with_agents(1).await
+	}
+
+	async fn with_agents(agents: usize) -> Outcome<Self> {
 		let nyxid = NyxId::start().await?;
 		let mut guild = Guild::serve(&nyxid).await?;
 		guild.settings.extend([
@@ -63,7 +73,7 @@ impl Page {
 		guild.add().await?;
 		guild.add().await?;
 		let callers = [client(&guild.url, &nyxid.person("alice")), client(&guild.url, &nyxid.service("svc"))];
-		let office = Office::open_as(callers, Delivery::Stream, 1, 9).await?;
+		let office = Office::open_as(callers, Delivery::Stream, agents, 9).await?;
 		Ok(Self { nyxid, guild, office })
 	}
 
@@ -107,9 +117,8 @@ impl Page {
 
 		let method = if request.revision.is_some() { Method::PATCH } else { Method::POST };
 		let send = |body: &str| self.approved(method.clone(), &details, body);
-		response(send(&format!("{}\n", request.body)), 403, "person_required").await?;
-		response(send(&request.body).header("acting-as", self.office.agents[0].id.as_str()), 403, "person_required")
-			.await?;
+		person_required(send(&format!("{}\n", request.body)), true).await?;
+		person_required(send(&request.body).header("acting-as", self.office.agents[0].id.as_str()), true).await?;
 		let mut wrong = details.clone();
 		if request.revision.is_some() {
 			wrong.as_object_mut().unwrap().remove("revision");
@@ -120,7 +129,7 @@ impl Page {
 		let fields = request.body.strip_prefix('{').unwrap().strip_suffix('}').unwrap();
 		for body in [format!(r#"{{{fields},"extra":null}}"#), format!("{{{fields},{fields}}}")] {
 			let call = self.setup(request.operation.id(), &request.path, request.revision, &body);
-			response(call, 403, "person_required").await?;
+			person_required(call, false).await?;
 		}
 		self.nyxid.revoke_token(&token);
 		assert_eq!(sender.send_approved(request, &key).await.unwrap_err().code(), Some(ErrorCode::Unauthenticated));
@@ -256,7 +265,7 @@ async fn a_page_can_lower_department_limits_but_only_a_person_can_raise_them() -
 		json!({"limits":{"max_depth":4}}),
 		json!({"limits":{"max_spend_micros_per_root":161,"max_depth":1}}),
 	] {
-		response(update(change, 1), 403, "person_required").await?;
+		person_required(update(change, 1), false).await?;
 	}
 	let lower = json!({"max_concurrent_runs":4,"limits":{"max_depth":2,"max_runs_per_period":5}});
 	let changed = response(update(lower, 1), 200, "").await?;
@@ -329,7 +338,7 @@ async fn a_page_can_appoint_and_remove_the_coordinator() -> Outcome {
 		json!({"coordinator":null,"state":"active"}),
 		json!({"coordinator":null,"extensions":{}}),
 	] {
-		response(change(&body.to_string()), 403, "person_required").await?;
+		person_required(change(&body.to_string()), false).await?;
 	}
 	let made = page.twice(&RequestToConfirm::update_workspace(id, revision, &appoint)).await?;
 	assert_eq!(made.coordinator.as_ref(), Some(agent));
@@ -338,6 +347,205 @@ async fn a_page_can_appoint_and_remove_the_coordinator() -> Outcome {
 	let remove = UpdateWorkspace { coordinator: Some(None), ..Default::default() };
 	page.twice(&RequestToConfirm::update_workspace(id, made.revision, &remove)).await?;
 	assert_eq!(office.person.get_workspace(id).await?.coordinator, None);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_set_keep_and_lower_workspace_limits_with_or_without_a_coordinator() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let agent = &office.agents[0].id;
+	let mut before = office.person.get_workspace(id).await?;
+	for (depth, runs, appoint) in [(4, 100, true), (4, 100, false), (2, 90, false)] {
+		let limits = json!({"max_depth":depth,"max_runs_per_period":runs,"period_seconds":90_000});
+		let change = UpdateWorkspace {
+			coordinator: appoint.then(|| Some(agent.clone())),
+			coordinator_reads_all: appoint,
+			limits: Some(serde_json::from_value(limits.clone())?),
+			..Default::default()
+		};
+		let saved = page.twice(&RequestToConfirm::update_workspace(id, before.revision, &change)).await?;
+		assert_eq!(json!(saved.limits), limits);
+		assert_eq!(saved.coordinator.as_ref(), Some(agent));
+		assert_eq!(office.person.get_workspace(id).await?, saved);
+		before = saved;
+	}
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_cannot_raise_clear_or_mix_workspace_limits_with_other_settings() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}");
+	let current = office.person.get_workspace(id).await?;
+	let initial = serde_json::from_value(json!({"limits":{"max_depth":2,"period_seconds":90_000}}))?;
+	let before = office.person.update_workspace(id, current.revision, &initial, &random()).await?;
+	for body in [
+		r#"{"limits":{"max_children":21}}"#,
+		r#"{"limits":{"max_depth":3}}"#,
+		r#"{"limits":{"max_depth":null}}"#,
+		r#"{"limits":{"max_children":null}}"#,
+		r#"{"limits":{"period_seconds":86400}}"#,
+		r#"{"limits":{"period_seconds":null}}"#,
+		r#"{"limits":{"max_children":10,"max_depth":3}}"#,
+		r#"{"limits":{"max_depth":1},"name":"Other"}"#,
+		r#"{"limits":{"max_depth":1},"coordinator_reads_all":false}"#,
+		r#"{"limits":{"max_depth":1},"coordinator_reads_all":true}"#,
+		r#"{"limits":{"unknown":1}}"#,
+		r#"{"limits":{"max_depth":1,"other":null}}"#,
+		r#"{"limits":{"max_depth":1,"max_depth":2}}"#,
+		r#"{"limits":{}}"#,
+		r#"{"limits":{},"coordinator":null}"#,
+		r#"{"limits":null,"coordinator":null}"#,
+	] {
+		person_required(page.setup("updateWorkspace", &path, Some(before.revision), body), false).await?;
+		assert_eq!(office.person.get_workspace(id).await?, before, "{body}");
+	}
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_after_approval_checks_the_revision_before_workspace_limits() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let before = office.person.get_workspace(id).await?;
+	let path = format!("/v1/workspaces/{id}");
+	let approved = page.setup("updateWorkspace", &path, Some(before.revision), r#"{"limits":{"max_depth":3}}"#);
+	let lower = serde_json::from_value(json!({"limits":{"max_depth":2}}))?;
+	let changed = office.person.update_workspace(id, before.revision, &lower, &random()).await?;
+	let problem = response(approved, 412, "revision_mismatch").await?;
+	assert_eq!(problem["conflict"]["revision"], json!(changed.revision));
+	assert!(problem.get("approvable_on_page").is_none());
+	assert_eq!(office.person.get_workspace(id).await?, changed);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_limits_need_the_right_path_and_a_current_admin() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let here = office.person.get_workspace(&office.workspace.id).await?;
+	let wanted = serde_json::from_value(json!({"owner":here.owner,"name":"Other","key_prefix":"OT"}))?;
+	let other = office.person.create_workspace(&wanted, &random()).await?;
+	let there = format!("/v1/workspaces/{}", other.id);
+	let body = r#"{"limits":{"max_depth":2}}"#;
+	let send = |subject: &str, workspace: &Workspace| {
+		let key = random();
+		let path = format!("/v1/workspaces/{}", workspace.id);
+		let mut details = entry("updateWorkspace", &path, body, &key);
+		details["revision"] = json!(workspace.revision);
+		page.send(Method::PATCH, &there, body, &key)
+			.header("if-match", format!("\"{}\"", workspace.revision.0))
+			.bearer_auth(page.nyxid.sign(&claims(subject, &details)))
+	};
+	person_required(send("alice", &here), true).await?;
+	office.person.put_member(&other.id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	response(send("bob", &other), 403, "forbidden").await?;
+	office.person.remove_member(&other.id, "bob").await?;
+	let missing = response(send("bob", &other), 404, "not_found").await?;
+	assert!(missing.get("approvable_on_page").is_none());
+	assert_eq!(office.person.get_workspace(&here.id).await?, here);
+	assert_eq!(office.person.get_workspace(&other.id).await?, other);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_approval_person_required_says_when_a_page_can_help_with_workspace_limits_and_setup() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let path = format!("/v1/workspaces/{id}");
+	let (key, key_id) = page.nyxid.agent_key("alice");
+	office.person.put_agent_key(id, &office.agents[0].id, &key_id).await?;
+	let before = office.person.get_workspace(id).await?;
+	let service = page.nyxid.service("svc");
+	for token in [&service, &key] {
+		let call = page
+			.send(Method::PATCH, &path, r#"{"limits":{"max_depth":2}}"#, &random())
+			.header("if-match", format!("\"{}\"", before.revision.0))
+			.bearer_auth(token);
+		person_required(call, true).await?;
+		assert_eq!(office.person.get_workspace(id).await?, before);
+	}
+	for (method, path, allowed) in [
+		(Method::POST, "/v1/workspaces".to_owned(), false),
+		(Method::PUT, format!("{path}/members/bob"), false),
+		(Method::POST, format!("{path}/departments"), true),
+		(Method::POST, format!("{path}/triggers"), true),
+	] {
+		person_required(page.send(method, &path, "{}", &random()).bearer_auth(&service), allowed).await?;
+	}
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_never_lowers_workspace_limits_a_person_raised_again() -> Outcome {
+	let page = Page::open().await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let before = office.person.get_workspace(id).await?;
+	let lower = serde_json::from_value(json!({"limits":{"max_depth":2}}))?;
+	let request = RequestToConfirm::update_workspace(id, before.revision, &lower);
+	let token = page.nyxid.sign(&claims("alice", &json!(request.confirmed("lower"))));
+	let sender = client(&page.guild.url, &token);
+	let first = sender.send_approved(&request, "lower").await?;
+	assert_eq!(first.limits.ceilings.max_depth, Some(2));
+	let raise = serde_json::from_value(json!({"limits":{"max_depth":9}}))?;
+	let raised = office.person.update_workspace(id, first.revision, &raise, &random()).await?;
+	assert_eq!(raised.limits.ceilings.max_depth, Some(9));
+	assert_eq!(sender.send_approved(&request, "lower").await?, first);
+	assert_eq!(office.person.get_workspace(id).await?, raised);
+	page.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guide_sets_workspace_limits_a_coordinator_two_departments_and_a_daily_schedule() -> Outcome {
+	#[derive(serde::Deserialize)]
+	struct Request<'a> {
+		operation: &'a str,
+		path: &'a str,
+		revision: Option<Revision>,
+		body: &'a serde_json::value::RawValue,
+	}
+
+	let page = Page::with_agents(3).await?;
+	let office = &page.office;
+	let id = &office.workspace.id;
+	let guide = include_str!("../../../spec/security.md");
+	let section = guide.split_once("#### Set up a workspace").unwrap().1;
+	let example = section
+		.split_once("```json\n")
+		.unwrap()
+		.1
+		.split_once("```")
+		.unwrap()
+		.0
+		.replace("wsp_01jgfj0000e8g9q8q8q8q8q8q8", id.as_str())
+		.replace("agt_01jgfj0000e8g9q8q8q8q8q8q1", office.agents[0].id.as_str())
+		.replace("agt_01jgfj0000e8g9q8q8q8q8q8q2", office.agents[1].id.as_str())
+		.replace("agt_01jgfj0000e8g9q8q8q8q8q8q3", office.agents[2].id.as_str());
+	let requests: [Request; 4] = serde_json::from_str(&example)?;
+	for request in requests {
+		let call = page.setup(request.operation, request.path, request.revision, request.body.get());
+		response(call, if request.revision.is_some() { 200 } else { 201 }, "").await?;
+	}
+	let saved = office.person.get_workspace(id).await?;
+	assert_eq!(saved.coordinator.as_ref(), Some(&office.agents[0].id));
+	assert_eq!(json!(saved.limits), json!({"max_depth":3,"max_runs_per_period":100,"period_seconds":86400}));
+	let teams = office.person.list_departments(id, &Default::default()).await?.items;
+	assert_eq!(teams.len(), 2);
+	for (name, agent) in [("Support", &office.agents[1]), ("Sales", &office.agents[2])] {
+		let team = teams.iter().find(|team| team.name == name).unwrap();
+		assert_eq!(team.leader, Some(Leader::Agent(agent.id.clone())));
+	}
+	let triggers = office.person.list_triggers(id, &Default::default()).await?.items;
+	assert_eq!(triggers.len(), 1);
+	assert!(triggers[0].enabled);
+	assert_eq!(json!(triggers[0].source), json!({"type":"schedule","cron":"0 8 * * *","time_zone":"UTC"}));
 	page.guild.clean().await
 }
 
@@ -526,9 +734,9 @@ async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
 	let other = |path: &str, body: &str, key: &str| page.send(Method::POST, path, body, key).bearer_auth(&token);
 	let workspace = &page.office.workspace.id;
 	let teams = format!("/v1/workspaces/{workspace}/departments");
+	person_required(other("/v1/workspaces", body, key), false).await?;
 	for call in [
 		other(&teams, body, key),
-		other("/v1/workspaces", body, key),
 		other("/v1/runtimes?extra=1", body, key),
 		other(path, &format!("{body}\n"), key),
 		other(path, body, "two"),
@@ -543,7 +751,7 @@ async fn the_token_is_good_only_for_the_request_on_the_page() -> Outcome {
 			.bearer_auth(&token),
 		send(&token).header("if-match", "\"1\""),
 	] {
-		response(call, 403, "person_required").await?;
+		person_required(call, true).await?;
 	}
 	let read = page.send(Method::GET, path, "", key).bearer_auth(&token);
 	response(read, 403, "forbidden").await?;

@@ -175,6 +175,45 @@ The approval replaces only the proof that the person is present. All other check
 
 Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each approved request. The [audit](#audit) records the person and the confirmation as `{"by":"page","id":"setup-7f3a"}`.
 
+#### Set up a workspace
+
+Here the workspace is at revision 1 and three agents have registered. The person's own agent prepares four requests. Show all four on one page for one approval, then send them in order, each with its own token. Send each `body` exactly as shown, from its opening brace to its closing brace.
+
+Put the coordinator and the limits in the same request. Two changes approved for the same workspace revision would leave the second one out of date. The last request opens work every day at 08:00 UTC.
+
+```json
+[
+	{
+		"operation": "updateWorkspace",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8",
+		"revision": 1,
+		"body": {
+			"coordinator": "agt_01jgfj0000e8g9q8q8q8q8q8q1",
+			"coordinator_reads_all": true,
+			"limits": {"max_depth": 3, "max_runs_per_period": 100, "period_seconds": 86400}
+		}
+	},
+	{
+		"operation": "createDepartment",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/departments",
+		"body": {"name": "Support", "leader": {"type": "agent", "id": "agt_01jgfj0000e8g9q8q8q8q8q8q2"}, "routing": "open"}
+	},
+	{
+		"operation": "createDepartment",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/departments",
+		"body": {"name": "Sales", "leader": {"type": "agent", "id": "agt_01jgfj0000e8g9q8q8q8q8q8q3"}, "routing": "open"}
+	},
+	{
+		"operation": "createTrigger",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/triggers",
+		"body": {
+			"name": "Daily report",
+			"source": {"type": "schedule", "cron": "0 8 * * *", "time_zone": "UTC"},
+			"template": {"title": "Daily report", "goal": "Summarize yesterday's work and list open questions."}
+		}
+	}
+]
+```
 
 ## Agents
 

@@ -6,7 +6,7 @@ use guild_contract::{
 	confirmation::ConfirmedBy,
 	contracts::*,
 	erasure::{ErasureNeed, ErasureState},
-	error::ErrorCode,
+	error::{ErrorCode, Problem as HttpProblem},
 	event::{ActorType, AskKind, CORE_EVENTS, ContractChanged, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
@@ -199,6 +199,19 @@ fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 	check(&schema, &value, std::any::type_name::<T>());
 	let parsed: T = serde_json::from_value(value.clone()).unwrap();
 	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+}
+
+#[test]
+fn person_required_reads_old_answers_and_preserves_the_page_hint() {
+	let mut problem = json!({
+		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",
+		"code":"person_required", "request_id":"one"
+	});
+	wire::<HttpProblem>(problem.clone());
+	for allowed in [false, true] {
+		problem["approvable_on_page"] = json!(allowed);
+		wire::<HttpProblem>(problem.clone());
+	}
 }
 
 const CONTRACT: &str = "ctr_01kd2yq6v8w3x5z7a9b1c2d3e4";
