@@ -76,6 +76,7 @@ impl Cx<'_> {
 		};
 		self.bill_ask(&mut stored).await?;
 		self.put_to_them(Some(doc), &mut stored).await?;
+		self.reviewer_changed(doc, &stored.ask).await?;
 		Ok(stored.ask)
 	}
 
@@ -83,6 +84,9 @@ impl Cx<'_> {
 		ask.ask.state = AskState::Canceled;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(ask).await?;
+		if let Some(doc) = doc {
+			self.reviewer_changed(doc, &ask.ask).await?;
+		}
 		if ask.untold {
 			return Ok(());
 		}
@@ -135,6 +139,9 @@ impl Cx<'_> {
 		ask.ask.escalates_at = None;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(&ask).await?;
+		if let Some(doc) = &doc {
+			self.reviewer_changed(doc, &ask.ask).await?;
+		}
 		if ask.untold {
 			return Ok(());
 		}

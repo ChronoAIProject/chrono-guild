@@ -34,8 +34,8 @@ pub(crate) struct StepWorkers {
 	parts: BTreeMap<String, Party>,
 	assigned: BTreeMap<WorkItemId, Party>,
 	pub holder: Option<Party>,
-	/// Everyone who reviews or has reviewed one of its parts on request.
-	pub reviewers: BTreeMap<String, Party>,
+	/// Whoever reviews or has reviewed one of its parts on request, by the ask.
+	pub reviewers: BTreeMap<AskId, Party>,
 	busy: BTreeSet<String>,
 }
 
@@ -422,11 +422,10 @@ impl Cx<'_> {
 						(AskBody::Review { .. }, AskState::Answered) => ask.answered_by?,
 						_ => return None,
 					};
-					Some((ask.work_item_id?, who))
+					Some((ask.work_item_id?, ask.id, who))
 				};
-				for (id, who) in self.tx.sift(asks, reviewer).await? {
-					let group = workers.entry(above[&id].0.clone()).or_default();
-					group.reviewers.insert(party_id(&who).to_owned(), who);
+				for (id, ask, who) in self.tx.sift(asks, reviewer).await? {
+					workers.entry(above[&id].0.clone()).or_default().reviewers.insert(ask, who);
 				}
 			}
 			let agents =
@@ -550,6 +549,34 @@ impl Cx<'_> {
 			// A part can change a department offer even on a different order.
 			let queued = Query::default().is("root", root.as_str()).is("status", word(Status::Queued));
 			self.recheck.extend(self.tx.keys_of::<ItemDoc>(queued).await?);
+		}
+		Ok(())
+	}
+
+	/// A review was given to somebody, moved or withdrawn. One call can move several reviews of the same run, so the
+	/// next one has to see this.
+	pub async fn reviewer_changed(&mut self, doc: &ItemDoc, ask: &Ask) -> Result<(), Fault> {
+		let root = &doc.item.root_id;
+		if doc.item.depth < 2
+			|| !matches!(ask.body, AskBody::Review { .. })
+			|| !self.contract_workers.contains_key(root)
+		{
+			return Ok(());
+		}
+		let mut step = doc.item.parent_id.clone();
+		while let Some(id) = &step {
+			let above = self.item(id).await?.item;
+			if above.depth < 2 {
+				break;
+			}
+			step = above.parent_id.clone();
+		}
+		if let (Some(step), Some(tree)) = (step, self.contract_workers.get_mut(root)) {
+			let group = tree.entry(step).or_default();
+			match ask.state {
+				AskState::Canceled => group.reviewers.remove(&ask.id),
+				_ => group.reviewers.insert(ask.id.clone(), ask.to.clone()),
+			};
 		}
 		Ok(())
 	}

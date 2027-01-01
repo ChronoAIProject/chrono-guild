@@ -1,7 +1,9 @@
 use super::{reviewed_setup::*, *};
 use guild_client::contract::{
-	ask::{Choice, Verdict},
+	ask::{AskState, Choice, StopReason, Verdict},
 	common::Party,
+	org::{PutMember, Role},
+	runtime::{RuntimeVisibility, UpdateRuntime},
 };
 
 const COMMIT: &str = "0123456789012345678901234567890123456789";
@@ -659,6 +661,87 @@ async fn a_judge_can_open_a_shortened_finding_by_its_id() -> Outcome {
 	let output = p.get_work_item(id, &root.key).await?.result.unwrap().output.unwrap();
 	assert_eq!(output["open_points"].as_array().unwrap().last().unwrap()["findings"], "New accounts can lose data");
 	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_judge_can_open_a_finding_that_long_reports_push_out() -> Outcome {
+	let (guild, o) = with_agents(2, 5).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let root = begin(&o, &cid, &approval, false, true).await?;
+	let plan = step(&o, &root, 1).await?;
+	let mut result = submit(plan_values());
+	result.result.summary = "p".repeat(2200);
+	o.worker(4).submit_run(&take(&o.worker(4), &plan).await?, &result, &random()).await?;
+	answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	let built = json!({"commit":COMMIT, "link":"https://example.org/change",
+		"failed_before":"Empty input failed", "evidence":"The empty case passes"});
+	answer(&o, &root, 3, 4, built).await?;
+	// Every line of a report becomes a quotation, so this one more than doubles.
+	let report = "ok\n\n\n".repeat(392);
+	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
+		check(&o, &root, number, command, 0, &report).await?;
+	}
+	let mut read = vec![];
+	for (number, worker) in [(7, 1), (8, 2)] {
+		let found = json!({"approved":true,"commit":COMMIT,"findings":"f".repeat(600)});
+		read.push(answer(&o, &root, number, worker, found).await?);
+	}
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	let order = step(&o, &root, 18).await?;
+	let brief = o.worker(3).claim_work_item(&o.workspace.id, &order.id, &claim(None), &random()).await?;
+	let goal = &brief.work_item.goal;
+	assert!(goal.chars().count() <= 16_000);
+	for review in read {
+		assert!(goal.contains(&format!("{}, {}", review.key, review.id)), "{}: {goal}", review.key);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_review_a_part_counts_the_review_that_just_moved() -> Outcome {
+	let (guild, o) = with_agents(2, 9).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	p.put_member(id, "bob", &PutMember::new("Bob", Role::Member)).await?;
+	let runtime = p.get_runtime(&o.runtime_id).await?;
+	let public = UpdateRuntime { visibility: Some(RuntimeVisibility::Public), ..Default::default() };
+	p.update_runtime(&runtime.id, runtime.revision, &public, &random()).await?;
+	for n in [5, 6] {
+		register(&o, n, json!({"owner":{"type":"person","id":"bob"}})).await?;
+	}
+	let root = begin(&o, &cid, &approval, false, true).await?;
+	to_reviews(&o, &root).await?;
+	let mut parts = vec![];
+	for (number, reviewer, helper) in [(7, 5, 7), (8, 6, 8)] {
+		let parent_id = Some(step(&o, &root, number).await?.id);
+		let reviewer = Party::Agent(o.agents[reviewer].id.clone());
+		let part = CreateWorkItem { parent_id, review: ReviewPolicy::Reviewer { reviewer }, ..o.task(helper) };
+		let part = p.create_work_item(id, &part, &random()).await?;
+		let helper = o.worker(helper);
+		helper.submit_run(&take(&helper, &part).await?, &submit(json!({})), &random()).await?;
+		parts.push(part.id);
+	}
+	// One call takes both reviews from Bob's agents.
+	let bob = p.put_member(id, "bob", &PutMember::new("Bob", Role::Viewer)).await?;
+	assert_eq!(bob.role, Role::Viewer);
+	let (mut reviews, mut stopped) = (vec![], 0);
+	for part in parts {
+		let query = AskQuery { work_item_id: Some(part), state: Some(AskState::Open), ..Default::default() };
+		for ask in p.list_asks(id, &query).await?.items {
+			assert_eq!(ask.to, Party::Member(o.workspace.escalation_contact.clone()));
+			match ask.body {
+				AskBody::Review { .. } => reviews.push(ask),
+				AskBody::Decision { reason: StopReason::NoReviewer, .. } => stopped += 1,
+				other => panic!("{other:?}"),
+			}
+		}
+	}
+	assert_eq!((reviews.len(), stopped), (1, 1));
+	let verdict = Answer::Review { verdict: Verdict::Approve, feedback: String::new() };
+	let answered = p.answer_ask(id, &reviews[0].id, &AnswerAsk { answer: verdict, usage: None }, &random()).await?;
+	assert_eq!(answered.state, AskState::Answered);
 	guild.clean().await
 }
 

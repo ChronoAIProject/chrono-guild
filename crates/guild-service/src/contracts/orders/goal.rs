@@ -11,6 +11,9 @@ use super::step_of;
 
 const MAX: usize = 16_000;
 
+/// How a stored goal ends if even its shortened parts did not fit.
+const CUT: &str = "… (see input.needs and the briefing)";
+
 // A turn can have at most twenty orders. Count only this step in this turn.
 const POSITION: [&str; 20] = [
 	"first",
@@ -117,9 +120,8 @@ pub(super) fn compose(
 	// Even the names, dependency lines or result links alone can exceed
 	// the display limit. Keep the order usable in that case too.
 	if goal.chars().nth(MAX).is_some() {
-		let more = "… (see input.needs and the briefing)";
-		goal = goal.chars().take(MAX - more.chars().count()).collect();
-		goal.push_str(more);
+		goal = goal.chars().take(MAX - CUT.chars().count()).collect();
+		goal.push_str(CUT);
 	}
 	goal
 }
@@ -218,8 +220,15 @@ pub(super) fn supplement(goal: &mut String, own: &str, mut fields: Vec<Field>, i
 	let mut omitted = 0;
 	let mut length = goal.chars().count() + fields.iter().map(Field::size).sum::<usize>();
 	let note = 'fit: loop {
+		// A text of a worker never starts a line like this. It is quoted or follows a label.
+		let named = goal.lines().filter(|l| l.starts_with("- ") || l.starts_with("Accepted plan ("));
+		let named: Vec<_> = named.collect();
+		let cut = goal.ends_with(CUT) || goal.ends_with(&format!("… (see {own})"));
 		for (key, source) in &in_goal {
-			if !goal.contains(&format!("({key})")) && sources.insert(source.clone()) {
+			let key = format!("({key})");
+			// The cut can also take the end of the last result that is still named, and with it where to read it.
+			let clipped = cut && named.last().is_some_and(|l| l.contains(&key)) && !goal.contains(source);
+			if (clipped || !named.iter().any(|l| l.contains(&key))) && sources.insert(source.clone()) {
 				length += source.len() + 2;
 				omitted += 1;
 			}
@@ -429,6 +438,35 @@ mod tests {
 		for n in shown + 1..=181 {
 			assert!(last.contains(&source(n)), "{last}");
 		}
+	}
+
+	#[test]
+	fn a_cut_goal_still_says_where_to_read_the_result_that_it_cut() {
+		let source = |n| format!("TS-{n}, wrk_{n:026}");
+		let line = |n: u32| format!("\n- Review (TS-{n}), by \"reviewer\": approved.\nFindings:");
+		let own = source(9);
+		for lost in 1..90 {
+			// The cut moves through the last reference, from its end to the text before it.
+			let first = format!("{} Also (TS-3).{}", line(1), shorten(&"a".repeat(600), 500, &source(1)));
+			let second = format!("{}{}", line(2), shorten(&"b".repeat(600), 500, &source(2)));
+			let size = first.chars().count() + second.chars().count();
+			let mut goal = format!("{}{first}{second}", "g".repeat(MAX - size + lost));
+			goal = goal.chars().take(MAX - CUT.chars().count()).collect();
+			goal.push_str(CUT);
+			let fields = vec![Field::new("\n\nChecks:".into(), format!(" {}", "c".repeat(900)), source(4))];
+			let results = (1..=3).map(|n| (format!("TS-{n}"), source(n))).collect();
+			supplement(&mut goal, &own, fields, results);
+			let length = goal.chars().count();
+			assert!(length <= MAX, "{length} characters with {lost} lost");
+			for n in 1..=3 {
+				assert!(goal.contains(&source(n)), "{n} with {lost} lost: {}", goal.lines().last().unwrap());
+			}
+		}
+		// A goal that was not cut stays as it is.
+		let whole = format!("Judge it.{} Fine.{} Also fine.", line(1), line(2));
+		let mut goal = whole.clone();
+		supplement(&mut goal, &own, vec![], (1..=2).map(|n| (format!("TS-{n}"), source(n))).collect());
+		assert_eq!(goal, whole);
 	}
 
 	#[test]

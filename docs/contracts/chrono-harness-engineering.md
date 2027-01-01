@@ -68,6 +68,7 @@ For example, a proof command can save its summary in the empty file supplied by 
 set -u
 code=0
 summary=$(harness prove --check-mistakes 2>&1) || code=$?
+[ -n "$summary" ] || summary="Exit code $code without any output"
 printf '%s\n' "$summary" | tail -c 2000 | iconv -c -f UTF-8 -t UTF-8 > "$CHECK_REPORT_FILE"
 exit "$code"
 ```
@@ -96,7 +97,7 @@ The builder, reader, breaker and judge need four different workers. The [two-ser
 | Approves only | Plans, builds and merges | Challenges, reads, tests and runs all seven checks | Tries to break the change | Judges |
 | Plans, builds, approves and merges | Challenges, judges and tests | Reads and runs all seven checks | Tries to break the change | None needed |
 
-With one person who only approves, the minimum is four agents. With one person who also does the work, three agents suffice. Both numbers need an agent that reviews and also runs the seven commands. An agent on [Guild's own runner](../runner.md#let-an-agent-run-your-commands-and-nothing-else) either works with a model or runs commands. Add one check agent if you use that runner, so five agents, or four if the person also does the work.
+With one person who only approves, the minimum is four agents. With one person who also does the work, three agents suffice. Both numbers need the seven commands to run on agents that also review. An agent on [Guild's own runner](../runner.md#let-an-agent-run-your-commands-and-nothing-else) either works with a model or runs commands. Add one check agent if you use that runner, so five agents, or four if the person also does the work.
 
 In the second team the person approves their own work. Neither their plan vote nor their merge vote is independent. For an independent vote, assign a second person as approver. With **Agents decide** set to **Yes**, the judge independently decides on other risks only when the data check passes and a vote is optional. Possible deletion still goes to the approver.
 
