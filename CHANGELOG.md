@@ -8,7 +8,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
-**You can go back** to `1.1.0` after you finish or cancel all runs of versions that use `report`. A `1.1.0` replica refuses the field in a new source outline but ignores it in a stored outline. It can pass a check without a report. Wait for every replica to support reports before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+**You can go back** to `1.1.0` after you finish or cancel all runs of versions that use `report`. A `1.1.0` replica refuses the field in a new source outline but ignores it in a stored outline. It can pass a check without a report. It ignores `Promise.reason` and `ContractRun.ended` and can drop them when it rewrites records. The history keeps the reason and any code or detail. Wait for every replica to support reports before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one. For earlier versions, follow the [rollback steps for 1.1.0](#110).
 
 **What you must change**
 

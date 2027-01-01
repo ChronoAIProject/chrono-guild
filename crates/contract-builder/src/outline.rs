@@ -357,20 +357,16 @@ fn review_sentences(promises: &mut [Promise], planned: bool) {
 				"The last answer before the run returns a result is a person choosing “{release}” for that result."
 			}
 			"right_result" => "A successful run returns the latest completed result.",
-			"frontier" if planned => {
-				"Each open turn leaves at least one order awaiting an answer. The run ends with a single end \
-				order and no pending answers or later turns."
-			}
 			"frontier" => {
 				"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts."
 			}
-			"progress" if planned => {
-				"Each answer lowers a nonnegative rank that reaches zero exactly when the run ends. The run \
-				takes at most 19 answers and 20 orders, including the final order."
-			}
 			"progress" => {
-				"Each answer brings the run closer to its end. There are at most seven answers and eight orders, \
-				including the final order."
+				let (answers, orders) = if planned { ("19", "20") } else { ("seven", "eight") };
+				p.text = format!(
+					"Each answer brings the run closer to its end. There are at most {answers} answers and {orders} \
+					orders, including the final order."
+				);
+				continue;
 			}
 			_ => continue,
 		};

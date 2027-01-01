@@ -818,8 +818,8 @@ fn planning_without_merging_describes_the_three_library_rules() {
 		sentences,
 		[
 			"The run orders a plan exactly once, alone on the first turn. It orders the first result if and only if the plan succeeds, alone on the next turn and based solely on that plan.",
-			"Each open turn leaves at least one order awaiting an answer. The run ends with a single end order and no pending answers or later turns.",
-			"Each answer lowers a nonnegative rank that reaches zero exactly when the run ends. The run takes at most 19 answers and 20 orders, including the final order.",
+			"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts.",
+			"Each answer brings the run closer to its end. There are at most 19 answers and 20 orders, including the final order.",
 		]
 	);
 }
