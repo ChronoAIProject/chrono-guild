@@ -150,11 +150,24 @@ an escalation and an end can use all 39.
 
 ## Review the plan before starting work
 
-Use the [reviewed outline](../contracts/builder/tests/reviewed/outline.json) and its
-[program](../contracts/builder/tests/reviewed/contract.rs) together. Set
+For the [basic reviewed plan](../contracts/builder/tests/reviewed-basic/outline.json), set
 `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
 The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
 keeps the original phase names, gate meanings and library promises.
+
+For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/builder/tests/reviewed/outline.json)
+and its [program](../contracts/builder/tests/reviewed/contract.rs). Add all three bindings to `reviewed` together.
+
+```json
+{
+  "replans": 2, "repairs": 3, "vote_input": "ask_before_merge",
+  "plan_input": "show_plan", "delegate_input": "agents_decide",
+  "replan_choice": "Plan again"
+}
+```
+
+Each input must name a different required yes/no question. The return choice must
+appear in the plan decision alongside a distinct release and a stop option.
 
 Import `use crate::reviewed::*;`. The builder binds the [reviewed blocks](../crates/guild-contract-kit/src/reviewed.rs)
 by phase, kind and position in the state's step list. Give each step its own number
@@ -164,15 +177,21 @@ and each check a different command. Omit `role` on checks. The two review roles 
 | Phase | What to issue and what to keep |
 | --- | --- |
 | Planning and Challenging | Start with a plan. The challenger excludes the planner. A refusal can order another plan. A new plan and the first build both cite the plan and its review. |
+| PlanDecision | If requested, ask a person about the accepted plan. Build only on release. A return uses the same replan budget as a refused challenge. Both orders cite the plan, challenge and decision. Stop or failure ends the run. |
 | Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
-| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to Weighing. |
-| Weighing and Deciding | A safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
+| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to RiskChecks in the extended profile or Weighing in the basic profile. |
+| Weighing and Deciding | With Weighing, a safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
+| RiskChecks | Order safety first, then the data check, for the same result in one batch. Wait for both answers in either order. For this pair a failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. |
+| Judging | With a data pass and a safety nonpass, request a vote unless delegation is on. With delegation, only an approval by the judge for this result permits a merge. Refusal or failure stops the run. Exclude the planner, builders, repairers, reviewers and merger in the judge’s `never`. |
 | Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
-| Draining and Asking | When a check or review cannot run, wait for outstanding siblings without issuing orders. Ask a person to take over. Every handoff answer stops the run. |
+| Draining and Asking | Outside RiskChecks, a failed check or review waits for outstanding siblings. When stuck, stop directly with delegation or ask a person who takes over. Every handoff answer stops the run. |
 
 Every order for a required command on the result must have a current passing answer
 before a merge, including repeats under another step name and orders in the merge turn.
-A release vote can override a safety failure only.
+A release vote can override a risk or data failure. It cannot override the three required checks.
+The proof uses authenticated roles, result identifiers and command outcomes. The host must bind a named
+judge, enforce exclusions and require both reports. A timeout or missing report must never count as a pass.
+The data command must pass only when it can rule out deletion.
 
 Use `check_batch()` with an extra step for three checks and without it for two.
 Use `review_batch()` for the pair. Each constructor numbers slots from the event's
@@ -181,9 +200,12 @@ to Repair to include the result and that group's answers in issue order.
 A failed sibling takes precedence over a negative verdict and costs no repair.
 A negative trial links only the second result and the trial.
 
-The budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders, three at once.
-Two replans and three repairs allow 55 answers and 56 orders including the handoff
-and End. Use `// promise outline` and `// promise frontier` as before.
+The basic budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders.
+The extended budget is `3 * (1 + replans) + 13 * (1 + repairs) + 2`.
+With two replans and three repairs, the extended fixture allows 62 answers and 63 orders
+including the handoff and End. Delegation removes the handoff, leaving at most 61 answers
+and 62 orders. Both profiles allow three outstanding orders. The extended fixture sets a seven-day deadline.
+Use `// promise outline` and `// promise frontier` as before.
 The other six library promises have their own predicates.
 Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder
 inserts the release label into `// promise all_required` and the limits into
@@ -192,8 +214,11 @@ The [proof checks](proofs.md#check-that-the-proof-fails) cover both loops.
 
 ## Make a promise
 
-The builder always checks `claim_outline(model(), ids(), r, i)` first, even without
-`// promise outline`. Supply a public proof named `outline` as in the
+The builder always checks the outline first, even without `// promise outline`.
+With a plan decision it checks `claim_reviewed_outline(model(), reviewed_ids(), r, i)`,
+which applies the ordinary `claim_outline()` rules with the exception for a charged
+return or an exhausted handoff. Other profiles use `claim_outline(model(), ids(), r, i)`.
+Supply a public proof named `outline` as in the
 [small example](../contracts/builder/tests/small/contract.rs) if the generated check
 needs help. Prove the actual state, orders, roles, references and limits for every turn.
 Wait for every open order before issuing a decision. Send it alone and wait for its answer.

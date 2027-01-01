@@ -1,0 +1,52 @@
+{
+  "name":"Review a plan and confirm the result",
+  "reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"},
+  "needs":[{"name":"goal","type":"text","required":true},{"name":"ask_before_merge","type":"yes_no","required":true}],
+  "roles":[
+    {"name":"planner","about":"Plan"},
+    {"name":"challenger","about":"Challenge the plan","never":["planner"]},
+    {"name":"builder","about":"Build and repair"},
+    {"name":"reader","about":"Read the result","never":["builder"]},
+    {"name":"breaker","about":"Find a counterexample","never":["builder","reader"]},
+    {"name":"approver","about":"Decide","person":true},
+    {"name":"merger","about":"Merge"},
+    {"name":"tester","about":"Try the result","never":["builder","merger"]}
+  ],
+  "commands":["test","prove","rules","safe","full","deployed"],
+  "limits":{"steps":56,"at_once":3,"days":1},
+  "steps":[
+    {"number":1,"name":"Plan","kind":"work","role":"planner"},
+    {"number":2,"name":"Challenge","kind":"review","role":"challenger"},
+    {"number":3,"name":"Build","kind":"work","role":"builder"},
+    {"number":4,"name":"Test","kind":"check","run":"test"},
+    {"number":5,"name":"Prove","kind":"check","run":"prove"},
+    {"number":6,"name":"Rules","kind":"check","run":"rules"},
+    {"number":7,"name":"Read","kind":"review","role":"reader"},
+    {"number":8,"name":"Break","kind":"review","role":"breaker"},
+    {"number":9,"name":"Repair","kind":"work","role":"builder"},
+    {"number":10,"name":"Safety","kind":"check","run":"safe"},
+    {"number":11,"name":"Merge this change?","kind":"decide","role":"approver","options":["No","Yes"],"release":"Yes"},
+    {"number":12,"name":"Merge","kind":"work","role":"merger"},
+    {"number":13,"name":"Full","kind":"check","run":"full"},
+    {"number":14,"name":"Deployed","kind":"check","run":"deployed"},
+    {"number":15,"name":"Try it","kind":"review","role":"tester"},
+    {"number":16,"name":"Who takes over?","kind":"decide","role":"approver","options":["I will","Someone else"]}
+  ],
+  "states":[
+    {"number":1,"name":"Planning","steps":[1],"next":[{"to":2},{"to":13}]},
+    {"number":2,"name":"Challenging","steps":[2],"next":[{"to":1},{"to":3},{"to":13}]},
+    {"number":3,"name":"Building","steps":[3],"next":[{"to":4},{"to":13}]},
+    {"number":4,"name":"Checking","steps":[4,5,6],"next":[{"to":5},{"to":6},{"to":12},{"to":13}]},
+    {"number":5,"name":"Reviewing","steps":[7,8],"next":[{"to":6},{"to":7},{"to":8},{"to":12},{"to":13}]},
+    {"number":6,"name":"Repairing","steps":[9],"next":[{"to":4},{"to":13}]},
+    {"number":7,"name":"Weighing","steps":[10],"next":[{"to":8},{"to":9}]},
+    {"number":8,"name":"Deciding","steps":[11],"next":[{"to":9},{"to":15}]},
+    {"number":9,"name":"Merging","steps":[12],"next":[{"to":10},{"to":13}]},
+    {"number":10,"name":"Confirming","steps":[13,14],"next":[{"to":6},{"to":11},{"to":12},{"to":13}]},
+    {"number":11,"name":"Trying","steps":[15],"next":[{"to":6},{"to":13},{"to":14}]},
+    {"number":12,"name":"Draining","steps":[],"next":[{"to":13}]},
+    {"number":13,"name":"Asking","steps":[16],"next":[{"to":15}]},
+    {"number":14,"name":"Done","steps":[],"next":[]},
+    {"number":15,"name":"Stopped","steps":[],"next":[]}
+  ]
+}

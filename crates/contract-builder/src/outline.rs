@@ -24,7 +24,7 @@ struct Locations {
 fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations) -> Result<Fields> {
 	let names: &[&str] = match section {
 		"outline" => &["name", "needs", "roles", "limits", "steps", "states", "commands", "reviewed"],
-		"reviewed" => &["replans", "repairs", "vote_input"],
+		"reviewed" => &["replans", "repairs", "vote_input", "plan_input", "delegate_input", "replan_choice"],
 		"needs" => &["name", "type", "required", "about", "choices"],
 		"roles" => &["name", "about", "never", "apart", "person"],
 		"limits" => &["steps", "at_once", "days"],
@@ -407,27 +407,41 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 	use StepKind::{Check, Decide, Review, Work};
 	let mut loc = Locations::default();
 	let top = fields(json, "outline", &mut json.trim_start(), &mut loc)?;
-	let orders = 2 * (1 + u64::from(profile.replans)) + 12 * (1 + u64::from(profile.repairs)) + 2;
+	let flag = |field: &str, name: &str| {
+		o.needs
+			.iter()
+			.position(|n| n.name == name && n.kind == NeedType::YesNo && n.required)
+			.map(|i| i + 1)
+			.ok_or_else(|| at(json, top["reviewed"], &format!("{field} must name a required yes_no input")))
+	};
+	let input = flag("vote_input", &profile.vote_input)?;
+	let decisions = match (&profile.plan_input, &profile.delegate_input, &profile.replan_choice) {
+		(None, None, None) => None,
+		(Some(plan), Some(delegate), Some(again)) => {
+			let plan = flag("plan_input", plan)?;
+			let delegate = flag("delegate_input", delegate)?;
+			if plan == input || delegate == input || plan == delegate {
+				return Err(at(json, top["reviewed"], "vote_input, plan_input and delegate_input must be distinct"));
+			}
+			Some((plan, delegate, again))
+		}
+		_ => return Err(at(json, top["reviewed"], "set plan_input, delegate_input and replan_choice together")),
+	};
+	let extra = u64::from(decisions.is_some());
+	let orders = (2 + extra) * (1 + u64::from(profile.replans)) + (12 + extra) * (1 + u64::from(profile.repairs)) + 2;
 	if u64::from(o.limits.steps) < orders || o.limits.at_once < 3 {
 		return Err(at(json, top["limits"], &format!("reviewed needs at least {orders} steps and 3 orders at once")));
 	}
-	let input = o
-		.needs
-		.iter()
-		.position(|n| n.name == profile.vote_input && n.kind == NeedType::YesNo && n.required)
-		.ok_or_else(|| at(json, top["reviewed"], "vote_input must name a required yes_no input"))?
-		+ 1;
 	let mut bound = BTreeMap::new();
 	let mut used = BTreeSet::new();
 	let mut commands = BTreeSet::new();
-	for (phase, kind, names) in [
+	let mut phases = vec![
 		("Planning", Work, &["plan"][..]),
 		("Challenging", Review, &["challenge"]),
 		("Building", Work, &["make"]),
 		("Checking", Check, &["first", "second", "third"]),
 		("Reviewing", Review, &["read", "break"]),
 		("Repairing", Work, &["fix"]),
-		("Weighing", Check, &["safe"]),
 		("Deciding", Decide, &["vote"]),
 		("Merging", Work, &["merge"]),
 		("Confirming", Check, &["one", "two"]),
@@ -436,7 +450,15 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 		("Draining", StepKind::Unknown, &[]),
 		("Done", StepKind::Unknown, &[]),
 		("Stopped", StepKind::Unknown, &[]),
-	] {
+	];
+	if decisions.is_some() {
+		phases.push(("PlanDecision", Decide, &["plan_vote"]));
+		phases.push(("RiskChecks", Check, &["safe", "data"]));
+		phases.push(("Judging", Review, &["judge"]));
+	} else {
+		phases.push(("Weighing", Check, &["safe"]));
+	}
+	for (phase, kind, names) in phases {
 		let state = o
 			.states
 			.iter()
@@ -465,8 +487,12 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 				if !o.roles[r as usize - 1].person {
 					return Err(at(json, keys["role"], &format!("{phase} needs a person")));
 				}
-				if (name == "vote") != step.release.is_some() {
-					return Err(at(json, keys["kind"], "Deciding needs a release option and Asking must omit it"));
+				if (name != "ask") != step.release.is_some() {
+					return Err(at(
+						json,
+						keys["kind"],
+						"Deciding and PlanDecision need a release option and Asking must omit it",
+					));
 				}
 			}
 			bound.insert(name, step);
@@ -477,12 +503,19 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 	}
 	let role_id = |name: &str| role(o, bound[name].role.as_ref().unwrap());
 	let reviewer = |name: &str| &o.roles[role_id(name) as usize - 1];
-	for (name, others) in [
+	let mut exclusions = vec![
 		("challenge", &["plan"][..]),
 		("read", &["make", "fix"]),
 		("break", &["make", "fix", "read"]),
 		("tester", &["make", "fix", "merge"]),
-	] {
+	];
+	if decisions.is_some() {
+		if reviewer("judge").person {
+			return Err(at(json, loc.steps[bound["judge"].number as usize - 1]["role"], "Judging needs an agent role"));
+		}
+		exclusions.push(("judge", &["plan", "make", "fix", "read", "break", "merge"]));
+	}
+	for (name, others) in exclusions {
 		let r = reviewer(name);
 		if others.iter().any(|other| role_id(other) == role_id(name)) {
 			let step = bound[name];
@@ -507,24 +540,77 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 		return Err(at(json, top["roles"], "Reviewing needs two distinct roles with the same apart rule"));
 	}
 	let vote = bound["vote"];
-	for p in promises {
-		if p.id == "all_required" {
-			bind_release(json, vote, p)?;
-		} else if p.id == "progress" {
-			p.text = p.text.replace("{answers}", &(orders - 1).to_string()).replace("{orders}", &orders.to_string());
-		} else if p.id == "plan_accepted" {
-			let plans = match profile.replans {
-				1 => "one new plan".into(),
-				2 => "two new plans".into(),
-				n => format!("{n} new plans"),
-			};
-			p.text = p.text.replace("{replans}", &plans);
-		} else if p.id == "repairs" {
-			p.text = p.text.replace("{repairs}", &repair_budget(profile.repairs));
-		}
-	}
 	let step = |name: &str| format!("Step({})", bound[name].number);
 	let pair = |name: &str| format!("({}, Role({}))", step(name), role_id(name));
+	let policy = if let Some((plan, delegate, label)) = decisions {
+		let decision = bound["plan_vote"];
+		let again = decision
+			.options
+			.iter()
+			.position(|v| v == label)
+			.ok_or_else(|| at(json, top["reviewed"], "replan_choice must name a PlanDecision option"))?
+			+ 1;
+		if again == release(decision) as usize || decision.options.len() < 3 {
+			return Err(at(json, top["reviewed"], "use different options for release, replan_choice and stop"));
+		}
+		format!(
+			"plan_input: {plan}, delegate_input: {delegate}, plan_vote: {}, build: {}, again: {again}, judge: {}, data: {}",
+			pair("plan_vote"),
+			release(decision),
+			pair("judge"),
+			step("data")
+		)
+	} else {
+		"plan_input: 0, delegate_input: 0, plan_vote: (Step(0), Role(0)), build: 0, again: 0, judge: (Step(0), Role(0)), data: Step(0)".into()
+	};
+	for p in promises {
+		match p.id.as_str() {
+			"plan_accepted" => {
+				let plans = match (profile.replans, decisions.is_some()) {
+					(1, true) => "one replan".into(),
+					(2, true) => "two replans".into(),
+					(n, true) => format!("{n} replans"),
+					(1, false) => "one new plan".into(),
+					(2, false) => "two new plans".into(),
+					(n, false) => format!("{n} new plans"),
+				};
+				if decisions.is_some() {
+					p.text = "Build follows an independent review accepting the latest plan and, if requested, your \
+						‘{release}’ for that plan. There are at most {replans}. Every repair follows that build."
+						.into();
+				}
+				p.text = p.text.replace("{replans}", &plans);
+				if decisions.is_some() {
+					bind_release(json, bound["plan_vote"], p)?;
+				}
+			}
+			"all_required" => {
+				if decisions.is_some() {
+					p.text = "Every merge needs three passes and two independent approvals on this commit. Unless you \
+						say {release} for it, approval before every merge must be off, the data check must pass and either \
+						the risk check passes or an authorized independent judge approves this commit."
+						.into();
+				}
+				bind_release(json, vote, p)?;
+			}
+			"on_red" if decisions.is_some() => {
+				p.text =
+					"We wait for the group. A problem uses a replan or repair if available. Failure to run costs no \
+					repair. Possible data loss always needs you. Other risks follow your choice. A stuck run stops or \
+					asks who takes over. Refused merges stop."
+						.into();
+			}
+			"progress" => {
+				if decisions.is_some() {
+					p.text = "Each answer brings the run closer to its end. There are at most {answers} answers and {orders} orders.".into();
+				}
+				p.text =
+					p.text.replace("{answers}", &(orders - 1).to_string()).replace("{orders}", &orders.to_string());
+			}
+			"repairs" => p.text = p.text.replace("{repairs}", &repair_budget(profile.repairs)),
+			_ => (),
+		}
+	}
 	let mut base = String::new();
 	for name in ["plan", "make", "fix", "vote", "merge", "ask", "tester"] {
 		base.push_str(&format!("{name}: {},\n", pair(name)));
@@ -538,7 +624,7 @@ pub open spec fn ids() -> Ids {{
 		{base} yes: {}, safe: {}, test: {}, review: {}, deployed: {} }}
 }}
 pub open spec fn reviewed_ids() -> crate::reviewed::ReviewedIds {{
-	crate::reviewed::ReviewedIds {{ base: ids(), replans: {}, challenge: {},
+	crate::reviewed::ReviewedIds {{ base: ids(), replans: {}, challenge: {}, {policy},
 		checks: [{}, {}, {}], reviews: [{}, {}], confirmations: [{}, {}] }}
 }}
 }}
@@ -743,8 +829,10 @@ pub fn generate(o: &Outline) -> (String, String) {
 		let name = phase(o, s);
 		let id = s.number;
 		let (ty, pattern, payload) = match name.as_str() {
-			"Checking" | "Confirming" | "Reviewing" | "Draining" => ("(Gate)", "(g)", "Checking(g)"),
-			"Deciding" | "Merging" | "Weighing" | "Challenging" | "Trying" => ("(OrderNo)", "(q)", "Subject(q)"),
+			"Checking" | "Confirming" | "Reviewing" | "Draining" | "RiskChecks" => ("(Gate)", "(g)", "Checking(g)"),
+			"Deciding" | "Merging" | "Weighing" | "Challenging" | "Trying" | "PlanDecision" | "Judging" => {
+				("(OrderNo)", "(q)", "Subject(q)")
+			}
 			_ => ("", "", "Plain"),
 		};
 		for step in &s.steps {
@@ -852,8 +940,28 @@ pub fn generate(o: &Outline) -> (String, String) {
 		if declared_phase("Confirming") { "match p { Phase::Confirming(g) => Some(g), _ => None }" } else { "None" };
 	let subject =
 		if declared_phase("Weighing") { "match p { Phase::Weighing(q) => Some(q), _ => None }" } else { "None" };
+	let projection = |name: &str| {
+		if declared_phase(name) {
+			format!("match p {{ Phase::{name}(x) => Some(x), _ => None }}")
+		} else {
+			"None".into()
+		}
+	};
+	let plan = projection("PlanDecision");
+	let risks = projection("RiskChecks");
+	let judge = projection("Judging");
+	let reviewed_phases = if o.reviewed.is_some() {
+		format!(
+			"
+pub open spec fn plan_phase(p: Phase) -> Option<OrderNo> {{ {plan} }}
+pub open spec fn risk_phase(p: Phase) -> Option<Gate> {{ {risks} }}
+pub open spec fn judge_phase(p: Phase) -> Option<OrderNo> {{ {judge} }}"
+		)
+	} else {
+		String::new()
+	};
 	let tables = format!(
-		"
+		"{reviewed_phases}
 pub open spec fn confirming_phase(p: Phase) -> Option<Gate> {{ {gate} }}
 pub open spec fn weighing_phase(p: Phase) -> Option<OrderNo> {{ {subject} }}
 pub open spec fn phase_number(p: Phase) -> u32 {{ match p {{ {numbers} }} }}

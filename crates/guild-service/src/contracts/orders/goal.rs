@@ -402,8 +402,14 @@ mod tests {
 		assert!(!page.contains("input.needs"));
 		assert!(page.contains("All 3 repairs have been used."));
 
-		outline.reviewed =
-			Some(guild_contract::contracts::Reviewed { replans: 2, repairs: 2, vote_input: "vote".into() });
+		outline.reviewed = Some(guild_contract::contracts::Reviewed {
+			replans: 2,
+			repairs: 2,
+			vote_input: "vote".into(),
+			plan_input: None,
+			delegate_input: None,
+			replan_choice: None,
+		});
 		let rounds = Rounds { used: 2, limit: 2 };
 		for (phase, budget) in [("Planning", "new plans"), ("Challenging", "new plans"), ("Building", "repairs")] {
 			outline.states = serde_json::from_value(json!([

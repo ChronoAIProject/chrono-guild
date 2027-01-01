@@ -166,12 +166,26 @@ struct Run<'a> {
 
 #[derive(Clone, Copy)]
 enum Reply {
+	Again,
 	Yes,
 	No,
 	Failed,
 }
 
 impl Run<'_> {
+	fn snapshot(&self) -> Self {
+		use guild_contract_kit::wire::*;
+		Self {
+			engine: self.engine,
+			module: self.module,
+			outline: self.outline,
+			needs: decode_start(&encode_start(&self.needs).unwrap()).unwrap(),
+			state: self.state.clone(),
+			orders: decode_orders(&encode_orders(&self.orders).unwrap()).unwrap(),
+			events: self.events.iter().map(|e| decode_event(&encode_event(e).unwrap()).unwrap()).collect(),
+		}
+	}
+
 	fn turn(&mut self, bytes: Vec<u8>, expected: &[u32]) {
 		let export = if self.state.is_empty() { Export::Start } else { Export::Next };
 		let output = self.engine.call(self.module, export, &bytes, examples::CALL_LIMITS).unwrap();
@@ -215,6 +229,7 @@ impl Run<'_> {
 			(Order::Work { .. }, _) => What::Worked { values: vec![] },
 			(Order::Review { of, .. }, _) => What::Reviewed { of: *of, approved: yes, by },
 			(Order::Check { of, .. }, _) => What::Checked { of: *of, passed: yes },
+			(Order::Decide { .. }, Reply::Again) => What::Decided { by, choice: 3 },
 			(Order::Decide { .. }, _) => What::Decided { by, choice: if yes { 2 } else { 1 } },
 			_ => unreachable!(),
 		};
@@ -373,7 +388,7 @@ fn parallel_gate_and_confirmation_in_the_engine() {
 	assert_eq!((r.events.len(), r.last()), (38, 39));
 }
 
-const REVIEWED_JSON: &str = include_str!("../../../../contracts/builder/tests/reviewed/outline.json");
+const REVIEWED_JSON: &str = include_str!("../../../../contracts/builder/tests/reviewed-basic/outline.json");
 
 #[test]
 fn reviewed_bindings_follow_positions_and_keep_old_names_available() {
@@ -453,9 +468,10 @@ fn reviewed_errors_name_the_missing_part_and_its_line() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn reviewed_groups_drain_and_share_the_repair_budget() {
 	use Reply::*;
-	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
+	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed-basic")).unwrap());
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven && p.text.chars().count() <= 300));
 	assert!(v.promises.iter().all(|p| !p.text.contains('{')));
+	assert_eq!(digest(&wasm), "2a36209f286307f05bc22b515f693890110fdf791c2a8ab5f266db1099aaad41");
 	let plan = v.promises.iter().find(|p| p.id == "plan_accepted").unwrap();
 	assert!(plan.text.contains("at most two new plans"), "{}", plan.text);
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("55 answers and 56 orders.")));
@@ -580,4 +596,184 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 	r.after(merge..=merge + 2);
 	pass(&mut r, true);
 	r.stop(No);
+}
+
+const DECISIONS: &str = include_str!("../../../../contracts/builder/tests/reviewed/outline.json");
+
+#[test]
+fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
+	let o = outline::parse(DECISIONS).unwrap();
+	let fields = outline::ids_at(DECISIONS, &o, &mut []).unwrap();
+	assert!(fields.contains("plan_input: 2, delegate_input: 4"));
+	assert!(fields.contains("again: 3"));
+	assert!(fields.contains("judge: (Step(18), Role(9))"));
+	assert!(fields.contains("data: Step(19)"));
+	for (from, to, message) in [
+		("show_plan", "ask_before_merge", "distinct"),
+		("agents_decide", "show_plan", "distinct"),
+		("agents_decide", "goal", "required yes_no"),
+		("Plan again", "Build it", "different"),
+		("Plan again", "Missing", "option"),
+		(r#","delegate_input":"agents_decide""#, "", "together"),
+		(r#""steps":63"#, r#""steps":62"#, "63 steps"),
+		(r#""reader","breaker","merger""#, r#""reader","breaker""#, "list merger"),
+		(r#""run":"keeps_data""#, r#""run":"safe""#, "distinct command"),
+		(r#""role":"judge""#, r#""role":"approver""#, "agent"),
+	] {
+		let json = DECISIONS.replacen(from, to, 1);
+		let problem = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
+		assert!(problem.text.contains(message), "{from} gave {problem:?}");
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn reviewed_plan_and_risk_decisions() {
+	use Reply::*;
+	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
+	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven));
+	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("62 answers and 63 orders.")));
+	let engine = Engine::new().unwrap();
+	let module = engine.load(&wasm).unwrap();
+	let start = |show, vote, delegated| {
+		let mut r = Run {
+			engine: &engine,
+			module: &module,
+			outline: &v.outline,
+			needs: Needs { values: vec![Val::Hidden, Val::Flag(show), Val::Flag(vote), Val::Flag(delegated)] },
+			state: vec![],
+			orders: vec![],
+			events: vec![],
+		};
+		r.turn(encode_start(&r.needs).unwrap(), &[1]);
+		r.answer(1, Yes, &[2]);
+		r
+	};
+	let pass = |r: &mut Run<'_>, vote| {
+		let q = r.last();
+		r.answer(q, Yes, &[4, 5, 6]);
+		r.answer(q + 2, Yes, &[]);
+		r.answer(q + 3, Yes, &[]);
+		r.answer(q + 1, Yes, &[7, 8]);
+		r.answer(q + 5, Yes, &[]);
+		r.answer(q + 4, Yes, if vote { &[11] } else { &[10, 19] });
+	};
+	for delegated in [false, true] {
+		for show in [false, true] {
+			for vote in [false, true] {
+				let mut r = start(show, vote, delegated);
+				r.answer(2, Yes, &[if show { 17 } else { 3 }]);
+				if show {
+					r.answer(3, Yes, &[3]);
+				}
+				r.after(1..=r.last() - 1);
+				let q = r.last();
+				pass(&mut r, vote);
+				if vote {
+					r.snapshot().stop(No);
+					r.snapshot().stop(Failed);
+					r.answer(r.last(), Yes, &[12]);
+					r.after(q..=q);
+					continue;
+				}
+				for safe in [Yes, No, Failed] {
+					for data in [Yes, No, Failed] {
+						for reverse in [false, true] {
+							let mut attempt = r.snapshot();
+							let mut answers = [(q + 6, safe), (q + 7, data)];
+							if reverse {
+								answers.reverse();
+							}
+							let release = match (data, safe, delegated) {
+								(Yes, Yes, _) => 12,
+								(Yes, _, true) => 18,
+								_ => 11,
+							};
+							attempt.answer(answers[0].0, answers[0].1, &[]);
+							attempt.answer(answers[1].0, answers[1].1, &[release]);
+							if release != 12 {
+								assert!(
+									matches!(attempt.orders.last(), Some(Order::Review {of, role: Role(9), ..} | Order::Decide {of, role: Role(6), ..}) if of.0 == q)
+								);
+								attempt.snapshot().stop(No);
+								attempt.snapshot().stop(Failed);
+								attempt.answer(attempt.last(), Yes, &[12]);
+							}
+							attempt.after(q..=q);
+						}
+					}
+				}
+			}
+		}
+		let mut r = start(true, false, delegated);
+		r.answer(2, Yes, &[17]);
+		r.snapshot().stop(No);
+		r.snapshot().stop(Failed);
+		r.answer(3, Again, &[1]);
+		r.after(1..=3);
+		r.answer(4, Yes, &[2]);
+		r.answer(5, No, &[1]);
+		r.answer(6, Yes, &[2]);
+		r.answer(7, Yes, &[17]);
+		r.answer(8, Again, &[if delegated { 0 } else { 16 }]);
+		if !delegated {
+			r.stop(Yes);
+		}
+
+		let mut r = start(false, false, delegated);
+		r.answer(2, Yes, &[3]);
+		r.answer(3, Yes, &[4, 5, 6]);
+		r.answer(5, Failed, &[]);
+		r.answer(4, No, &[]);
+		r.answer(6, Yes, &[if delegated { 0 } else { 16 }]);
+		if !delegated {
+			r.stop(No);
+		}
+
+		let mut r = start(true, false, delegated);
+		for n in [2, 5] {
+			r.answer(n, Yes, &[17]);
+			r.answer(n + 1, Again, &[1]);
+			r.after(n - 1..=n + 1);
+			r.answer(n + 2, Yes, &[2]);
+		}
+		r.answer(8, Yes, &[17]);
+		r.answer(9, Yes, &[3]);
+		r.after(7..=9);
+		for attempt in 0..4 {
+			let q = r.last();
+			pass(&mut r, false);
+			r.answer(q + 7, Yes, &[]);
+			r.answer(q + 6, Failed, &[if delegated { 18 } else { 11 }]);
+			r.answer(q + 8, Yes, &[12]);
+			r.after(q..=q);
+			r.answer(q + 9, Yes, &[13, 14]);
+			r.answer(q + 11, Yes, &[]);
+			r.answer(q + 10, Yes, &[15]);
+			if attempt == 3 {
+				let mut success = r.snapshot();
+				success.answer(q + 12, Yes, &[0]);
+				assert_eq!(
+					success.orders.last(),
+					Some(&Order::End { outcome: Outcome::Done, of: Some(OrderNo(q + 9)) })
+				);
+			}
+			r.answer(
+				q + 12,
+				No,
+				&[if attempt < 3 {
+					9
+				} else if delegated {
+					0
+				} else {
+					16
+				}],
+			);
+		}
+		if !delegated {
+			r.stop(Yes);
+		}
+		assert_eq!(r.orders.last(), Some(&Order::End { outcome: Outcome::Stopped, of: None }));
+		assert_eq!((r.last(), r.events.len()), if delegated { (62, 61) } else { (63, 62) });
+	}
 }
