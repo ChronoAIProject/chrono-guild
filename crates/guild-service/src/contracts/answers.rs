@@ -5,7 +5,7 @@ use guild_contract::{
 	common::{Actor, Assignee, Party},
 	contracts::*,
 	error::ErrorCode,
-	ids::WorkItemId,
+	ids::{AgentId, WorkItemId},
 	lifecycle::Status,
 	org::Lifecycle,
 	runtime::AgentOwner,
@@ -475,6 +475,34 @@ impl ContractRunDoc {
 }
 
 impl Cx<'_> {
+	/// Resolve the approval once for a whole page, even after a leader has
+	/// named one worker. Only the step itself has this restriction.
+	pub(crate) async fn approved_step_agents(&mut self, item: &StoredItem) -> Result<BTreeSet<AgentId>, Fault> {
+		let step = item.step.as_ref().ok_or_else(invalid)?;
+		let run: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &step.run_item_id)).await?.ok_or_else(invalid)?;
+		if run.erased {
+			return Ok(BTreeSet::new());
+		}
+		// A check has no role. Its command's fixed agent is set when the order is issued.
+		let assignment = match step.kind {
+			StepKind::Check => item.assignee.as_ref(),
+			_ => step.role.as_ref().and_then(|name| run.approval.roles.get(name)),
+		}
+		.ok_or_else(invalid)?;
+		let workers = match assignment {
+			Assignee::Department { id, role: Some(role) } => self.who_has_for_page(id, role).await?,
+			_ => members(self, assignment).await?,
+		};
+		Ok(workers
+			.into_iter()
+			.filter_map(|p| match p {
+				Party::Agent(id) => Some(id),
+				Party::Member(_) => None,
+			})
+			.collect())
+	}
+
 	// Validate and retain the submitting run across a spend decision. No
 	// event is delivered until the person accepts this particular result.
 	pub async fn pending_step(&mut self, item: &ItemDoc, submitted: Option<&Run>) -> Result<(), Fault> {
@@ -503,6 +531,10 @@ impl Cx<'_> {
 		if let Some(name) = &link.role {
 			let doc: ContractRunDoc =
 				self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+			// Erasure closed the run and removed its approvals and history.
+			if doc.erased {
+				return Ok(exclusions);
+			}
 			let version = doc.version(self).await?;
 			let outline = &version.version.outline;
 			let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;

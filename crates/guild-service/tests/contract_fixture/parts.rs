@@ -234,7 +234,8 @@ async fn a_multiline_branch_is_quoted_in_the_goal() -> Outcome {
 	result.result.output.as_mut().unwrap()["values"]["branch"] = json!(branch);
 	p.submit_run(&held, &result, &random()).await?;
 	let decision = children(&o, &root.id).await?.remove(1);
-	assert!(decision.goal.contains("\n\nBranch:\n> one\n> two\n> three\n> four\n\nCommit "));
+	assert!(decision.goal.contains("\n\nBranch:\n> one\n> two\n> three\n> four"));
+	assert!(decision.goal.find("\nCommit ").unwrap() < decision.goal.find("\n\nBranch:").unwrap());
 	assert_eq!(decision.input.unwrap()["branch"], branch);
 	guild.clean().await
 }
@@ -248,22 +249,33 @@ async fn a_long_branch_stays_in_the_workers_result() -> Outcome {
 	let cid = approve(&guild, &o, spec).await?;
 	let initial = "b".repeat(30 * 1024);
 	let request = serde_json::from_value(json!({"needs":{"part":4, "branch":initial}}))?;
-	let root = p.start_contract(id, &cid, &request, &random()).await?;
-	let held = take(p, &children(&o, &root.id).await?[0]).await?;
-	let branch = "c".repeat(40 * 1024);
-	let mut result = draft();
-	result.result.output.as_mut().unwrap()["values"]["branch"] = json!(branch);
-	p.submit_run(&held, &result, &random()).await?;
-	let items = children(&o, &root.id).await?;
-	assert_eq!(items.len(), 2);
-	assert_eq!(items[0].result, Some(result.result));
-	let input = items[1].input.as_ref().unwrap();
-	assert_eq!(input["needs"]["branch"], initial);
-	assert!(input.get("branch").is_none());
-	assert_eq!(input["commit"], "a".repeat(40));
-	assert!(items[1].goal.contains("Branch (see the result of order 1, Draft)"));
-	choose(&o, &items[1], "Publish").await?;
-	follows(&o, &root.id).await?;
+	for length in [9_000, 40 * 1024] {
+		let root = p.start_contract(id, &cid, &request, &random()).await?;
+		let held = take(p, &children(&o, &root.id).await?[0]).await?;
+		let branch = "c".repeat(length);
+		let mut result = draft();
+		result.result.output.as_mut().unwrap()["values"]["branch"] = json!(branch);
+		p.submit_run(&held, &result, &random()).await?;
+		let items = children(&o, &root.id).await?;
+		assert_eq!(items.len(), 2);
+		assert_eq!(items[0].result, Some(result.result));
+		let input = items[1].input.as_ref().unwrap();
+		assert_eq!(input["needs"]["branch"], initial);
+		if length == 9_000 {
+			assert_eq!(input["branch"], branch);
+		} else {
+			assert!(input.get("branch").is_none());
+		}
+		assert_eq!(input["commit"], "a".repeat(40));
+		let question = &items[1].goal;
+		assert!(question.contains("Branch \"cccc"));
+		assert_eq!(question.contains(&branch), length == 9_000);
+		assert_eq!(question.contains(&format!("… (see {})", items[0].key)), length > 16_000);
+		assert!(question.contains(&"a".repeat(40)));
+		assert_eq!(question.chars().count(), 16_000);
+		choose(&o, &items[1], "Publish").await?;
+		follows(&o, &root.id).await?;
+	}
 	guild.clean().await
 }
 
@@ -277,7 +289,7 @@ async fn closed(outcome: CloseAs, sentence: &str) -> Outcome {
 	let first = children(&o, &root.id).await?.remove(0);
 	p.close_work_item(id, &first.id, &Close { outcome, reason: "Withdrawn".into() }, &random()).await?;
 	let decision = children(&o, &root.id).await?.remove(1);
-	assert!(decision.goal.ends_with(sentence), "{}", decision.goal);
+	assert!(decision.goal.contains(&format!("\n{sentence}\n\nWhat was found about it:")), "{}", decision.goal);
 	guild.clean().await
 }
 

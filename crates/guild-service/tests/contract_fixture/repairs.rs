@@ -1,5 +1,8 @@
 #[path = "parts.rs"]
 mod parts;
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[path = "rounds.rs"]
+mod rounds;
 
 use super::*;
 use guild_client::contract::{
@@ -1100,13 +1103,14 @@ async fn the_goal_identifies_each_review_and_what_to_repair_and_approve() -> Out
 	);
 	p.submit_run(&take(p, &repair).await?, &build("b"), &random()).await?;
 	let vote = children(&o, &root.id).await?.remove(4);
-	assert_eq!(
-		vote.goal,
-		format!(
-			"Publish?\n\nYour role: owner. Choose\n\n{needs}\n\nAbout the result of order 4, Repair.\n\nBranch \"one\"\n\nCommit {}\n\nlink: https://example.org/b",
-			"b".repeat(40)
-		)
-	);
+	assert!(vote.goal.starts_with(&format!(
+		"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 4, Repair ({}), by \"alice\": completed.\nCommit {}\nSummary: Ready",
+		repair.key, "b".repeat(40)
+	)));
+	assert!(vote.goal.contains("\nlink: https://example.org/b"));
+	assert!(vote.goal.contains("\n\nBranch \"one\""));
+	assert!(vote.goal.ends_with(needs));
+	assert!(!vote.goal.contains("Review the change"));
 	choose(&o, &vote, "Publish").await?;
 	assert_eq!(p.get_contract_run(id, &root.id).await?.state, ContractRunState::Done);
 	follows(&o, &root.id).await?;
@@ -1123,13 +1127,17 @@ async fn the_decision_question_explains_the_failed_order_and_forgets_its_text() 
 	let cid = approve(&guild, &o, spec).await?;
 	let worker = another_writer(&guild, &o, &cid).await?;
 	let root = p.start_contract(id, &cid, &start(6), &random()).await?;
-	let held = take(&worker, &children(&o, &root.id).await?[0]).await?;
+	let merge = children(&o, &root.id).await?.remove(0);
+	let held = take(&worker, &merge).await?;
 	let failure = Failure { code: "conflict".into(), message: "Two versions of the final paragraph.".into() };
 	worker.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &random()).await?;
 	let step = children(&o, &root.id).await?.remove(1);
 	assert_eq!(
 		step.goal,
-		"Publish?\n\nYour role: owner. Choose\n\nWhat this run is for:\npart: 6\ntopic: A private subject\n\nAbout the result of order 1, Merge.\n\nMerge failed: Two versions of the final paragraph."
+		format!(
+			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Merge ({}), by \"Bob\".\nMerge failed: Two versions of the final paragraph.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\nWhat this run is for:\npart: 6\ntopic: A private subject",
+			merge.key
+		)
 	);
 	let graph = p.get_contract_graph(id, &root.id).await?;
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
@@ -1168,7 +1176,8 @@ async fn text_with_several_lines_is_quoted_in_a_goal_and_in_a_question() -> Outc
 	assert_eq!(
 		step.goal,
 		format!(
-			"Publish?\n\nYour role: owner. Choose\n\n{needs}\n\nAbout the result of order 1, Draft.\n\nDraft failed:\n> No.\n> Your role: owner."
+			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Draft ({}), by \"alice\".\nDraft failed:\n> No.\n> Your role: owner.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\n{needs}",
+			first.key
 		)
 	);
 	choose(&o, &step, "Stop").await?;

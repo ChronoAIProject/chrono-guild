@@ -136,7 +136,7 @@ impl Cx<'_> {
 	}
 
 	pub async fn role_is_there(&mut self, id: &DepartmentId, role: &str, field: &str) -> Result<(), Fault> {
-		for id in self.with_those_below(id, &mut Teams::default()).await? {
+		for id in self.with_those_below(id, None).await? {
 			for DepartmentRole { name, .. } in self.department(&id).await?.department.roles {
 				if same_role(&name, role) {
 					return Ok(());
@@ -151,8 +151,27 @@ impl Cx<'_> {
 
 	/// Whoever has the role in the department or below it.
 	pub async fn who_has(&mut self, id: &DepartmentId, role: &str) -> Result<Vec<Party>, Fault> {
+		let places = self.with_those_below(id, None).await?;
+		self.role_members(places, role).await
+	}
+
+	/// For an agent list, read the workspace's bounded set of active departments
+	/// once. The same walk and role checks then use only that directory.
+	pub(crate) async fn who_has_for_page(&mut self, id: &DepartmentId, role: &str) -> Result<Vec<Party>, Fault> {
+		// A lower limit after a restart must never hide an existing department.
+		let batch_size = Some(self.app.limits.departments_per_workspace.max(1));
+		let active = Query { batch_size, ..Query::default() }.is("active", self.workspace_id().as_str());
+		let directory: Vec<DepartmentDoc> = self.tx.find(active).await?;
+		if !directory.iter().any(|d| d.department.id == *id && d.department.state == Lifecycle::Active) {
+			return Ok(vec![]);
+		}
+		let places = self.with_those_below(id, Some(&directory)).await?;
+		self.role_members(places, role).await
+	}
+
+	async fn role_members(&mut self, places: Vec<DepartmentId>, role: &str) -> Result<Vec<Party>, Fault> {
 		let mut found = vec![];
-		for id in self.with_those_below(id, &mut Teams::default()).await? {
+		for id in places {
 			let roles = self.department(&id).await?.department.roles.into_iter();
 			for party in roles.filter(|other| same_role(&other.name, role)).flat_map(|role| role.members) {
 				if !found.contains(&party) {
@@ -164,26 +183,29 @@ impl Cx<'_> {
 	}
 
 	/// The department and all below it. One is below another if its leader is a member there.
-	async fn with_those_below(&mut self, id: &DepartmentId, teams: &mut Teams) -> Result<Vec<DepartmentId>, Fault> {
-		if let Some(known) = teams.below.get(id) {
-			return Ok(known.clone());
-		}
+	async fn with_those_below(
+		&mut self,
+		id: &DepartmentId,
+		directory: Option<&[DepartmentDoc]>,
+	) -> Result<Vec<DepartmentId>, Fault> {
 		let mut found = vec![id.clone()];
 		let mut level = vec![self.department(id).await?.department];
 		while !level.is_empty() {
 			let members = level.iter().flat_map(|department| &department.members);
 			let agents: BTreeSet<&str> =
 				members.filter(|party| matches!(party, Party::Agent(_))).map(party_id).collect();
-			let with_them: Vec<DepartmentDoc> =
-				self.tx.find(Query::default().one_of("member", agents.iter().copied())).await?;
 			let below = |doc: &DepartmentDoc| {
 				let led = doc.leader().is_some_and(|leader| agents.contains(leader.as_str()));
 				led && doc.department.state == Lifecycle::Active && !found.contains(&doc.department.id)
 			};
-			level = with_them.into_iter().filter(below).map(|doc| doc.department).collect();
+			level = if let Some(all) = directory {
+				all.iter().filter(|doc| below(doc)).map(|doc| doc.department.clone()).collect()
+			} else {
+				let query = Query::default().one_of("member", agents.iter().copied());
+				self.tx.find(query).await?.into_iter().filter(below).map(|doc| doc.department).collect()
+			};
 			found.extend(level.iter().map(|department| department.id.clone()));
 		}
-		teams.below.insert(id.clone(), found.clone());
 		Ok(found)
 	}
 
@@ -336,7 +358,15 @@ impl Cx<'_> {
 		let excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
 		let requires = requires_values(&doc.item.expected_values);
 		let role = doc.role();
-		let places = if role.is_some() { self.with_those_below(id, teams).await? } else { vec![id.clone()] };
+		let places = if role.is_none() {
+			vec![id.clone()]
+		} else if let Some(known) = teams.below.get(id) {
+			known.clone()
+		} else {
+			let places = self.with_those_below(id, None).await?;
+			teams.below.insert(id.clone(), places.clone());
+			places
+		};
 		let (mut candidates, mut busy) = (vec![], false);
 		for place in places {
 			let team = self.team(&place, teams).await?;
@@ -410,7 +440,7 @@ impl Cx<'_> {
 	}
 
 	/// Reads all of these together. After that, a look at each agent costs nothing more.
-	async fn people_and_agents(&mut self, parties: &[Party]) -> Result<BTreeMap<MemberId, Member>, Fault> {
+	pub(crate) async fn people_and_agents(&mut self, parties: &[Party]) -> Result<BTreeMap<MemberId, Member>, Fault> {
 		let workspace = self.workspace_id();
 		let agents = parties.iter().filter_map(|party| match party {
 			Party::Agent(id) => Some(within(&workspace, id)),

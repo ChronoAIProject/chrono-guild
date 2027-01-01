@@ -348,7 +348,7 @@ impl MongoTx {
 
 	pub(super) async fn find(&mut self, name: &str, query: &Query) -> Result<Found, Fault> {
 		let Some(most) = query.bytes else {
-			let mut cursor = self.search(name, query, body(), None).await?;
+			let mut cursor = self.search(name, query, body(), query.batch_size).await?;
 			let mut rows = Vec::new();
 			while let Some(row) = cursor.next(&mut self.session).await {
 				rows.push(self.read(name, row.map_err(fault)?)?);
@@ -405,7 +405,8 @@ impl MongoTx {
 		let table = self.table(name);
 		let find = table.find(filter(query)).projection(wanted).limit(limit);
 		let find = find.sort(doc! { "_id": if query.newest { -1 } else { 1 } });
-		let find = if let Some(at_once) = at_once { find.batch_size(at_once) } else { find };
+		// MongoDB expects a signed batch size even when the deployment has no limit.
+		let find = if let Some(at_once) = at_once { find.batch_size(at_once.min(i32::MAX as u32)) } else { find };
 		find.session(&mut self.session).await.map_err(fault)
 	}
 

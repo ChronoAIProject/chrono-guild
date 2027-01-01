@@ -85,6 +85,8 @@ pub struct Query {
 	/// Only keys that start with this.
 	pub prefix: Option<String>,
 	pub limit: Option<usize>,
+	/// How many documents to ask for at once, without limiting the result.
+	pub batch_size: Option<u32>,
 	/// Stops after the document with which they have so many bytes together. So it finds at least one.
 	pub bytes: Option<usize>,
 	/// Goes from the last key down. The limit keeps the last keys, and `after_key` is the one above them.
