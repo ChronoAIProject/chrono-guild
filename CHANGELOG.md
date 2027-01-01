@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.1.0
 
-This version is not out yet. It keeps all 121 operations and 29 kinds of event of `1.0.0`.
+This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.
 
 **You can go back** to `1.0.0-draft.5`, as from `1.0.0`, subject to the contract event restriction below. For versions before `1.0.0`, follow [its rollback steps](#100) too. A `1.0.0` replica refuses fresh requests with the new fields. An exact repeat can return a saved successful response. It ignores them on stored records and drops them when it writes those records again.
 
