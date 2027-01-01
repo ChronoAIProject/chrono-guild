@@ -344,12 +344,13 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn only_a_matching_checked_proof_counts() {
-	let (v, _) = built(changed(&format!("// promise absent A second claim\n{RUST}")));
+	let (v, _) = built(changed(&format!("// promise absent A second claim\n// promise frontier\n{RUST}")));
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven && !v.promises[2].proven);
 	let claims = serde_json::json!(v.promises);
 	assert!(claims[0].get("reason").is_none());
 	assert_eq!(claims[1]["reason"], "no_proof");
-	assert_eq!(claims[2]["reason"], "author_rule");
+	assert_eq!(claims[2]["reason"], "no_proof");
+	assert_eq!(claims[3]["reason"], "author_rule");
 	let (v, _) = built(changed(&RUST.replace("// promise ", "// ")));
 	assert!(v.proven && v.promises.len() == 1 && v.promises[0].id == "outline");
 	assert!(serde_json::json!(v.promises[0]).get("reason").is_none());

@@ -764,6 +764,11 @@ async fn erasing_the_author_removes_bodies_and_keeps_the_chain() -> Outcome {
 	write(&office, &children(&office, &root.id).await?[0]).await?;
 	let continuing = person.start_contract(id, &cid, &start(4), &random()).await?;
 	write(&office, &children(&office, &continuing.id).await?[0]).await?;
+	let refused = person.start_contract(id, &cid, &start(1), &random()).await?;
+	register(&office, 1, json!({"supports":[]})).await?;
+	write(&office, &children(&office, &refused.id).await?[0]).await?;
+	ended(&office, &refused.id, "order_refused", "reader").await?;
+	register(&office, 1, json!({})).await?;
 	let before = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
 	let admin = client(&guild.url, "dev-person-root");
 	let other = client(&guild.url, "dev-person-bob");
@@ -795,6 +800,8 @@ async fn erasing_the_author_removes_bodies_and_keeps_the_chain() -> Outcome {
 	assert!(!result.ok);
 	assert!(result.entries.iter().all(|e| e.result == VerificationResult::Erased));
 	assert_eq!(other.get_contract_run(id, &continuing.id).await?.state, ContractRunState::Stopped);
+	let run = other.get_contract_run(id, &refused.id).await?;
+	assert_eq!(json!(run)["ended"], json!({"reason":"order_refused"}));
 	for kind in ["work_items", "contract_runs", "contract_versions", "contract_history", "asks"] {
 		let data = serde_json::to_string(&guild.all(kind).await?)?;
 		for gone in ["A private subject", "Publish?", "Short note", "Drafting", "Publish a note"] {

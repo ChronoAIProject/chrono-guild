@@ -78,32 +78,55 @@ fn diagnostics_keep_excerpts_on_one_line() {
 mod test_script;
 
 #[cfg(unix)]
-#[test]
-#[ignore = "requires the pinned Verus release and wasm32"]
-fn a_failed_generated_table_points_to_its_outline_row() {
+fn fail_proof(file: &str, change: &str) -> String {
 	let temp = tempfile::tempdir().unwrap();
 	let shim = temp.path().join("verifier");
 	test_script::write(
 		&shim,
-		r#"
+		&format!(
+			r#"
 if [ "$1" != "--version" ]; then
-    sed 's/s.0 == 2 \&\& kind/s.0 == missing_step \&\& kind/' outline.rs > changed
-    mv changed outline.rs
+    sed '{change}' {file} > changed
+    mv changed {file}
 fi
-exec "$PROVER" "$@""#,
+exec "$PROVER" "$@""#
+		),
 		0o700,
 	)
 	.unwrap();
-	let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/builder/tests/small");
-	let out = temp.path().join("out");
+	let source = temp.path().join("source");
+	fs::create_dir(&source).unwrap();
+	let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/builder/tests/small");
+	fs::copy(example.join("outline.json"), source.join("outline.json")).unwrap();
+	let rust = fs::read_to_string(example.join("contract.rs")).unwrap();
+	fs::write(source.join("contract.rs"), format!("// promise outline\n{rust}")).unwrap();
 	let result = builder()
 		.arg(source)
-		.arg(&out)
+		.arg(temp.path().join("out"))
 		.env("PROVER", std::env::var_os("VERUS").unwrap_or_else(|| "verus".into()))
 		.env("VERUS", shim)
 		.output()
 		.unwrap();
 	let stderr = String::from_utf8(result.stderr).unwrap();
 	assert!(!result.status.success() && stderr.contains("missing_step"), "{stderr}");
+	stderr
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_failed_generated_table_points_to_its_outline_row() {
+	let stderr = fail_proof("outline.rs", "s/s.0 == 2 && kind/s.0 == missing_step \\&\\& kind/");
 	assert!(stderr.contains("outline.json:8:") && !stderr.contains("outline.rs"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_failed_library_rule_points_to_the_promise() {
+	let stderr = fail_proof("trace.rs", "/fn claim_outline(/s/-> bool/-> missing_step/");
+	assert!(
+		stderr.contains("contract.rs:1:1") && stderr.contains("outline") && !stderr.contains("trace.rs"),
+		"{stderr}"
+	);
 }
