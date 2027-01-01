@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 FIXTURE = Path("contracts/builder/tests/reviewed")
+BUILT_IN = Path("contracts/built-in/chrono-harness-engineering-v2")
 KIT = Path("crates/guild-contract-kit")
 JUDGE = "return single(Phase::Judging(q), z, Order::Review { step: Step(18), role: Role(9), of: q });"
 DECISIONS = [
@@ -118,8 +119,10 @@ exit "$status"
         shutil.copytree(KIT / "src", root / "kit")
         with (root / "kit/lib.rs").open("a") as lib:
             lib.write("\npub mod claims;\n")
-        for fixture, mistakes in [(FIXTURE, DECISIONS), (FIXTURE.with_name("reviewed-basic"), MISTAKES)]:
-            shutil.copytree(fixture, root / "src", dirs_exist_ok=True)
+        (root / "src").mkdir()
+        for fixture, mistakes in [(FIXTURE, DECISIONS), (BUILT_IN, MISTAKES)]:
+            for source in ("outline.json", "contract.rs"):
+                shutil.copyfile(fixture / source, root / "src" / source)
             program = root / "src/contract.rs"
             good = program.read_text()
             for name, before, after, expected in mistakes:

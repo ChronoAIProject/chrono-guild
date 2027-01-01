@@ -83,7 +83,7 @@ fn node(number: u32, kind: NodeKind, name: &str, wave: u32) -> GraphNode {
 	}
 }
 
-fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bool) -> What {
+fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: bool) -> What {
 	let by = Who(node.number);
 	let (what, outcome) = match step.kind {
 		StepKind::Work => {
@@ -102,7 +102,7 @@ fn answer(step: &StepOutline, node: &mut GraphNode, of: OrderNo, change: &mut bo
 		}
 		StepKind::Check => (What::Checked { of, passed: true }, NodeOutcome::Passed),
 		StepKind::Review => {
-			let approved = !std::mem::take(change);
+			let approved = !change;
 			(What::Reviewed { of, approved, by }, if approved { NodeOutcome::Approved } else { NodeOutcome::Changes })
 		}
 		StepKind::Decide => (What::Decided { choice: outline::release(step).max(1), by }, NodeOutcome::Chosen),
@@ -220,7 +220,11 @@ impl Script<'_> {
 		if let Some(OrderNo(of)) = subject {
 			step.subject = Some(NodeSubject { of: of.to_string(), digest: None, commit: None });
 		}
-		self.pending.push_back((number, answer(s, &mut step, subject.unwrap_or(OrderNo(0)), &mut self.change)));
+		let change = s.kind == StepKind::Review
+			&& (self.outline.reviewed.is_none()
+				|| self.outline.library_phase(phase) == Some("Reviewing") && phase.steps.get(1) == Some(&s.number))
+			&& std::mem::take(&mut self.change);
+		self.pending.push_back((number, answer(s, &mut step, subject.unwrap_or(OrderNo(0)), change)));
 		self.graph.nodes.push(step);
 		Ok(false)
 	}

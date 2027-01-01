@@ -1,0 +1,74 @@
+{
+  "name": "Chrono Harness Engineering",
+  "reviewed": {"replans": 2, "repairs": 3, "vote_input": "ask_before_merge"},
+  "needs": [
+    {"name": "goal", "type": "text", "required": true, "about": "Describe the change, the expected result and how to test it."},
+    {"name": "ask_before_merge", "type": "yes_no", "required": true, "about": "Choose Yes to require a person to approve every merge. With No, only a passing safe check can skip the vote."}
+  ],
+  "roles": [
+    {"name": "planner", "about": "Explain the cause or goal, what must stay true, what you will prove, what you will only test and what you assume. Give one observation that would show the plan is wrong. Change nothing."},
+    {"name": "challenger", "about": "Try to disprove the plan with concrete counterexamples. Trace an input, a different order of events or an old record. Report what breaks. Approve only a plan that survives.", "never": ["planner"]},
+    {"name": "builder", "about": "Build from the accepted plan. Return the change, its commit and the evidence for it. In a repair, address all findings of the round together and show what changed."},
+    {"name": "reader", "about": "Check the change against the goal, the accepted plan and the documents. Does the evidence hold? Give specific findings. After a repair, confirm the difference.", "never": ["builder"]},
+    {"name": "breaker", "about": "Find an input, an order of events, a second server, an old stored record or a lost answer that breaks the change. Give a concrete example. After a repair, confirm the difference.", "never": ["builder", "reader"]},
+    {"name": "approver", "about": "Decide whether this version may be merged. If the run has to stop, say who takes over the rest.", "person": true},
+    {"name": "merger", "about": "Merge exactly the approved version and report the merged commit. If it can no longer be merged as it is, say so and change nothing."},
+    {"name": "tester", "about": "Use the merged change on the test system as a person would, from the first click to the result. Say whether it meets the goal and report what goes wrong.", "never": ["builder", "merger"]}
+  ],
+  "commands": ["test", "prove", "rules", "safe", "full", "deployed"],
+  "limits": {"steps": 56, "at_once": 3, "days": 7},
+  "steps": [
+    {"number": 1, "name": "Plan", "kind": "work", "role": "planner", "gives": [
+      {"name": "purpose", "type": "text", "required": true, "description": "The cause or goal and the proposed change."},
+      {"name": "invariants", "type": "text", "required": true, "description": "What must stay true throughout the change."},
+      {"name": "proofs", "type": "text", "required": true, "description": "What the proofs will establish."},
+      {"name": "tests", "type": "text", "required": true, "description": "What the tests alone will cover."},
+      {"name": "assumptions", "type": "text", "required": true, "description": "What the proofs and tests will have to assume."},
+      {"name": "falsifier", "type": "text", "required": true, "description": "One observation that would show the plan is wrong."}
+    ]},
+    {"number": 2, "name": "Challenge the plan", "kind": "review", "role": "challenger"},
+    {"number": 3, "name": "Build", "kind": "work", "role": "builder", "gives": [
+      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the change for review."},
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the commit to check and review."},
+      {"name": "failed_before", "type": "text", "required": true, "description": "Which test or proof failed before the change and how."},
+      {"name": "evidence", "type": "text", "required": true, "description": "What is now proven, what is only tested and what remains an assumption."}
+    ]},
+    {"number": 4, "name": "Run tests", "kind": "check", "run": "test"},
+    {"number": 5, "name": "Run proofs and check their counterexamples", "kind": "check", "run": "prove", "report": true},
+    {"number": 6, "name": "Check repository rules", "kind": "check", "run": "rules"},
+    {"number": 7, "name": "Review the change", "kind": "review", "role": "reader"},
+    {"number": 8, "name": "Try to break the change", "kind": "review", "role": "breaker"},
+    {"number": 9, "name": "Repair", "kind": "work", "role": "builder", "gives": [
+      {"name": "link", "type": "url", "required": true, "description": "HTTPS link to the change for review."},
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the commit to check and review."},
+      {"name": "failed_before", "type": "text", "required": true, "description": "Which test or proof failed before the change and how."},
+      {"name": "evidence", "type": "text", "required": true, "description": "What is now proven, what is only tested and what remains an assumption."}
+    ]},
+    {"number": 10, "name": "Check whether a person must approve", "kind": "check", "run": "safe"},
+    {"number": 11, "name": "Merge this change? No ends the run.", "kind": "decide", "role": "approver", "options": ["No", "Yes"], "release": "Yes"},
+    {"number": 12, "name": "Merge", "kind": "work", "role": "merger", "gives": [
+      {"name": "commit", "type": "commit", "required": true, "description": "Full ID of the merged commit to try on the test system."}
+    ]},
+    {"number": 13, "name": "Run all tests on the merged commit", "kind": "check", "run": "full"},
+    {"number": 14, "name": "Check the merged commit on the test system", "kind": "check", "run": "deployed"},
+    {"number": 15, "name": "Try it", "kind": "review", "role": "tester"},
+    {"number": 16, "name": "The run stops here. Who takes over the rest?", "kind": "decide", "role": "approver", "options": ["Nobody", "I take over"]}
+  ],
+  "states": [
+    {"number": 1, "name": "Planning", "phase": "Planning", "steps": [1], "next": [{"to": 2}, {"to": 13}]},
+    {"number": 2, "name": "Challenging the plan", "phase": "Challenging", "steps": [2], "next": [{"to": 1}, {"to": 3}, {"to": 13}]},
+    {"number": 3, "name": "Building", "phase": "Building", "steps": [3], "next": [{"to": 4}, {"to": 13}]},
+    {"number": 4, "name": "Testing the change and checking proofs and rules", "phase": "Checking", "steps": [4, 5, 6], "next": [{"to": 5}, {"to": 6}, {"to": 12}, {"to": 13}]},
+    {"number": 5, "name": "Reviewing the change", "phase": "Reviewing", "steps": [7, 8], "next": [{"to": 6}, {"to": 7}, {"to": 8}, {"to": 12}, {"to": 13}]},
+    {"number": 6, "name": "Repairing", "phase": "Repairing", "steps": [9], "next": [{"to": 4}, {"to": 13}]},
+    {"number": 7, "name": "Checking whether a person must approve", "phase": "Weighing", "steps": [10], "next": [{"to": 8}, {"to": 9}]},
+    {"number": 8, "name": "Waiting for approval", "phase": "Deciding", "steps": [11], "next": [{"to": 9}, {"to": 15}]},
+    {"number": 9, "name": "Merging", "phase": "Merging", "steps": [12], "next": [{"to": 10}, {"to": 13}]},
+    {"number": 10, "name": "Checking the merged commit", "phase": "Confirming", "steps": [13, 14], "next": [{"to": 6}, {"to": 11}, {"to": 12}, {"to": 13}]},
+    {"number": 11, "name": "Trying it on the test system", "phase": "Trying", "steps": [15], "next": [{"to": 6}, {"to": 13}, {"to": 14}]},
+    {"number": 12, "name": "Waiting for the remaining answers", "phase": "Draining", "steps": [], "next": [{"to": 13}]},
+    {"number": 13, "name": "Waiting for someone to take over", "phase": "Asking", "steps": [16], "next": [{"to": 15}]},
+    {"number": 14, "name": "Done", "phase": "Done", "steps": [], "next": []},
+    {"number": 15, "name": "Stopped", "phase": "Stopped", "steps": [], "next": []}
+  ]
+}

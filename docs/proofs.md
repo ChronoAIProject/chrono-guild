@@ -119,7 +119,7 @@ The lemmas `spend::a_report_counts_once` and `trace::once` use the specification
 Changing `>` to `>=` in `wire::read_u32` still passed because the promise only describes a successful decode.
 
 The [builder tests](../crates/contract-builder/src/tests.rs) change the first order from step 1 to step 2
-in copies of the small and confirmation examples, both phase sets and both built-in contracts.
+in copies of the small and confirmation examples, both phase sets and all three built-in contracts.
 Each must fail a postcondition and produce neither a proven record nor a module.
 
 In a scratch copy, break the Rust body while keeping the contract. Run the same check.

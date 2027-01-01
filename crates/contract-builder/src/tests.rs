@@ -270,9 +270,7 @@ fn changed(source: &str) -> Artifact {
 }
 
 fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
-	let step = "step: Step(1)";
-	assert_eq!(rust.matches(step).count(), 1, "{name}");
-	let dir = source_dir(outline, &rust.replace(step, "step: Step(2)"));
+	let dir = source_dir(outline, &rust.replacen("step: Step(1)", "step: Step(2)", 1));
 	let artifact = build(dir.path()).unwrap();
 	let v = artifact.version;
 	assert_eq!(v.state, VersionState::Refused, "{name}");
@@ -287,9 +285,13 @@ fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn wrong_start_order_in_examples_and_built_ins() {
-	for name in
-		["builder/tests/small", "builder/tests/confirm", "built-in/write-a-text", "built-in/chrono-harness-engineering"]
-	{
+	for name in [
+		"builder/tests/small",
+		"builder/tests/confirm",
+		"built-in/write-a-text",
+		"built-in/chrono-harness-engineering",
+		"built-in/chrono-harness-engineering-v2",
+	] {
 		let dir = Path::new(CONTRACTS).join(name);
 		let outline = fs::read_to_string(dir.join(source::OUTLINE)).unwrap();
 		let rust = fs::read_to_string(dir.join(PROGRAM)).unwrap();
