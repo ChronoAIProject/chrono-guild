@@ -8,15 +8,17 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
-**You can go back** to `1.1.0`. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+**You can go back** to `1.1.0`. It ignores `Promise.reason` and `ContractRun.ended` and can drop them when it rewrites records. The history keeps the reason and any code or detail. For earlier versions, follow the [rollback steps for 1.1.0](#110).
 
 **What you must change**
 
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust outlines.** Add `reviewed: None` to `Outline` literals
+- **Rust contracts.** Add `reason: None` to `Promise` literals and `ended: None` to `ContractRun` literals
 
 **New**
 
+- **Understand a workflow.** The [builder](docs/contract-builder.md#adapt-a-proven-workflow) distinguishes an author's proven rule from a missing proof and points to the source files on failure. Workflows without a merge describe results and reviews. [Contract runs](spec/contracts.md#read-the-counts-and-state) show why they ended. An invalid turn has a code for computation, memory or another failure. Verification checks the code when present.
 - **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent open or answered reviews in `reviews`, oldest round first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
   - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field
 - **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat

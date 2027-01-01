@@ -51,11 +51,13 @@ an answer or the time limit.
 
 ## What you can rely on
 
-The [program](../../contracts/built-in/write-a-text/contract.rs) asks for one
-first draft. Each step belongs to the current state, goes to the assigned role
-and refers only to earlier answers. The reader whose approval counts did
-not write or revise any version. Earlier approvals never carry over. A successful
-run returns the latest draft that passed review and received the person's approval.
+The [ten promises](../../contracts/built-in/write-a-text/version.json) call
+each draft a result. The [program](../../contracts/built-in/write-a-text/contract.rs)
+asks for the first result exactly once, at the start. Each step belongs to the
+current state, goes to the assigned role and refers only to earlier answers.
+The reader whose approval counts did not write or revise any version. Earlier
+approvals never carry over. A successful run returns the latest draft that
+passed review and received the person's approval.
 
 Only one step is open at a time. The run can have at most three versions,
 three reviews and one question to a person. When the run ends, nothing stays

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use super::{
-	runs::{invalid, item},
+	runs::{end, invalid, item},
 	turn::Checked,
 };
 use crate::{
@@ -485,7 +485,8 @@ impl ContractRunDoc {
 				}
 				Outcome::Stopped => ContractRunState::Stopped,
 			};
-			return boxed(|| self.finish(cx, root, state, "contract", of.map(|q| q.0), None)).await;
+			return boxed(|| self.finish(cx, root, state, end(ContractEndReason::Contract, None), of.map(|q| q.0)))
+				.await;
 		}
 		let limits = cx.limits(&root.item).await?;
 		let tree = Query::default().is("root", root.item.id.as_str());
@@ -494,7 +495,10 @@ impl ContractRunDoc {
 		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
 			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
-				return boxed(|| self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None)).await;
+				return boxed(|| {
+					self.finish(cx, root, ContractRunState::Failed, end(ContractEndReason::WorkLimit, None), None)
+				})
+				.await;
 			}
 			let child = boxed(|| self.prepare(cx, who, root, outline, &turn, i)).await;
 			match child {
@@ -504,7 +508,13 @@ impl ContractRunDoc {
 						return Err(Fault::Refused(r));
 					}
 					return self
-						.finish(cx, root, ContractRunState::Failed, "order_refused", None, Some(&r.detail))
+						.finish(
+							cx,
+							root,
+							ContractRunState::Failed,
+							end(ContractEndReason::OrderRefused, Some(&r.detail)),
+							None,
+						)
 						.await;
 				}
 				Err(fault) => return Err(fault),

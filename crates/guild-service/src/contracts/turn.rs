@@ -10,6 +10,7 @@ use guild_contract_kit::{
 	validate::{Limits, StepRule, check_turn},
 	wire,
 };
+use program_engine::Run;
 use serde_json::{Value, json};
 
 pub(super) fn value(kind: &ValueType, choices: &[String], v: &Value) -> Option<Val> {
@@ -83,7 +84,22 @@ pub(super) struct Checked {
 	pub new: Vec<Order>,
 }
 
-pub(super) fn checked(
+pub(super) type Answer = Result<Run<Vec<u8>>, InvalidTurnCode>;
+pub(super) type CheckedAnswer = Result<(Checked, Run<Vec<u8>>), InvalidTurnCode>;
+
+pub(super) fn check_answer(
+	outline: &Outline,
+	previous: Option<u32>,
+	orders: &[Order],
+	events: &[Event],
+	answer: Answer,
+) -> CheckedAnswer {
+	let run = answer?;
+	let turn = checked(outline, previous, orders, events, &run.value).ok_or(InvalidTurnCode::StepNotAllowed)?;
+	Ok((turn, run))
+}
+
+fn checked(
 	outline: &Outline,
 	previous: Option<u32>,
 	orders: &[Order],

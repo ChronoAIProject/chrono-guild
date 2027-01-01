@@ -225,37 +225,37 @@
     },
     {
       "id": "start_order",
-      "text": "The run asks for a first draft exactly once, at the start.",
+      "text": "The run asks for the first result exactly once, at the start.",
       "proven": true
     },
     {
       "id": "fresh_gate",
-      "text": "Every finished draft gets its own review. Earlier approvals do not carry over.",
+      "text": "Every completed result or revision gets its own review. Earlier approvals do not carry over.",
       "proven": true
     },
     {
       "id": "repairs",
-      "text": "Each revision links the draft and its review answer. The run allows at most two revisions.",
+      "text": "Each revision links the result and its unsuccessful review. The run allows at most two revisions.",
       "proven": true
     },
     {
       "id": "on_red",
-      "text": "An approval requests a vote. A negative or failed review requests a revision or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run without a result.",
+      "text": "A positive review requests a vote. A negative or failed review requests a revision or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run without a result.",
       "proven": true
     },
     {
       "id": "independent_reviews",
-      "text": "A successful run needs approval from a reader who did not write or revise any draft.",
+      "text": "A successful run needs approval from a reviewer who did not produce or revise any result.",
       "proven": true
     },
     {
       "id": "person_said_yes",
-      "text": "The last answer before the run returns a draft is a person choosing “Approve” for that draft.",
+      "text": "The last answer before the run returns a result is a person choosing “Approve” for that result.",
       "proven": true
     },
     {
       "id": "right_result",
-      "text": "A successful run returns the latest draft.",
+      "text": "A successful run returns the latest completed result.",
       "proven": true
     },
     {

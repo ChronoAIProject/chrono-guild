@@ -86,7 +86,11 @@ pub struct Promise {
 	#[schemars(length(max = 300))]
 	pub text: String,
 	pub proven: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<PromiseReason>,
 }
+
+growing_enum!(PromiseReason { AuthorRule, NoProof });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BuildRecord {
@@ -413,7 +417,30 @@ pub struct ContractRun {
 	pub started_at: Timestamp,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ended_at: Option<Timestamp>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended: Option<ContractEnd>,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractEnd {
+	pub reason: ContractEndReason,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub code: Option<InvalidTurnCode>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
+}
+
+growing_enum!(ContractEndReason {
+	Contract,
+	Closed,
+	AssigneeGone,
+	AccessLost,
+	OrderRefused,
+	InvalidTurn,
+	WorkLimit,
+	TimeLimit
+});
+growing_enum!(InvalidTurnCode { TooMuchComputing, TooMuchMemory, StepNotAllowed });
 
 growing_enum!(ContractRunState { Running, Stopped, Done, Failed, Canceled });
 
