@@ -1,10 +1,10 @@
 //! What someone sees who starts the mock with a sample.
 
 mod support;
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
 
 use std::{
-	fs::Permissions,
-	os::unix::fs::PermissionsExt,
 	path::{Path, PathBuf},
 	process::Stdio,
 	sync::{Arc, Mutex},
@@ -31,10 +31,8 @@ impl Machine {
 		std::fs::create_dir(&folder)?;
 		// Its command line has the word, so the guard finds the mock whatever happens to the shell.
 		let program = env!("CARGO_BIN_EXE_guild");
-		let text = format!("#!/bin/sh\nexec '{program}' \"$@\" --listen 127.0.0.1:0 --mock-key {word}\n");
-		let own = folder.join("guild");
-		std::fs::write(&own, text)?;
-		std::fs::set_permissions(&own, Permissions::from_mode(0o755))?;
+		let text = format!("exec '{program}' \"$@\" --listen 127.0.0.1:0 --mock-key {word}");
+		test_script::write(&folder.join("guild"), &text, 0o755)?;
 		Ok(Self { _guard: guard(&word)?, folder })
 	}
 

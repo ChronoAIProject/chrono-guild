@@ -560,7 +560,7 @@
           "Workspaces"
         ],
         "summary": "Change a workspace",
-        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it.",
+        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve the coordinator, `limits`, or both in one request. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it. Omit `coordinator_reads_all` without `coordinator`. In `limits`, send at least one number. Keep or lower each ceiling and keep or lengthen `period_seconds`. Compare with the stored value or, if absent, its default. A raise, a shorter period, a null limit or any other workspace setting needs a signed-in person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -13642,6 +13642,13 @@
               }
             ],
             "description": "Which limit refused this."
+          },
+          "approvable_on_page": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only for `person_required`. True if a page can approve this operation within what its description allows.\nFalse if it cannot, or if the approved request exceeds what a page can approve.\nOlder servers omit this field. Then go by `x-guild-request` in OpenAPI."
           },
           "run_ended": {
             "type": "boolean",

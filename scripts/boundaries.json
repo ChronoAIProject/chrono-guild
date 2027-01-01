@@ -1,0 +1,31 @@
+{
+	"schema": "openchrono-backend-gates/v1",
+	"boundaries": {
+		"manifest_path": "Cargo.toml",
+		"packages": {
+			"contract-builder": {
+				"allowed_dependencies": ["guild-contract", "guild-contract-kit", "program-engine"]
+			},
+			"guild-client": { "allowed_dependencies": ["guild-contract"] },
+			"guild-conformance": { "allowed_dependencies": ["guild-client"] },
+			"guild-contract": { "allowed_dependencies": ["guild-rules"] },
+			"guild-contract-kit": { "allowed_dependencies": [], "allowed_external_dependencies": [] },
+			"guild-examples": { "allowed_dependencies": ["guild-client"] },
+			"guild-rules": { "allowed_dependencies": [], "allowed_external_dependencies": [] },
+			"guild-runner": { "allowed_dependencies": ["guild-client"] },
+			"guild-service": {
+				"allowed_dependencies": [
+					"guild-client",
+					"guild-contract",
+					"guild-contract-kit",
+					"guild-rules",
+					"guild-valkey",
+					"program-engine"
+				],
+				"allowed_dev_dependencies": ["guild-client"]
+			},
+			"guild-valkey": { "allowed_dependencies": ["guild-rules"] },
+			"program-engine": { "allowed_dependencies": [] }
+		}
+	}
+}

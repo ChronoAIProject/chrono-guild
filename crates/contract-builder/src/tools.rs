@@ -251,6 +251,10 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 	Err(io::Error::other(format!("{tool} failed with {status}: {}", excerpt(&reason))).into())
 }
 
+#[cfg(all(test, unix))]
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -303,11 +307,18 @@ mod tests {
 	}
 	#[cfg(unix)]
 	fn script(root: &Path, name: &str, body: &str) -> PathBuf {
-		use std::os::unix::fs::PermissionsExt;
 		let path = root.join(name);
-		fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-		fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+		test_script::write(&path, &format!("set -eu\n{body}"), 0o700).unwrap();
 		path
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn a_rewritten_tool_runs_while_an_old_writer_is_open() {
+		let dir = tempfile::tempdir().unwrap();
+		let _writer = fs::File::create(dir.path().join("tool")).unwrap();
+		let tool = script(dir.path(), "tool", "echo ready");
+		assert_eq!(run(&mut Command::new(tool), "compiler").unwrap(), b"ready\n");
 	}
 
 	#[cfg(unix)]
