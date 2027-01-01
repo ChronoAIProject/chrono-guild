@@ -1,0 +1,38 @@
+#[cfg(not(target_os = "linux"))]
+fn main() {
+	eprintln!("use the Linux builder image");
+	std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
+mod build;
+#[cfg(target_os = "linux")]
+mod isolation;
+#[cfg(target_os = "linux")]
+mod service;
+
+#[cfg(target_os = "linux")]
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+#[cfg(target_os = "linux")]
+fn main() -> Result<()> {
+	use rustix::process::{DumpableBehavior, set_dumpable_behavior};
+	set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+	let command = std::env::args().nth(1).ok_or("expected serve, trial or measure")?;
+	if command == "check-filter" {
+		return isolation::restrict();
+	}
+	if command == "judge" {
+		isolation::restrict()?;
+		return build::judge();
+	}
+	isolation::prepare()?;
+	tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
+		match command.as_str() {
+			"serve" => service::serve().await,
+			"trial" => build::trial().await,
+			"measure" => build::measure().await,
+			_ => Err("expected serve, trial or measure".into()),
+		}
+	})
+}

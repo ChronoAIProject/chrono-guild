@@ -18,6 +18,10 @@ This version is not out yet. It adds review information to `1.1.0` and keeps all
 
 **New**
 
+- [Try a workflow offline](docs/contract-builder.md#try-a-workflow-offline) or run the
+  [separate builder](docs/deployment.md#workflow-builder) with mutual TLS.
+  Interrupted and silent tools report a tool fault. Guild does not call the builder yet.
+
 - **Understand a workflow.** The [builder](docs/contract-builder.md#adapt-a-proven-workflow) distinguishes an author's proven rule from a missing proof and points to the source files on failure. Workflows without a merge describe results and reviews. [Contract runs](spec/contracts.md#read-the-counts-and-state) show why they ended. An invalid turn has a code for computation, memory or another failure. Verification checks the code when present.
 - **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent visible reviews in `reviews`, oldest first. A review ask names the reviewer, run and round, with the verdict and end time once answered. An empty list means no visible reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
   - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field

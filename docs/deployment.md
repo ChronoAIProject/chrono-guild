@@ -518,3 +518,126 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 1. `/readyz` answers with the `status` `ready` on each replica, and its `version` is the one that you installed. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
 3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience. The log says `wrong issuer` or `wrong audience`, and then a [name of NyxID](#the-name-of-nyxid-in-its-tokens) is missing.
+
+## Workflow builder
+
+Guild does not contact this service yet. Deploy it separately to try
+[closed builds](decisions/0017-builder.md). One copy accepts one build at a
+time. There is no queue or shared state. Use one dedicated Linux container
+with its own PID namespace, two CPUs and 3 GiB of memory. Use the normal
+container seccomp profile, drop all capabilities and set no new privileges.
+Run the entry point directly as 65532:65532, PID 1. Do not add an init
+process, sidecars in its PID namespace, host directories or other secrets.
+
+Use `ghcr.io/chronoaiproject/chrono-guild-builder:main-<first 12 commit digits>`
+on amd64 or arm64. Pin the published digest for deployment. For a local build
+run `scripts/builder-image.sh`. It builds and checks the native image. The only
+build argument is `GUILD_COMMIT`, with no default. Use the full 40 hex digits
+from `git rev-parse HEAD`. The service refuses to start without this identity.
+
+### Certificates and settings
+
+Use a dedicated authority. Keep the signing key and the client key off the
+builder. For a local test issue short-lived certificates in a private folder.
+Replace the DNS name with the one the client will check.
+
+```sh
+umask 077
+mkdir -p private certs
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj /CN=builder-ca \
+  -addext basicConstraints=critical,CA:TRUE -keyout private/ca.key -out certs/ca.pem
+for side in server client; do
+  openssl req -newkey rsa:3072 -nodes -subj "/CN=$side" \
+    -keyout "private/$side.key" -out "private/$side.csr"
+  echo "extendedKeyUsage=${side}Auth" >private/ext
+  if [ "$side" = server ]; then echo subjectAltName=DNS:builder.example.org >>private/ext; fi
+  openssl x509 -req -in "private/$side.csr" -days 7 -extfile private/ext \
+    -CA certs/ca.pem -CAkey private/ca.key -CAcreateserial -out "private/$side.pem"
+done
+cp private/server.pem certs/
+chmod 755 certs
+chmod 644 certs/ca.pem certs/server.pem
+```
+
+The three required inputs have no defaults. Mount only the two public
+certificates read-only. Inject the private key through the platform's secret
+environment mechanism. Restart to reload changed credentials.
+
+| Input | Example | Purpose |
+| --- | --- | --- |
+| `/certs/ca.pem` | `certs/ca.pem` | PEM roots for client certificates |
+| `/certs/server.pem` | `certs/server.pem` | Server PEM certificate followed by intermediates |
+| `BUILDER_KEY` | Contents of `private/server.key` | PEM private key matching the server certificate |
+
+The default command is `serve`. A local example follows. Block outbound
+connections at the network boundary. Permit inbound TCP 8443 only from Guild.
+Keep plaintext port 9090 private to the health and metrics collectors.
+
+```sh
+BUILDER_KEY="$(cat private/server.key)" docker run --rm --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m \
+  -v "$PWD/certs:/certs:ro" -e BUILDER_KEY -p 127.0.0.1:8443:8443 -p 127.0.0.1:9090:9090 \
+  chrono-guild-builder:local serve
+```
+
+The kernel must allow a second seccomp filter, disabling dumps, process limits
+and reading process status under `/proc`. A read-only root is recommended.
+With a writable root the image user must still have no write access to the
+program, libraries or tools. The service checks these paths at startup. Only
+`/tmp` and `/dev/shm` are scratch space. Use disposable filesystems. The
+service ends all other processes in the container and empties both directories
+at startup and after every build. A crash loses the connection and all
+in-flight work. Restart the whole container and wait for readiness.
+
+### Limits and checks
+
+| Limit | Value |
+| --- | --- |
+| Simultaneous builds | 1, HTTP 503 when busy |
+| TLS handshake and request body | 5 seconds each |
+| JSON request body | 600 KiB including escaping |
+| Outline and Rust source | 32 KiB and 64 KiB of UTF-8 |
+| Wall time | 90 seconds from acceptance, also stop on disconnect |
+| Memory | 2 GiB summed resident memory including PID 1 |
+| Temporary storage | 512 MiB across both directories, 512 MiB per file |
+| Tasks | 64 including threads for the user, or a lower inherited hard limit |
+| Core dumps | Disabled |
+| Report and module | 256 KiB of JSON plus up to 1 MiB of module bytes before Base64 |
+
+Memory and free space are sampled about every 5 ms. Shared pages can count
+more than once. Short peaks can be missed. A rise in the kernel's out-of-memory
+kill counter during a build also counts as excess memory. Without that counter
+an unexplained tool exit is a tool fault. No control group delegation is needed.
+
+On port 9090, `GET /alive` checks the listener. `GET /ready` returns 503
+until the small example builds in the restricted child and the TLS listener
+is bound. A failed startup build stops the service. `GET /metrics` reports
+completed builds by outcome, cumulative elapsed seconds and the highest
+sampled memory in bytes since startup. Logs contain the attempt identifier,
+outcome, milliseconds and peak bytes. Metrics reset on restart.
+
+On 8443 use mutual TLS and HTTP/1.1. Send `POST /v1/builds` with a JSON
+object containing three strings. Use `attempt_id` for 1 to 128 ASCII letters,
+digits, hyphens or underscores, `outline` for the JSON text and `source` for
+the Rust text. The [private protocol](../crates/guild-contract/src/builder.rs) is in
+`guild_contract::builder`. A successful HTTP response has two newline-delimited
+JSON objects. The first acknowledges the attempt immediately. The second
+gives the outcome and, where available, the [trial result](contract-builder.md#try-a-workflow-offline).
+For example, a tool fault gives these two lines.
+
+```json
+{"accepted":true,"attempt_id":"example-1","image_id":"0123456789abcdef0123456789abcdef01234567"}
+{"attempt_id":"example-1","image_id":"0123456789abcdef0123456789abcdef01234567","outcome":"tool_fault"}
+```
+
+The fixed outcomes are `built`, `refused`, `too_long`, `too_much_memory`
+and `tool_fault`. Only the first two give source diagnostics or records.
+Do not log request or response bodies.
+
+Run `measure` instead of `serve` to build each of the five packaged workflows
+five times without credentials or network. It prints milliseconds, sampled
+resident bytes, temporary bytes, process count and module SHA-256 for each run.
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m chrono-guild-builder:local measure
+```

@@ -1,8 +1,31 @@
 # Build a contract
 
-The builder runs only on sources of this repository. Building other sources needs a runner
-without network access, read-only tools, resource limits and a throwaway disk. This command
-has no such isolation. It does not publish, approve or start a contract.
+Use the builder image to try a workflow on Linux or a Mac. It checks two
+files without network access and returns the result locally. The repository
+command below runs tools directly and is only for trusted repository sources.
+Neither command publishes, approves or starts a contract.
+
+## Try a workflow offline
+
+Build the image once with `scripts/builder-image.sh` in the repository, or
+load a [published image](deployment.md#workflow-builder) under the local tag
+`chrono-guild-builder:local`. On a Mac, use Linux containers. Give the container
+two processors and 3 GiB of memory. Put only [outline.json](../contracts/builder/tests/small/outline.json)
+and [contract.rs](../contracts/builder/tests/small/contract.rs) in a directory called `workflow`. From its parent run this one command.
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m -v "$PWD/workflow:/input:ro" chrono-guild-builder:local trial >result.json
+```
+
+Read `outcome` in `result.json`. For `built`, `record` holds the proof results,
+file digests and up to two example courses. The `module` field holds the
+WebAssembly bytes in standard Base64. To save them after a successful trial, run
+`python3 -c 'import base64,json; open("contract.wasm","xb").write(base64.b64decode(json.load(open("result.json"))["module"]))'`.
+
+For `refused`, read `refusal.problems` for one-based file locations. A refusal
+after parsing the outline also gives the version record under `refusal`.
+The other outcomes indicate a time limit, memory limit or tool failure.
+Only a successful build returns a module. The result omits the source files.
 
 ## Adapt a proven workflow
 
@@ -47,6 +70,8 @@ have no `reason`. The proofs cover the order of work. They cannot tell whether t
 invoice is correct.
 
 ## Try the example
+
+These steps run the repository tools directly. Use them only with trusted sources.
 
 Start in the repository root with rustup, Python 3.9 or later, curl, shasum and unzip.
 Set up Rust 1.100.1, its WebAssembly target and Verus 0.2026.12.20.7c69201 once.

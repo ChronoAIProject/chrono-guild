@@ -94,6 +94,7 @@ pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
 
 pub struct Tools {
 	rustc: PathBuf,
+	linker: PathBuf,
 	verus: PathBuf,
 }
 
@@ -131,7 +132,10 @@ impl Tools {
 		}
 		let version = query(Command::new(&verus).arg("--version"), &format!("install Verus {VERUS} and set VERUS"))?;
 		versions(&rust, &version)?;
-		Ok(Self { rustc, verus })
+		// The absolute path lets rustc spawn the same linker without opening a socket pair for PATH lookup.
+		let host = query(Command::new(&rustc).args(["--print", "target-libdir"]), &missing)?;
+		let linker = Path::new(&host).with_file_name("bin").join("rust-lld");
+		Ok(Self { rustc, linker, verus })
 	}
 
 	pub(super) fn prove(&self, root: &Path, names: &Functions) -> Result<()> {
@@ -171,7 +175,14 @@ impl Tools {
 
 	fn compile(&self, dir: &Path) -> Result<Vec<u8>> {
 		for args in [LOGIC, ADAPTER] {
-			run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(args), "compiler")?;
+			let mut command = Command::new(&self.rustc);
+			command.current_dir(dir).args(COMMON).args(args);
+			if args == ADAPTER {
+				let mut linker = std::ffi::OsString::from("linker=");
+				linker.push(&self.linker);
+				command.arg("-C").arg(linker);
+			}
+			run(&mut command, "compiler")?;
 		}
 		match fs::read(dir.join("adapter.wasm")) {
 			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(stopped("compiler")),
@@ -359,7 +370,7 @@ case " $* " in
     *) exit 2 ;;
 esac"#,
 		);
-		let tools = Tools { rustc, verus: verifier(&report.to_string()) };
+		let tools = Tools { linker: "rust-lld".into(), rustc, verus: verifier(&report.to_string()) };
 		assert_eq!(tools.module(&files, "", &names).unwrap(), b"module\n");
 		// Python sees every name in the files. Only the parsed inventory can catch this one.
 		names.proofs.insert("absent".into(), 1);
@@ -388,7 +399,7 @@ esac"#,
 			"exit 0",
 		] {
 			let tool = script(root, "stop", body);
-			let tools = Tools { rustc: tool.clone(), verus: tool };
+			let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
 			for (name, error) in [
 				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
 				("compiler", tools.compile(root).unwrap_err()),

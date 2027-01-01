@@ -1,0 +1,27 @@
+[package]
+name = "closed-builder"
+description = "Prove and compile one workflow at a time in a dedicated Linux container"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+base64 = "0.23"
+contract-builder = { path = "../contract-builder" }
+futures-util = "0.3"
+guild-contract = { path = "../guild-contract" }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+libc = "0.2"
+rustix = { version = "1", features = ["fs", "process"] }
+seccompiler = "0.5"
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
