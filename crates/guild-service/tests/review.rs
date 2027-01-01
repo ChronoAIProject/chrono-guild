@@ -221,6 +221,44 @@ async fn a_separate_review_must_be_visible_in_both_the_item_and_the_briefing() -
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_visible_checks_in_the_latest_window_count() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 3).await?;
+	let parent = office.assign(2).await?;
+	let child = create(&office, &office.person, |task| task.parent_id = Some(parent.id.clone())).await?;
+	check(&office, &child, 2).await?;
+	let hidden = few_at_a_time((0..20).map(|_| check(&office, &child, 1))).await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	assert!(briefing.related[0].reviews.is_none());
+	let worker = office.worker(2);
+	let seen = worker.get_work_item(&office.workspace.id, &child.key).await?;
+	assert!(seen.reviews.is_none());
+	let all = read(&office, &child).await?.reviews.unwrap();
+	assert_eq!(all.len(), 20);
+	assert!(all.iter().all(|r| hidden.iter().any(|item| r.work_item_id.as_ref() == Some(&item.id))));
+	let latest = check(&office, &child, 2).await?;
+	let seen = worker.get_work_item(&office.workspace.id, &child.key).await?.reviews.unwrap();
+	assert_eq!(seen.len(), 1);
+	assert_eq!(seen[0].work_item_id, Some(latest.id));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limit_on_open_checks_applies_across_blockers() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let earlier = office.assign(0).await?;
+	let recent = office.assign(0).await?;
+	check(&office, &earlier, 1).await?;
+	few_at_a_time((0..41).map(|_| check(&office, &recent, 1))).await?;
+	let task = CreateWorkItem { blocked_by: vec![earlier.id, recent.id.clone()], ..office.task(1) };
+	let made = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+	assert_eq!(made.notes.len(), 1);
+	assert_eq!(made.notes[0].work_item_id, Some(recent.id));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let office = open(&guild, 3).await?;
