@@ -1208,7 +1208,15 @@ impl Cx<'_> {
 				_ => {}
 			}
 		}
-		self.check_review(who, originator, &wanted.review, None, wanted.department_id.as_ref()).await
+		self.check_review(
+			who,
+			originator,
+			&wanted.review,
+			wanted.parent_id.as_ref(),
+			None,
+			wanted.department_id.as_ref(),
+		)
+		.await
 	}
 
 	/// The trigger gives work to this one already. The `access` of an agent must still let both of them in, because

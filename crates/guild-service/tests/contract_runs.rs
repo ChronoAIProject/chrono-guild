@@ -168,6 +168,21 @@ async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<Contrac
 	Ok(cid)
 }
 
+async fn expire_unclaimed(guild: &Guild, item: &WorkItem) -> Outcome {
+	// A wake before the first clock reading postpones the notice until the next offer.
+	let steady = async || Ok(guild.all("outages").await?.first().and_then(|doc| doc["outages"]["reached_ms"].as_i64()));
+	until("the record of outages begins", 20, steady).await?;
+	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+	let key = format!("{}/{}", item.workspace_id, item.id);
+	guild
+		.edit_due(("work_items", "i.wake"), &key, due, |doc| {
+			assert!(doc["wake_ms"].is_number());
+			doc["wake_ms"] = due.as_millisecond().into();
+			doc["offered_since_ms"] = 1.into();
+		})
+		.await
+}
+
 async fn next_check_attempt(guild: &Guild, o: &Office, item: &WorkItem) -> Outcome {
 	assert_eq!(item.status, Status::Queued);
 	assert_eq!(item.holds, [Hold::NotBefore]);

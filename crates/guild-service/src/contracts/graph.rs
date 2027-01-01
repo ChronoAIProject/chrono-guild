@@ -1,4 +1,8 @@
-use super::{orders::step_of, runs::invalid, turn};
+use super::{
+	orders::{exit_description, step_of},
+	runs::invalid,
+	turn,
+};
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
@@ -175,25 +179,34 @@ fn evidence(
 				.unwrap_or_default();
 			(NodeOutcome::Done, Evidence::Work { values, run_id, by })
 		}
-		What::Checked { passed, .. } => (
-			if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed },
-			Evidence::Check {
+		What::Checked { passed, .. } => {
+			let timed_out = values["timed_out"] == true;
+			let exit = values["exit_code"].as_u64()?;
+			let report = super::orders::report(values);
+			let reason = (step.report && !passed && report.is_none_or(|s| s.trim().is_empty())).then(|| {
+				if timed_out || exit != 0 {
+					format!("{} Reason: no report.", exit_description(timed_out, exit))
+				} else {
+					"no report".into()
+				}
+			});
+			let check = Evidence::Check {
 				command: step.run.clone()?,
 				argv_sha256: values["argv_sha256"].as_str().map(str::to_owned),
 				output_bytes: values["output_bytes"].as_u64(),
-				timed_out: values["timed_out"].as_bool().unwrap_or(false),
-				exit_code: values["exit_code"].as_u64()?.try_into().ok()?,
+				timed_out,
+				exit_code: exit.try_into().ok()?,
 				duration_ms: values["duration_ms"].as_u64()?,
 				output_sha256: values["output_sha256"].as_str()?.to_owned(),
 				commit: values["commit"].as_str().map(str::to_owned),
-				report: super::orders::report(values).map(str::to_owned),
-				reason: (step.report && !passed && super::orders::report(values).is_none_or(|s| s.trim().is_empty()))
-					.then(|| "no report".into()),
+				report: report.map(str::to_owned),
+				reason,
 				passed: *passed,
 				run_id,
 				by,
-			},
-		),
+			};
+			(if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed }, check)
+		}
 		What::Reviewed { approved, .. } => {
 			let text = values["findings"].as_str().unwrap_or(&result?.summary);
 			let mut chars = text.chars();
@@ -309,9 +322,7 @@ fn open_point(
 					json!({"reason":"changes requested","findings":findings,"cut":cut})
 				}
 				Evidence::Check { reason, report, timed_out, exit_code, .. } => {
-					let reason = reason.unwrap_or_else(|| {
-						if timed_out { "timed out".into() } else { format!("exit code {exit_code}") }
-					});
+					let reason = reason.unwrap_or_else(|| exit_description(timed_out, exit_code.into()));
 					let mut point = json!({"reason":reason});
 					if let Some(report) = report {
 						point["report"] = json!(report);
@@ -490,9 +501,7 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if let Some(id) = step.run_id.as_ref().or(item.item.run_id.as_ref()) {
 			runs.push(within(&workspace, id));
 		}
-		if let Some(ask) = &step.ask
-			&& item.item.status == Status::Completed
-		{
+		if let Some(ask) = &step.ask {
 			asks.push(within(&workspace, ask));
 		}
 	}
@@ -545,7 +554,13 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				live(&mut current, saved, &item.item, held.as_deref(), cx.is_stopped());
 				// Work closes in workspace order, which may be ahead of the answer clock.
 				let answered_at = match &saved.ask {
-					Some(id) if item.item.status == Status::Completed => cx.ask(id).await?.ask.answered_at,
+					Some(id) => {
+						let ask = cx.ask(id).await?.ask;
+						if let guild_contract::ask::AskBody::Question { choices, .. } = ask.body {
+							current.options = choices;
+						}
+						ask.answered_at
+					}
 					_ => None,
 				};
 				if let Some(answer) = events.iter().find(|e| e.order.0 == number)

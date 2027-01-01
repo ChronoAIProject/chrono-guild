@@ -428,6 +428,7 @@ impl Cx<'_> {
 		who: &Who,
 		originator: &MemberId,
 		review: &ReviewPolicy,
+		parent: Option<&WorkItemId>,
 		doc: Option<&ItemDoc>,
 		department: Option<&DepartmentId>,
 	) -> Result<(), Fault> {
@@ -446,6 +447,8 @@ impl Cx<'_> {
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
 		self.check_party(who, originator, &assignee_of(reviewer), "/review/reviewer/id").await?;
+		let rules = boxed(|| self.part_review_exclusions(parent)).await?;
+		rules.check_part(self, reviewer, "/review/reviewer/id").await?;
 		if let Some(doc) = doc
 			&& self.busy_on(doc).await?.contains(party_id(reviewer))
 		{
@@ -555,7 +558,9 @@ impl Cx<'_> {
 		if let Some(step) = step
 			&& let Some(party) = named(assignee)
 		{
-			boxed(|| self.check_part(&step, &party, field)).await?;
+			let item = self.item(&step).await?;
+			let rules = boxed(|| self.step_exclusions(&item)).await?;
+			rules.check_part(self, &party, field).await?;
 		}
 		Ok(())
 	}
@@ -610,9 +615,20 @@ impl Cx<'_> {
 		if let Some(why) = self.why_away_now(party).await? {
 			return Ok(Some(why));
 		}
+		if !self.independent_reviewer(doc, party).await? {
+			return Ok(Some(PassReason::NotIndependent));
+		}
 		let whole = self.whole(doc).await?;
 		let worked = self.workers(whole).await?.contains(party_id(party));
 		Ok(worked.then_some(PassReason::NotIndependent))
+	}
+
+	async fn independent_reviewer(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {
+		if doc.item.depth < 2 {
+			return Ok(true);
+		}
+		let rules = boxed(|| self.part_review_exclusions(doc.item.parent_id.as_ref())).await?;
+		rules.allows(self, party).await
 	}
 
 	/// Why this one can review nothing now. An agent whose runtime is away can still come back in time.
@@ -661,7 +677,7 @@ impl Cx<'_> {
 			(before.as_ref() != Some(party), load.get(party_id(party)).copied().unwrap_or_default())
 		});
 		for party in able {
-			if self.why_away_now(&party).await?.is_some() {
+			if self.why_away_now(&party).await?.is_some() || !self.independent_reviewer(doc, &party).await? {
 				continue;
 			}
 			if let Party::Agent(id) = &party
@@ -761,7 +777,9 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/feedback", "is required for `request_changes`"));
 		}
 		let whole = self.whole(doc).await?;
-		if self.workers(whole).await?.contains(party_id(&ask.ask.to)) {
+		if self.workers(whole).await?.contains(party_id(&ask.ask.to))
+			|| !self.independent_reviewer(doc, &ask.ask.to).await?
+		{
 			return Err(not_independent("You worked on this, so you cannot review it."));
 		}
 		self.add_usage(doc, &mut ask, usage).await?;

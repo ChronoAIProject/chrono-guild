@@ -83,13 +83,10 @@ fn finding(
 		let values = result.output.as_ref().and_then(|o| o.get("values"));
 		if step.kind == StepKind::Check
 			&& let Some(values) = values
+			&& let Some(exit) = values["exit_code"].as_u64()
 		{
-			if values["timed_out"] == true {
-				line.push_str(" Timed out.");
-			}
-			if let Some(exit) = values["exit_code"].as_u64() {
-				line.push_str(&format!(" Exit code {exit}."));
-			}
+			line.push(' ');
+			line.push_str(&exit_description(values["timed_out"] == true, exit));
 		}
 		let report = values.filter(|_| step.kind == StepKind::Check).and_then(report).filter(|s| !s.trim().is_empty());
 		reported = report.is_some();
@@ -172,18 +169,23 @@ fn ancestors(orders: &[Order], target: usize) -> Result<BTreeMap<usize, BTreeSet
 	Ok(rounds)
 }
 
-// A plan ordered after a person's refusal needs a fresh challenge.
-fn returned_plan<'a>(outline: &'a Outline, orders: &[Order], events: &[Event], target: usize) -> Option<&'a str> {
-	let choice = outline.reviewed.as_ref()?.replan_choice.as_deref()?;
-	let Order::Work { after, .. } = orders.get(target)? else { return None };
-	events.iter().find_map(|event| {
-		let What::Decided { choice: selected, .. } = event.what else { return None };
-		if !after.contains(&event.order) {
-			return None;
+fn returned_plans(outline: &Outline, orders: &[Order], events: &[Event]) -> BTreeMap<usize, usize> {
+	let mut returned = BTreeMap::new();
+	let Some(choice) = outline.reviewed.as_ref().and_then(|r| r.replan_choice.as_deref()) else { return returned };
+	for event in events {
+		let What::Decided { choice: selected, .. } = event.what else { continue };
+		let Some(index) = event.order.0.checked_sub(1).map(|n| n as usize) else { continue };
+		let Some(order @ Order::Decide { of, .. }) = orders.get(index) else { continue };
+		if let Ok(step) = step_of(outline, order)
+			&& super::super::in_phase(outline, step, "PlanDecision")
+			&& let Some(answer) = selected.checked_sub(1)
+			&& step.options.get(answer as usize).is_some_and(|s| s == choice)
+			&& let Some(plan) = of.0.checked_sub(1)
+		{
+			returned.insert(plan as usize, index);
 		}
-		let step = step_of(outline, orders.get(event.order.0.checked_sub(1)? as usize)?).ok()?;
-		(step.options.get(selected.checked_sub(1)? as usize)? == choice).then_some(choice)
-	})
+	}
+	returned
 }
 
 // The stored goal already names some answers. Only the others need
@@ -254,12 +256,22 @@ impl ContractRunDoc {
 		let merging = stage == Some("Merging");
 		let extended = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
 		let mut notes = Notes { show_reviews: extended && (merging || stage == Some("Judging")), ..Notes::default() };
-		if stage == Some("Challenging")
-			&& let Some(choice) = returned_plan(outline, &orders, &events, target)
-		{
-			notes
-				.decisions
-				.push(format!("A person chose {choice:?} for the previous plan. Review this new plan in full."));
+		let returned = returned_plans(outline, &orders, &events);
+		if matches!(stage, Some("Planning" | "Challenging")) && !returned.is_empty() {
+			let earlier = ancestors(&orders, target)?;
+			for (plan, answer) in &returned {
+				if *plan != target && !earlier.contains_key(plan) {
+					continue;
+				}
+				let saved = self.steps.get(*answer).ok_or_else(invalid)?;
+				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
+				if let Some(Answer::Question { text, note }) = ask.answer {
+					notes.decisions.push(format!("A person chose {text:?} for the previous plan."));
+					if let Some(feedback) = note {
+						notes.decisions.push(format!("Feedback for the new plan:{}", goal::quote(&feedback)));
+					}
+				}
+			}
 		}
 		if extended
 			&& (question || stage == Some("Judging"))
@@ -267,7 +279,7 @@ impl ContractRunDoc {
 			&& let Some(&i) = ancestors(&orders, target)?
 				.keys()
 				.rev()
-				.find(|&&i| phase(outline, self.steps[i].phase) == Some("Planning"))
+				.find(|&&i| phase(outline, self.steps[i].phase) == Some("Planning") && !returned.contains_key(&i))
 		{
 			let plan = cx.item(&self.steps[i].item).await?;
 			if let Some(result) = completed(&plan.item) {
@@ -299,16 +311,13 @@ impl ContractRunDoc {
 			let (saved, step, what) = (&self.steps[i], step_of(outline, &orders[i])?, &event.what);
 			let by = name(saved);
 			if let What::Decided { choice, .. } = what {
+				if stage == Some("Planning") && returned.contains_key(&target) {
+					continue;
+				}
 				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
 				let at = ask.answered_at.ok_or_else(invalid)?;
 				let by = by.ok_or_else(invalid)?;
 				notes.decisions.push(decision(step, *choice, &by, at, subject)?);
-				if stage == Some("Planning")
-					&& phase(outline, saved.phase) == Some("PlanDecision")
-					&& let Some(Answer::Question { note: Some(text), .. }) = ask.answer
-				{
-					notes.decisions.push(format!("Feedback for the new plan:{}", goal::quote(&text)));
-				}
 			} else {
 				let item = cx.item(&saved.item).await?;
 				match (phase(outline, saved.phase), what) {
@@ -393,18 +402,16 @@ impl ContractRunDoc {
 			_ => return Ok(Sources { results, answers, in_goal: vec![] }),
 		};
 		let earlier = ancestors(orders, target)?;
+		let returned = returned_plans(outline, orders, events);
 		match order {
 			Order::Review { step, of, .. } => {
 				results.insert(target, "Result under review");
-				if stage == Some("Challenging") && returned_plan(outline, orders, events, target).is_some() {
-					return Ok(Sources { results, answers, in_goal: vec![] });
-				}
 				answers.extend(events.iter().filter(|event| {
 					event.issued as usize > index
 						&& matches!(&orders[event.order.0 as usize - 1], Order::Check { of: q, .. } if q == of)
 				}));
 				let reviews = events.iter().filter(|event| {
-					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)))
+					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)) && !returned.contains_key(&(q.0 as usize - 1)))
 						&& matches!(&orders[event.order.0 as usize - 1], Order::Review { step: old, .. } if old == step)
 				});
 				// Events are in answer order. A tie goes to the last review.
@@ -445,6 +452,7 @@ impl ContractRunDoc {
 		if !results.is_empty()
 			&& let Some(&plan) = earlier.keys().rev().find(|&&i| {
 				phase(outline, self.steps[i].phase) == Some("Planning")
+					&& !returned.contains_key(&i)
 					&& !events
 						.iter()
 						.any(|e| matches!(e.what, What::Reviewed { of, approved: false, .. } if of.0 as usize == i + 1))

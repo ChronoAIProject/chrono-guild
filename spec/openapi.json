@@ -28424,7 +28424,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Why a successful exit did not pass a required report check."
+                "description": "Why a required report check failed, including a timeout or nonzero exit when the report is missing."
               },
               "passed": {
                 "type": "boolean"

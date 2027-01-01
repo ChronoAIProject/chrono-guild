@@ -394,6 +394,13 @@ async fn assignments(
 	roles: &BTreeMap<String, Assignee>,
 	checks: &BTreeMap<String, AgentId>,
 ) -> Result<(), Fault> {
+	if outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some()) {
+		for (i, step) in outline.steps.iter().enumerate() {
+			if in_phase(outline, step, "RiskChecks") && !step.report {
+				return Err(Fault::field(format!("/steps/{i}/report"), "a risk check needs a report"));
+			}
+		}
+	}
 	let mut owners = BTreeMap::new();
 	for role in &outline.roles {
 		let field = format!("/roles/{}", role.name);
@@ -407,6 +414,12 @@ async fn assignments(
 		let mut values = false;
 		for step in outline.steps.iter().filter(|s| s.role.as_ref() == Some(&role.name)) {
 			binding(outline, step, assignee, &field)?;
+			if in_phase(outline, step, "Judging")
+				&& let Assignee::Agent(id) = assignee
+				&& checks.values().any(|check| check == id)
+			{
+				return Err(independence_error(field, "choose a judge who runs none of the checks"));
+			}
 			values |= step.kind == StepKind::Review || guild_contract::values::requires_values(&step.gives);
 		}
 		orders::available(cx, who, originator, assignee, &field, values, None).await?;

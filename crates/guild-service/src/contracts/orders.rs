@@ -45,8 +45,16 @@ fn expected(name: &str, kind: ValueType) -> ExpectedValue {
 	ExpectedValue { name: name.into(), kind, choices: vec![], required: true, description: String::new() }
 }
 
+fn last_plan<'a>(outline: &'a Outline, step: &StepOutline, rounds: guild_contract_kit::kit::Rounds) -> Option<&'a str> {
+	if rounds.used == rounds.limit && super::in_phase(outline, step, "PlanDecision") {
+		return outline.reviewed.as_ref()?.replan_choice.as_deref();
+	}
+	None
+}
+
 struct Child<'a> {
 	step: &'a StepOutline,
+	choices: Vec<String>,
 	wanted: CreateWorkItem,
 	subject: Option<NodeSubject>,
 }
@@ -219,6 +227,11 @@ pub(super) fn check_command(agent: &Agent, step: &StepOutline) -> Result<(), Fau
 
 pub(super) fn report(values: &Value) -> Option<&str> {
 	values["report"].as_str().filter(|s| s.len() <= MAX_CHECK_REPORT_BYTES)
+}
+
+pub(super) fn exit_description(timed_out: bool, code: u64) -> String {
+	let timeout = if timed_out { "Timed out. " } else { "" };
+	format!("{timeout}Exit code {code}.")
 }
 
 impl ContractRunDoc {
@@ -453,11 +466,15 @@ impl ContractRunDoc {
 			Fault::Refused(r) => Fault::field(field, r.detail),
 			other => other,
 		})?;
-		Ok(Child { step, wanted, subject })
+		let mut choices = step.options.clone();
+		if let Some(choice) = last_plan(outline, step, turn.rounds) {
+			choices.retain(|v| v != choice);
+		}
+		Ok(Child { step, wanted, subject, choices })
 	}
 
 	async fn issue(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, child: Child<'_>) -> Result<(), Fault> {
-		let Child { step, wanted, subject } = child;
+		let Child { step, wanted, subject, choices } = child;
 		let mut created = boxed(|| cx.create(wanted, root.item.originator.clone(), Some(root), None, None)).await?;
 		root.note_child();
 		self.run.steps.ordered += 1;
@@ -473,8 +490,7 @@ impl ContractRunDoc {
 		});
 		let ask = if step.kind == StepKind::Decide {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
-			let body =
-				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
+			let body = AskBody::Question { text: created.item.goal.clone(), choices, closed: true };
 			Some(boxed(|| cx.put_ask(&mut created, Party::Member(id), body, None)).await?.id)
 		} else {
 			None

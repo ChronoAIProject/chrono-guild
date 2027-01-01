@@ -2479,6 +2479,8 @@ async fn an_agent_hears_nothing_that_its_run_began_with() -> Outcome {
 	let other = json!([["write", "begun", "x"], ["wait_for_file", setup.folder.join("end")]]);
 	let other = setup.give(0, other).await?;
 	setup.wait_for_file(&other.id, "begun").await?;
+	// The other agent may still wait for its question: a look for work can be faster than the stream.
+	setup.has_every_event().await?;
 
 	busy.late.store(true, Ordering::Relaxed);
 	fs::write(setup.folder.join("answer"), "")?;
