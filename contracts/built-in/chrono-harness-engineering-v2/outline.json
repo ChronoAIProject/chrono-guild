@@ -9,13 +9,13 @@
   ],
   "roles": [
     {"name": "planner", "about": "Explain the cause or goal, what must stay true, what you will prove, what you will only test and what you assume. Give one observation that would show the plan is wrong. Change nothing."},
-    {"name": "challenger", "about": "Try to disprove the plan with concrete counterexamples. Trace an input, a different order of events or an old record. Report what breaks. Approve only a plan that survives.", "never": ["planner"]},
+    {"name": "challenger", "about": "Try to disprove the plan with concrete counterexamples. Trace an input, a different order of events or an old record. Report what breaks. Approve only a plan that survives.", "never": ["planner", "builder", "merger"]},
     {"name": "builder", "about": "Build from the accepted plan. Return the change, its commit and the evidence for it. In a repair, address all findings of the round together and show what changed."},
-    {"name": "reader", "about": "Check the change against the goal, the accepted plan and the documents. Does the evidence hold? Give specific findings. After a repair, confirm the difference.", "never": ["builder"]},
-    {"name": "breaker", "about": "Find an input, an order of events, a second server, an old stored record or a lost answer that breaks the change. Give a concrete example. After a repair, confirm the difference.", "never": ["builder", "reader"]},
+    {"name": "reader", "about": "Check the change against the goal, the accepted plan and the documents. Does the evidence hold? Give specific findings. After a repair, confirm the difference.", "never": ["planner", "builder", "merger"]},
+    {"name": "breaker", "about": "Find an input, an order of events, a second server, an old stored record or a lost answer that breaks the change. Give a concrete example. After a repair, confirm the difference.", "never": ["planner", "builder", "merger", "reader"]},
     {"name": "approver", "about": "When asked, decide whether to build the plan or request another one. Decide on the exact commit before a merge. If the run gets stuck, you may be asked who takes over.", "person": true},
     {"name": "merger", "about": "Merge exactly the approved version and report the merged commit. If it can no longer be merged as it is, say so and change nothing."},
-    {"name": "tester", "about": "Use the merged change on the test system as a person would, from the first click to the result. Say whether it meets the goal and report what goes wrong.", "never": ["builder", "merger"]},
+    {"name": "tester", "about": "Use the merged change on the test system as a person would, from the first click to the result. Say whether it meets the goal and report what goes wrong.", "never": ["planner", "builder", "merger"]},
     {"name": "judge", "about": "Read the accepted plan, the exact commit, both reviews and both risk reports. Explain whether the remaining risk is acceptable. Approve only this commit. A refusal stops the run.", "never": ["planner", "builder", "reader", "breaker", "merger"]}
   ],
   "commands": ["test", "prove", "rules", "safe", "full", "deployed", "keeps_data"],

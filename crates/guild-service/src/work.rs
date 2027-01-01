@@ -1573,6 +1573,12 @@ impl Cx<'_> {
 			if let (Some(step), Some(id)) = (&doc.item.step, &doc.item.run_id) {
 				let why = match cause {
 					Cause::LeaseExpired => Some(" The runner stopped answering.".to_owned()),
+					Cause::Release if counts => Some(
+						detail
+							.as_deref()
+							.map(crate::contracts::quote)
+							.unwrap_or_else(|| " The worker returned the step.".into()),
+					),
 					Cause::RetryableFailure => {
 						self.run(id).await?.run.failure.as_ref().map(|f| crate::contracts::quote(&f.message))
 					}

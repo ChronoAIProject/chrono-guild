@@ -39,13 +39,14 @@ Guild runs `test`, `prove` and `rules` together. Only three passes send the same
 
 The person or judge sees the plan, exact commit, both reviews and available risk reports. Only **Yes** from the person or approval by the assigned judge releases that commit. A refusal or failed decision stops the run. A judge who has yet to answer leaves it waiting. There is no fallback vote. An earlier decision cannot release a later result.
 
-Merge exactly the approved change and return the merged `commit`. Guild runs `full` and `deployed` together on that commit. After both pass, the tester tries it as a person would, from the first click to the result. Approval ends the run with the merged commit.
+Merge exactly the approved change and return the merged `commit`. Guild starts `full` and `deployed` together as soon as the merger reports that commit. After both pass, the tester tries it as a person would, from the first click to the result. Approval ends the run with the merged commit.
 
 ### Bind the seven commands
 
 Bind each name to a trusted command in the [runner configuration](../runner.md#let-an-agent-run-your-commands-and-nothing-else).
 Keep the programs outside the checkout so a change cannot alter its own checks.
 Check the requested commit and exit zero only when the conditions below hold. A nonzero exit or timeout is a negative answer.
+Set `timeout_seconds` above the longest time each command can take. Allow time for the entire suite in `full` and for the rollout and the check in `deployed`. Checking too early can give a negative answer on the previous commit. Each failed round costs one of the three repairs.
 
 | Command | When to pass |
 | --- | --- |
@@ -55,7 +56,7 @@ Check the requested commit and exit zero only when the conditions below hold. A 
 | `safe` | The proposed commit meets the repository rules for merging without further review of risks such as sign-in, billing or automation. Report the risks checked and the findings. |
 | `keeps_data` | The check can rule out deletion of data by the proposed change. Examine the affected operations and migrations. Report the evidence. If any path could delete data or the check cannot tell, return a nonzero exit and explain why. |
 | `full` | The complete test suite passes on exactly the merged commit. |
-| `deployed` | The test system runs exactly the merged commit and a small check there passes. |
+| `deployed` | Wait for the merged commit to run on the test system, then pass a small check on that commit. |
 
 The `prove`, `safe` and `keeps_data` runners must advertise `check_reports`. Each command must write nonblank UTF-8 text of at most 2,048 bytes to `CHECK_REPORT_FILE`. Exit zero without a valid report cannot pass. The graph and history show valid reports even on a negative answer. Report text informs the decision. Guild uses the verdicts to choose who decides.
 
@@ -74,7 +75,7 @@ A named person approves. The judge must be one named agent, even if you choose t
 
 | Assignment | May share with | Must stay separate from |
 | --- | --- | --- |
-| Planner, builder, merger | Each other and the approver | All fixed reviewers, judge and check agents |
+| Planner, builder, merger | Each other and the approver | All reviewers, judge and check agents |
 | Challenger | Either reader or breaker, judge, tester and checks | Planner, builder and merger |
 | Reader | Challenger, tester and checks | Breaker, judge and all work roles |
 | Breaker | Challenger, tester and checks | Reader, judge and all work roles |
@@ -92,6 +93,8 @@ The builder, reader, breaker and judge need four different workers. The [two-ser
 
 With one person who only approves, the minimum is four agents. With one person who also does the work, three agents suffice. Use separate check agents if your reviewers cannot run commands.
 
+In the second team the person approves their own work. Neither their plan vote nor their merge vote is independent. For an independent vote, assign a second person as approver. With **Agents decide** set to **Yes**, the judge independently decides on other risks only when the data check passes and a vote is optional. Possible deletion still goes to the approver.
+
 You can assign a department to any role except approver and judge. Guild checks who takes the work. A department covering both change reviews needs two eligible workers. If its only reviewer takes the reader role, the graph shows the breaker waiting for `capacity`. Finishing the first review does not make that worker eligible for the second.
 
 Approval reports `needs an assignee` at `/roles/<name>` for a missing role and `needs a check agent` at `/checks/<name>` for a missing command assignment.
@@ -101,7 +104,7 @@ A named agent must be active and able to return the required values. Guild check
 
 A negative required check, change review or trial waits for the other answers in its group. Repair receives the result and the findings together. Each repair starts fresh checks, both reviews and any required decision. Reviewers see their own earlier findings so they can confirm the difference. Both sides of the merge share three repairs.
 
-A retryable failure of a check or review gets one more attempt on the same item, subject to a tighter workspace limit. Other steps get up to three attempts by default. With **Agents decide** set to **No**, the originator can continue or cancel after the last attempt. With **Yes**, Guild sends the failure straight to the program. A permanent failure goes straight to the program in either case.
+A retryable failure of a check or review gets one more attempt on the same item, subject to a tighter workspace limit. Other steps get up to three attempts by default. With **Agents decide** set to **No**, the originator can continue or cancel after the last attempt. The question names the step, gives the reason and identifies the run log, including when a worker returns the step and the return counts as an attempt. With **Yes**, Guild sends the failure straight to the program. A permanent failure goes straight to the program in either case.
 
 Failure to run costs no repair. Outside the two risk checks, outstanding siblings finish first. A failure takes precedence over a negative verdict. A failed work step or exhausted repair or plan budget also leaves the run stuck.
 
