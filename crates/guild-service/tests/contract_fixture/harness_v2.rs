@@ -817,9 +817,12 @@ async fn an_approver_can_read_the_change_and_request_a_repair() -> Outcome {
 	run.open([8]).await?;
 	run.green(&[breaker]).await?;
 	let [repair] = run.open([9]).await?;
-	assert!(repair.goal.contains("Finding 7"), "{}", repair.goal);
+	let worker = o.worker(0);
+	let brief = worker.claim_work_item(&o.workspace.id, &repair.id, &claim(None), &random()).await?;
+	assert!(brief.work_item.goal.contains("Finding 7"), "{}", brief.work_item.goal);
 	let fixed = "b".repeat(40);
-	run.reviewed(&run.build(9, &fixed).await?).await?;
+	worker.submit_run(&Held::from(&brief), &build_result(&fixed), &random()).await?;
+	run.reviewed(&run.open([4, 5, 6]).await?).await?;
 	choose(&o, &run.open([11]).await?[0], "Yes").await?;
 	let merged = "c".repeat(40);
 	run.done(&run.merge(&fixed, &merged).await?, &merged).await?;
