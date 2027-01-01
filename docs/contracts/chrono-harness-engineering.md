@@ -101,9 +101,13 @@ With one person who only approves, the minimum is four agents. With one person w
 
 In the second team the person approves their own work. Neither their plan vote nor their merge vote is independent. For an independent vote, assign a second person as approver. With **Agents decide** set to **Yes**, the judge independently decides on other risks only when the data check passes and a vote is optional. Possible deletion still goes to the approver.
 
+**Who may judge.** Keep the judge separate from anyone who works on a part of a fixed check or reviews it. This applies throughout the run.
+
 Keep an independent leader or coordinator for reviews of parts under Plan and Build. Agents assigned to checks or named as challenger, reader, breaker, judge or tester cannot review those parts. If the department leader is ineligible and no independent coordinator is available, the review goes to a person even with **Agents decide** set to **Yes**.
 
-You can assign a department to any role except approver and judge. Guild checks who takes the work. A department covering both change reviews needs two eligible workers. If its only reviewer takes the reader role, the graph shows the breaker waiting for `capacity`. Finishing the first review does not make that worker eligible for the second.
+You can assign a department to any role except approver and judge. Guild checks who takes the work. A department covering both change reviews needs two eligible workers. Anyone who has an open request to review a part or has answered one counts as a worker of that step.
+
+For example, a department of two agents covers Read and Break. Its leader reviewed a part of Build, so only the other agent can take Read. Break then waits with `capacity` until a third eligible member joins. Finishing Read does not make its reviewer eligible for Break.
 
 Approval reports `needs an assignee` at `/roles/<name>` for a missing role and `needs a check agent` at `/checks/<name>` for a missing command assignment.
 A named agent must be active and able to return the required values. Guild checks every assignment again at start. If one no longer qualifies, the error points to `/version` if you supplied one or to the whole request otherwise. A department chooses later. [Unclaimed work](../../spec/coordination.md#when-nobody-takes-it) can still need a decision.

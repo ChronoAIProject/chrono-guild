@@ -72,6 +72,15 @@ fn command(outline: &Outline, name: Option<&str>) -> u32 {
 	outline.commands.iter().position(|n| Some(n.as_str()) == name).map_or(0, |i| i as u32 + 1)
 }
 
+fn judge_roles(outline: &Outline) -> impl Iterator<Item = &String> {
+	let delegated = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
+	outline
+		.steps
+		.iter()
+		.filter(move |step| delegated && super::in_phase(outline, step, "Judging"))
+		.filter_map(|step| step.role.as_ref())
+}
+
 /// The same exclusions apply when offering an order, choosing a worker
 /// for one of its parts, and recording who answered it.
 #[derive(Default)]
@@ -149,7 +158,8 @@ impl ContractRunDoc {
 				rules.peers.push((party, held_by, by_owner));
 			}
 		}
-		if conflicts.is_empty() && subject.is_none() {
+		let judging = judge_roles(outline).any(|name| name == &role.name);
+		if conflicts.is_empty() && subject.is_none() && !judging {
 			return Ok(rules);
 		}
 		let (orders, events) = super::turn::prefix(self).ok_or_else(invalid)?;
@@ -161,7 +171,11 @@ impl ContractRunDoc {
 			}
 			let step = step_of(outline, order)?;
 			let other_review = step.kind == StepKind::Review && subject.is_some() && saved.subject.as_ref() == subject;
-			let rule = step.role.as_ref().and_then(|name| conflicts.get(name));
+			let rule = if step.kind == StepKind::Check {
+				judging.then_some(false)
+			} else {
+				step.role.as_ref().and_then(|name| conflicts.get(name)).copied()
+			};
 			if !other_review && rule.is_none() {
 				continue;
 			}
@@ -171,7 +185,7 @@ impl ContractRunDoc {
 						.roles
 						.iter()
 						.any(|r| Some(&r.name) == step.role.as_ref() && r.apart == Some(Apart::Owners)));
-			let by_owner = rule.copied().unwrap_or(false) || review_owners;
+			let by_owner = rule.unwrap_or(false) || review_owners;
 			// Another order in this same batch cannot have a holder or parts yet.
 			let group = workers.get(&saved.item);
 			if let (Some(by), Some(owner)) = (&saved.by, &saved.owner) {
@@ -562,20 +576,25 @@ impl Cx<'_> {
 	pub(crate) async fn step_exclusions(&mut self, item: &ItemDoc) -> Result<Exclusions, Fault> {
 		let link = item.item.step.as_ref().ok_or_else(invalid)?;
 		let mut exclusions = Exclusions::default();
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		// Erasure closed the run and removed its approvals and history.
+		if doc.erased {
+			return Ok(exclusions);
+		}
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
 		if let Some(name) = &link.role {
-			let doc: ContractRunDoc =
-				self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
-			// Erasure closed the run and removed its approvals and history.
-			if doc.erased {
-				return Ok(exclusions);
-			}
-			let version = doc.version(self).await?;
-			let outline = &version.version.outline;
 			let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
 			let saved = doc.steps.get(i).filter(|s| s.item == item.item.id).ok_or_else(invalid)?;
 			let role = outline.roles.iter().find(|r| &r.name == name).ok_or_else(invalid)?;
 			let target = saved.subject.as_ref().filter(|_| link.kind == StepKind::Review);
 			exclusions = boxed(|| doc.exclusions(self, outline, role, target, Some(link))).await?;
+		} else if link.kind == StepKind::Check {
+			for name in judge_roles(outline) {
+				let Some(Assignee::Agent(id)) = doc.approval.roles.get(name) else { return Err(invalid()) };
+				exclusions.reviewers.insert(id.to_string());
+			}
 		}
 		exclusions.checked = self.who_did(item.item.checks_id.as_ref()).await?;
 		Ok(exclusions)

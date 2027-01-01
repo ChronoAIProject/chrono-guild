@@ -546,10 +546,15 @@ impl Cx<'_> {
 					group.holder = run.filter(|r| Some(&r.id) == doc.item.run_id.as_ref()).map(|r| r.holder.clone());
 				}
 			}
-			// A part can change a department offer even on a different order.
-			let queued = Query::default().is("root", root.as_str()).is("status", word(Status::Queued));
-			self.recheck.extend(self.tx.keys_of::<ItemDoc>(queued).await?);
+			self.recheck_contract_queue(root).await?;
 		}
+		Ok(())
+	}
+
+	// A part can change a department offer even on a different order.
+	async fn recheck_contract_queue(&mut self, root: &WorkItemId) -> Result<(), Fault> {
+		let queued = Query::default().is("root", root.as_str()).is("status", word(Status::Queued));
+		self.recheck.extend(self.tx.keys_of::<ItemDoc>(queued).await?);
 		Ok(())
 	}
 
@@ -557,28 +562,20 @@ impl Cx<'_> {
 	/// next one has to see this.
 	pub async fn reviewer_changed(&mut self, doc: &ItemDoc, ask: &Ask) -> Result<(), Fault> {
 		let root = &doc.item.root_id;
-		if doc.item.depth < 2
-			|| !matches!(ask.body, AskBody::Review { .. })
-			|| !self.contract_workers.contains_key(root)
-		{
+		if doc.item.depth < 2 || !matches!(ask.body, AskBody::Review { .. }) {
 			return Ok(());
 		}
-		let mut step = doc.item.parent_id.clone();
-		while let Some(id) = &step {
-			let above = self.item(id).await?.item;
-			if above.depth < 2 {
-				break;
-			}
-			step = above.parent_id.clone();
-		}
-		if let (Some(step), Some(tree)) = (step, self.contract_workers.get_mut(root)) {
+		let Some(step) = self.reviewers_and_step(&ReviewPolicy::None, doc.item.parent_id.as_ref()).await?.1 else {
+			return Ok(());
+		};
+		if let Some(tree) = self.contract_workers.get_mut(root) {
 			let group = tree.entry(step).or_default();
 			match ask.state {
 				AskState::Canceled => group.reviewers.remove(&ask.id),
 				_ => group.reviewers.insert(ask.id.clone(), ask.to.clone()),
 			};
 		}
-		Ok(())
+		self.recheck_contract_queue(root).await
 	}
 
 	/// Refuses to give work to whoever did what it checks.
