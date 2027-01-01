@@ -197,6 +197,10 @@ fn bodies_match_their_published_schemas() {
 fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 	let schema = schema_for!(T).to_value();
 	check(&schema, &value, std::any::type_name::<T>());
+	json_wire::<T>(value);
+}
+
+fn json_wire<T: Serialize + DeserializeOwned>(value: Value) {
 	let parsed: T = serde_json::from_value(value.clone()).unwrap();
 	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
 }
@@ -276,6 +280,39 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	version["approval"] = approval;
 	wire::<ContractVersion>(version);
 	wire::<Problem>(json!({"file":"source.rs","line":1,"column":2,"text":"Missing step"}));
+}
+
+#[test]
+fn builder_messages_and_future_outcomes() {
+	use guild_contract::builder::*;
+	json_wire::<Request>(json!({"attempt_id":"try","outline":"{}","source":"code"}));
+	json_wire::<Accepted>(json!({"attempt_id":"try","image_id":"image","accepted":true}));
+	let record = json!({
+		"outline_sha256":"outline","contract_sha256":"contract","number":1,"hash":"hash","state":"built",
+		"outline":{"name":"Check","needs":[],"roles":[],"limits":{"steps":1,"at_once":1,"days":1},
+			"steps":[],"states":[],"commands":[]},
+		"promises":[],"proven":false,"examples":[],"published_by":{"type":"system"},"published_at":AT
+	});
+	let problems = json!({"problems":[{"file":"contract.rs","line":1,"column":2,"text":"Missing step"}]});
+	json_wire::<Record>(record.clone());
+	json_wire::<Refusal>(record.clone());
+	json_wire::<Refusal>(problems.clone());
+	for mut value in [
+		json!({"outcome":"built","module":"AQ==","record":record}),
+		json!({"outcome":"refused","refusal":record}),
+		json!({"outcome":"refused","refusal":problems}),
+		json!({"outcome":"too_long"}),
+		json!({"outcome":"too_much_memory"}),
+		json!({"outcome":"tool_fault"}),
+	] {
+		json_wire::<Outcome>(value.clone());
+		value["attempt_id"] = json!("try");
+		value["image_id"] = json!("image");
+		json_wire::<ResultLine>(value);
+	}
+	let future = json!({"attempt_id":"try","image_id":"image","outcome":"future","detail":1});
+	let line: ResultLine = serde_json::from_value(future).unwrap();
+	assert_eq!(json!(line.result), json!({"outcome":"unknown"}));
 }
 
 #[test]

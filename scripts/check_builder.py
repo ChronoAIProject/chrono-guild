@@ -7,6 +7,7 @@ from http.client import HTTPConnection, HTTPSConnection, RemoteDisconnected
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import subprocess
 import sys
@@ -93,11 +94,14 @@ class Service:
         assert self.get("/ready")[0] == 503
         eventually(lambda: self.get("/ready")[0] == 200, 100)
 
-    def post(self, source, path=TEXT, cert="client"):
+    def connection(self, cert="client"):
         ctx = ssl.create_default_context(cafile=str(self.folder / "ca.pem"))
         if cert:
             ctx.load_cert_chain(self.folder / (cert + ".pem"), self.folder / (cert + ".key"))
-        conn = HTTPSConnection("127.0.0.1", self.port, context=ctx, timeout=100)
+        return HTTPSConnection("127.0.0.1", self.port, context=ctx, timeout=100)
+
+    def post(self, source, path=TEXT, cert="client"):
+        conn = self.connection(cert)
         body = dict(attempt_id="case-1", outline=(path / "outline.json").read_text(), source=source)
         conn.request("POST", "/v1/builds", json.dumps(body), {"Content-Type": "application/json"})
         return conn.getresponse()
@@ -125,7 +129,8 @@ class Service:
         processes = docker("top", self.container, "-eo", "pid").splitlines()
         if len(processes) != 2:
             return False
-        return not docker("exec", self.container, "ls", "-A", "/tmp") and not docker("exec", self.container, "ls", "-A", "/dev/shm")
+        return all(not docker("exec", self.container, "ls", "-A", folder)
+                   for folder in ("/tmp", "/dev/shm", "/dev/mqueue"))
 
 
 @contextlib.contextmanager
@@ -171,6 +176,85 @@ def examples(service):
         print(reason, "refused on example, built off example")
 
 
+@contextlib.contextmanager
+def neighbor():
+    container = docker("run", "-d", "--network", "none", "--user", "65532:65532",
+                       "--entrypoint", "python3", IMAGE, "-c", """
+import threading, time
+for _ in range(64):
+    threading.Thread(target=time.sleep, args=(180,)).start()
+print("ready", flush=True)
+""")
+    try:
+        eventually(lambda: docker("logs", container) == "ready")
+        yield
+        assert docker("inspect", "-f", "{{.State.Running}}", container) == "true"
+    finally:
+        docker("rm", "-f", container)
+
+
+def oversized_files(service, folder):
+    for name, kib in [("outline.json", 32), ("contract.rs", 64)]:
+        for file in ("outline.json", "contract.rs"):
+            (folder / file).write_bytes((SMALL / file).read_bytes())
+        (folder / name).write_text(" " * ((kib << 10) - 1) + "€")
+        trial = json.loads(docker("run", "--rm", "--network", "none", *OPTIONS, "-v",
+                                  f"{folder}:/input:ro", IMAGE, "trial"))
+        line = service.build((folder / "contract.rs").read_text(), "refused", folder)
+        assert trial["outcome"] == "refused" and trial["refusal"] == line["refusal"]
+        assert trial["refusal"]["problems"] == [
+            dict(file=name, line=1, column=(kib << 10) + 1, text=f"{name} exceeds {kib} KiB")]
+    print("trial and service located both oversized UTF-8 files")
+
+
+def idle_connection(service):
+    conn = service.connection()
+    conn.connect()
+    try:
+        conn.sock.settimeout(10)
+        assert conn.sock.recv(1024) == b""
+    finally:
+        conn.close()
+    print("idle authenticated connection closed")
+
+
+def accept_error(service):
+    building = service.accepted((SMALL / "contract.rs").read_text(), SMALL)
+    with contextlib.ExitStack() as stack:
+        for _ in range(40):
+            stack.enter_context(socket.create_connection(("127.0.0.1", service.port), timeout=2))
+        eventually(lambda: "accept" in docker("logs", service.container, stderr=subprocess.STDOUT))
+    assert json.loads(building.readline())["outcome"] == "built"
+    eventually(lambda: service.get("/ready")[0] == 200)
+    print("build and listener survived an accept error")
+
+
+def restart(image, folder):
+    volume = docker("volume", "create")
+    options = [*OPTIONS[:-2], "-v", volume + ":/tmp"]
+    source = (SMALL / "contract.rs").read_text() + "\n// wait"
+    try:
+        with serve(image, folder, options) as service:
+            for signal in ("KILL", "TERM"):
+                waiting = service.accepted(source, SMALL)
+                eventually(lambda: "left" in docker("exec", service.container, "ls", "/tmp"))
+                docker("kill", "--signal", signal, service.container)
+                code = docker("wait", service.container, timeout=10)
+                waiting.close()
+                files = docker("run", "--rm", "--network", "none", *options, "--entrypoint", "ls", IMAGE, "-A", "/tmp")
+                if signal == "KILL":
+                    assert "left" in files and "input" in files
+                    docker("start", service.container)
+                    service.ready()
+                    assert service.clean()
+                    print("restart cleaned the persistent volume")
+                else:
+                    assert code == "0" and not files, (code, files)
+                    print("SIGTERM stopped the build, cleaned the volume and exited 0")
+    finally:
+        docker("volume", "rm", volume)
+
+
 def faults(service):
     source = (SMALL / "contract.rs").read_text() + "\n// secret_marker\n// "
     for cert in (None, "wrong", "expired"):
@@ -206,20 +290,16 @@ def faults(service):
     print(metrics)
     for name in ["built", "refused", "tool_fault", "too_much_memory", "too_long"]:
         assert f'outcome="{name}"}} 1' in metrics
-    waiting = service.accepted(source + "wait", SMALL)
-    time.sleep(1)
-    assert docker("exec", service.container, "test", "-e", "/dev/shm/left") == ""
-    docker("kill", service.container)
-    waiting.close()
-    docker("start", service.container)
-    service.ready()
-    assert service.clean()
-    print("killed service restarted clean")
+    for marker in ("tasks", "storage"):
+        service.build(source + marker, "tool_fault", SMALL)
+        eventually(service.clean)
+        print(marker, "limit stopped the build")
 
 
 def check(folder):
-    local = json.loads(docker("run", "--rm", "--pull=never", "--network", "none", *OPTIONS, "-v",
-                              f"{TEXT.absolute()}:/input:ro", IMAGE, "trial"))
+    with neighbor():
+        local = json.loads(docker("run", "--rm", "--pull=never", "--network", "none", *OPTIONS, "-v",
+                                  f"{TEXT.absolute()}:/input:ro", IMAGE, "trial"))
     assert local["image_id"] == COMMIT and local["outcome"] == "built"
     assert base64.b64decode(local["module"]) == (TEXT / "contract.wasm").read_bytes()
     assert len(local["record"]["examples"]) == 2 and "source" not in local["record"]
@@ -230,17 +310,18 @@ def check(folder):
     print("writable tool path rejected")
     certificates(folder)
     with serve(IMAGE, folder) as service:
+        idle_connection(service)
+        inputs = folder / "input"
+        inputs.mkdir()
+        oversized_files(service, inputs)
         examples(service)
-    test = f"builder-tests:{os.getpid()}"
-    docker("build", "-t", test, "-f", "-", "scripts", input=f"""FROM {IMAGE}
-USER root
-COPY builder_test_tool.py /test-tool
-RUN chmod 755 /test-tool && for p in /opt/verus/tools/verus /usr/local/rustup/toolchains/*/lib/rustlib/*/bin/rust-lld; do mv "$p" "$p.real"; cp /test-tool "$p"; done
-USER 65532:65532
-""")
+    with serve(IMAGE, folder, [*OPTIONS, "--ulimit", "nofile=32:32"]) as service:
+        accept_error(service)
+    test = test_image()
     try:
-        with serve(test, folder) as service:
+        with serve(test, folder, [arg for arg in OPTIONS if arg != "--read-only"]) as service:
             faults(service)
+        restart(test, folder)
         small = ["768m" if s == "3g" else s for s in OPTIONS]
         with serve(test, folder, [*small, "--memory-swap", "768m"]) as service:
             service.build((SMALL / "contract.rs").read_text() + "\n// memory\n", "too_much_memory", SMALL)
@@ -250,5 +331,17 @@ USER 65532:65532
         docker("image", "rm", test)
 
 
-with tempfile.TemporaryDirectory(dir=Path("target").absolute()) as tmp:
-    check(Path(tmp))
+def test_image():
+    test = f"builder-tests:{os.getpid()}"
+    docker("build", "-t", test, "-f", "-", "scripts", input=f"""FROM {IMAGE}
+USER root
+COPY builder_test_tool.py /test-tool
+RUN chmod 755 /test-tool && for p in /opt/verus/tools/verus /usr/local/rustup/toolchains/*/lib/rustlib/*/bin/rust-lld; do mv "$p" "$p.real"; cp /test-tool "$p"; done
+USER 65532:65532
+""")
+    return test
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=Path("target").absolute()) as tmp:
+        check(Path(tmp))

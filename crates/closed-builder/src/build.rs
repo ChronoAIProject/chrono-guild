@@ -137,7 +137,11 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result
 pub async fn run(input: Request, start: Instant) -> (ResultLine, Usage) {
 	let mut usage = Usage::default();
 	let result = supervise(&input, start, &mut usage).await.unwrap_or(Outcome::ToolFault);
-	(ResultLine { attempt_id: input.attempt_id, image_id: IMAGE.into(), result }, usage)
+	(result_line(input.attempt_id, result), usage)
+}
+
+fn result_line(attempt_id: String, result: Outcome) -> ResultLine {
+	ResultLine { attempt_id, image_id: IMAGE.into(), result }
 }
 
 pub async fn trial() -> Result<()> {
@@ -171,6 +175,22 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn report_limit_includes_the_ids_and_line_ending() {
+		let report = |size| {
+			let problem = guild_contract::contracts::Problem {
+				file: "contract.rs".into(),
+				line: 1,
+				column: 1,
+				text: "x".repeat(size),
+			};
+			result_line("a".repeat(128), Outcome::Refused { refusal: Refusal::Problems { problems: vec![problem] } })
+		};
+		let room = REPORT - serde_json::to_vec(&report(0)).unwrap().len() - 1;
+		assert!(matches!(report(room).result, Outcome::Refused { .. }));
+		assert!(matches!(report(room + 1).result, Outcome::ToolFault));
+	}
+
+	#[test]
 	fn limits_include_the_boundary() {
 		let mut usage = Usage { memory: MEMORY - 1, ..Usage::default() };
 		assert!(limit(TIME - Duration::from_nanos(1), &usage).is_none());
@@ -178,6 +198,9 @@ mod tests {
 		usage.memory += 1;
 		assert!(matches!(limit(Duration::ZERO, &usage), Some(Outcome::TooMuchMemory)));
 		usage.memory = 0;
+		usage.processes = 64;
+		assert!(matches!(limit(TIME, &usage), Some(Outcome::ToolFault)));
+		usage.processes = 0;
 		usage.disk = DISK;
 		assert!(matches!(limit(Duration::ZERO, &usage), Some(Outcome::ToolFault)));
 	}

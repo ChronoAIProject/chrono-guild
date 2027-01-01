@@ -186,6 +186,10 @@ fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 	Ok(promises)
 }
 
+fn engine_error(context: &str, error: program_engine::Error) -> BuildError {
+	problem(PROGRAM, 1, 1, format!("{context}: {error}")).into()
+}
+
 fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 	let reviewed = v.outline.reviewed.is_some();
 	let plan_decision = v.outline.reviewed.as_ref().is_some_and(|r| r.plan_input.is_some());
@@ -281,7 +285,7 @@ pub proof fn check_{id}(r: Trace, i: int)
 		}
 		error
 	})?;
-	let error = |e: program_engine::Error| problem(PROGRAM, 1, 1, format!("module rejected by the engine: {e}"));
+	let error = |e| engine_error("module rejected by the engine", e);
 	let engine = Engine::new().map_err(io::Error::other)?;
 	let loaded = engine.load(&module).map_err(error)?;
 	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;

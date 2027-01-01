@@ -528,6 +528,13 @@ fn examples_check_state_and_step_limits() {
 }
 
 #[test]
+fn engine_host_memory_is_a_tool_fault() {
+	use program_engine::Error;
+	assert!(matches!(engine_error("load", Error::Memory), BuildError::Refused(_)));
+	assert!(matches!(engine_error("load", Error::HostMemory), BuildError::Tool(_)));
+}
+
+#[test]
 fn example_reports_the_cost_of_an_over_budget_call() {
 	use guild_contract_kit::{kit::*, state::*, wire::*};
 	use program_engine::{Export, Limits};

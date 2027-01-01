@@ -148,15 +148,19 @@ impl Tools {
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
 		check_names(&parsed, names)?;
 		fs::write(root.join("results.json"), report)?;
-		Self::coverage(root)
+		Self::coverage(root, names)
 	}
 
-	fn coverage(root: &Path) -> Result<()> {
+	fn coverage(root: &Path, names: &Functions) -> Result<()> {
 		let checked = Command::new("python3")
 			.current_dir(root)
 			.args(COVERAGE)
 			.output()
 			.map_err(|_| io::Error::other("install Python 3"))?;
+		Self::check_coverage(checked, names)
+	}
+
+	fn check_coverage(checked: Output, _names: &Functions) -> Result<()> {
 		if !checked.status.success() {
 			let stderr = String::from_utf8_lossy(&checked.stderr);
 			let mut fields = stderr.trim().splitn(4, ':');
@@ -298,7 +302,7 @@ mod tests {
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
-			Tools::coverage(root).map_err(|e| match e {
+			Tools::coverage(root, &names).map_err(|e| match e {
 				crate::BuildError::Tool(e) => e,
 				crate::BuildError::Refused(p) => panic!("unexpected source problem {p:?}"),
 			})
@@ -409,6 +413,42 @@ esac"#,
 				assert!(text.contains(name) && text.contains("stopped"), "{text}");
 			}
 		}
+		let silent = Command::new(script(root, "silent", "exit 0")).output().unwrap();
+		assert!(matches!(Tools::check_coverage(silent, &Functions::default()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn coverage_counts_must_match_the_inventory_and_the_source() {
+		let names = crate::syntax::parse(include_str!("../../../contracts/builder/tests/small/contract.rs")).unwrap();
+		for rules in ["2 rules: contract::next", "1 rules: contract::next", "2 rules: contract::next, contract::next"] {
+			let checked = Command::new("echo")
+				.arg(format!("Verus checked {rules}\nand 2 proofs about them: contract::one_order, contract::outline"))
+				.output()
+				.unwrap();
+			assert!(matches!(Tools::check_coverage(checked, &names), Err(crate::BuildError::Tool(_))), "{rules}");
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn empty_module_is_a_tool_fault() {
+		let dir = tempfile::tempdir().unwrap();
+		let tool = script(dir.path(), "empty", ": > adapter.wasm");
+		let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
+		assert!(matches!(tools.compile(dir.path()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unable_to_start_a_tool_is_not_a_source_diagnostic() {
+		let dir = tempfile::tempdir().unwrap();
+		let msg = serde_json::json!({
+			"level":"error", "message":"could not exec the linker: Resource temporarily unavailable (os error 11)",
+			"spans":[{"file_name":PROGRAM,"line_start":1}]
+		});
+		let tool = script(dir.path(), "error", &format!("echo '{msg}' >&2; exit 1"));
+		assert!(matches!(run(&mut Command::new(tool), "compiler"), Err(crate::BuildError::Tool(_))));
 	}
 
 	#[cfg(unix)]
@@ -443,7 +483,9 @@ esac"#,
 		let root = dir.path();
 		fs::write(root.join("lib.rs"), "pub mod contract;").unwrap();
 		fs::write(root.join(PROGRAM), "\nfn extra() {}").unwrap();
-		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root) else { panic!("expected a source problem") };
+		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root, &Functions::default()) else {
+			panic!("expected a source problem")
+		};
 		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 1));
 		assert!(p.text.contains("extra promises nothing"));
 	}
