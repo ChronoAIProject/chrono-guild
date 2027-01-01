@@ -45,7 +45,8 @@ On an Apple silicon Mac the first lint took about 7 minutes including waits for 
 These times are for a second run with dependencies built, excluding time in the build queue.
 
 ```sh
-scripts/check.sh lint          # 36 s, check formatting, Clippy, and generated files
+scripts/rules                  # check crate dependencies, formatting, Clippy, and generated files
+scripts/prove                  # prove the rules and check that planted mistakes fail
 scripts/check.sh suites        # about 11 min for the tests once compiled
 scripts/check.sh units         # 46 s, run unit and documentation tests
 scripts/conformance.sh         # 77 s, build and call a fresh mock
@@ -53,7 +54,9 @@ python3 scripts/check_docs.py  # under a second, check Markdown links and contra
 python3 scripts/check_contract.py  # under a second, find what the newest version has and this contract lacks
 ```
 
-[check.sh](scripts/check.sh) with no arguments runs the first three parts.
+Use [rules](scripts/rules) and [prove](scripts/prove) on Linux x86-64 or an Apple silicon Mac.
+See [the proof guide](docs/proofs.md) for the reports and the checks available on other platforms.
+[check.sh](scripts/check.sh) with no arguments runs lint, suites and units.
 Each part prints `all checks passed` on success.
 [conformance.sh](scripts/conformance.sh) starts and stops its own mock.
 
@@ -164,7 +167,8 @@ Look for the crate under `crates/`. File names refer to its `src/` directory.
 3. Use a short commit subject like `fix: reject a stale claim` or `docs: explain lease renewal`.
    Open against `main`. Say what changed, why, and what you ran.
 4. Watch [CI](.github/workflows/ci.yml). The `rust` check collects lint, the split suites, units, and conformance.
-   It also runs `scripts/verify.sh --contracts` on `guild-rules`, `guild-contract-kit` and the builder fixtures. See [how to add a proof](docs/proofs.md).
+   Compare the proof results for `guild-rules`, `guild-contract-kit` and the builder fixtures with `scripts/prove`.
+   See [how to add a proof](docs/proofs.md).
    CI also checks the board in a browser, the runner on both architectures, client compatibility,
    docs, OpenAPI, deployment scripts, dependencies, secrets, and the service image.
 

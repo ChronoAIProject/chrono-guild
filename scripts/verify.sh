@@ -18,7 +18,7 @@ mkdir -p target
 work=$(mktemp -d target/verus.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 url=https://github.com/verus-lang/verus/releases/download/release/$version
-curl --proto '=https' -fsSL --retry 3 "$url/verus-$version-$platform.zip" -o "$work/verus.zip"
+curl --proto '=https' -fsSL --retry 3 "$url/verus-$version-$platform.zip" -o "$work/verus.zip" || exit 1
 printf '%s  %s\n' "$sum" "$work/verus.zip" | shasum -a 256 -c -
 unzip -q "$work/verus.zip" -d "$work"
 
@@ -30,12 +30,34 @@ if [ "${1:-}" = "--install-verus" ]; then
     exit 0
 fi
 
+contracts=false
+controls=false
+for option in "$@"; do
+	case "$option" in
+		--contracts) contracts=true ;;
+		--controls) controls=true ;;
+		*) echo "unknown option: $option" >&2; exit 1 ;;
+	esac
+done
+reports=$work
+if "$controls"; then
+	python3 scripts/openchrono.py "$work"
+	reports=${PROOF_REPORTS:-$work}
+	export VERUS="$PWD/$work/verus-$platform/verus"
+fi
+
 verify_crate() {
 	crate=$1
 	echo "$crate"
 	"$work/verus-$platform/verus" --crate-type lib --crate-name "$(echo "$crate" | tr - _)" --edition 2024 \
-		--no-cheating --output-json "crates/$crate/src/lib.rs" >"$work/$crate.json"
-	python3 scripts/check_proofs.py "$crate" "$work/$crate.json"
+		--no-cheating --no-external-by-default --output-json "crates/$crate/src/lib.rs" >"$work/$crate.json"
+	python3 scripts/check_proofs.py "$crate" "$work/$crate.json" >"$reports/$crate.inventory"
+	cat "$reports/$crate.inventory"
+	if "$controls"; then
+		"$work/openchrono" gates proof-controls --root "crates/$crate" \
+			--config proof-controls.json >"$reports/$crate.controls"
+		cat "$reports/$crate.controls"
+	fi
 }
 
 verify_crate guild-rules &
@@ -52,7 +74,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --locked -p guild-contract-kit --target wasm32-unknown-unknown
 
 # Use the very same verifier and checksum for the generated logical crate.
-if [ "${1:-}" = "--contracts" ]; then
+if "$contracts"; then
     VERUS="$PWD/$work/verus-$platform/verus" cargo test --locked -p contract-builder -p guild-contract-kit -- \
         --include-ignored --test-threads 2 --nocapture
 fi

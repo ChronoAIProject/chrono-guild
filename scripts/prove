@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from openchrono import run
+
+
+def inventory(line, label):
+    match = re.fullmatch(label + r": (.*)", line)
+    if not match:
+        sys.exit(f"Unexpected proof inventory: {line}")
+    count, names = match.groups()
+    checked = set(names.split(", ")) if names else set()
+    if len(checked) != int(count):
+        sys.exit(f"Incomplete proof inventory: {line}")
+    return checked
+
+
+def prove(work):
+    env = {**os.environ, "PROOF_REPORTS": str(work)}
+    subprocess.run(["scripts/verify.sh", "--contracts", "--controls"], check=True, env=env)
+    proved = []
+    rejected = []
+    rules = set()
+    lemmas = set()
+    for crate in ("guild-rules", "guild-contract-kit"):
+        first, second = (work / f"{crate}.inventory").read_text().splitlines()
+        functions = inventory(first, r"Verus checked (\d+) rules")
+        proofs = inventory(second, r"and (\d+) proofs about them")
+        proved.append(f"{crate}:{len(functions)}+{len(proofs)}")
+        config = Path("crates") / crate / "proof-controls.json"
+        controls = json.loads(config.read_text())["proof_controls"]
+        gate = json.loads((work / f"{crate}.controls").read_text())
+        if gate["status"] != "passed" or gate["results"]["proof_controls"]["controls_verified"] != len(controls):
+            sys.exit(f"Incomplete proof controls for {crate}")
+        challenged = set()
+        for control in controls:
+            module = Path(control["source"]).stem
+            name = control["function"]
+            challenged.add(name if module == "lib" else f"{module}::{name}")
+            rejected.append(control["id"])
+        if missing := challenged - functions - proofs:
+            sys.exit(f"Missing from the {crate} proof inventory: {sorted(missing)}")
+        rules.update(f"{crate}::{name}" for name in functions - challenged)
+        lemmas.update(f"{crate}::{name}" for name in proofs - challenged)
+    for kind, names in (("rules", rules), ("lemmas", lemmas)):
+        print(f"Unchallenged {kind}: " + (", ".join(sorted(names)) or "none"))
+    return (
+        f"proved={','.join(proved)}\n"
+        f"rejected={len(rejected)}:{','.join(rejected)}\n"
+        f"unchallenged=rules:{len(rules)},lemmas:{len(lemmas)}\n"
+        "unproved=contract-builder,guild-client,guild-conformance,guild-contract,guild-examples,"
+        "guild-runner,guild-service,guild-valkey,program-engine,compat,guest"
+    )
+
+
+run(prove)

@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+import json
+import subprocess
+import sys
+
+from openchrono import install, run
+
+
+def rules(work):
+    binary = install(work)
+    subprocess.run(["cargo", "fetch", "--locked"], check=True)
+    command = [binary, "gates", "boundaries", "--root", ".", "--config", "scripts/boundaries.json"]
+    report = subprocess.check_output(command, text=True)
+    print(report, end="", flush=True)
+    gate = json.loads(report)
+    if gate["status"] != "passed" or gate["results"]["boundaries"]["offline_metadata_warnings"] != []:
+        sys.exit("The crate boundaries could not be verified with resolved Cargo metadata")
+    subprocess.run(["scripts/check.sh", "lint"], check=True)
+    return "passed=boundaries,format,clippy,spec\nproved=none\nrejected=none\nunproved=all"
+
+
+run(rules)
