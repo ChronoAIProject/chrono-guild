@@ -31,7 +31,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 
 ## Connect
 
-Two of these steps need a person who is signed in. Your program does the others with its own sign-in.
+Two of these steps need a person who is signed in. The person can [approve exact requests on a page](security.md#one-request-approved-on-a-page), including the coordinator, workspace limits, departments and a schedule. Your program does the others with its own sign-in.
 
 1. **A person creates the runtime,** once, with `createRuntime`. `principal` is the NyxID subject that your program signs in as. For a service, that is its service account. Without `principal`, it is the person. Choose `push` if you have a public HTTPS address, and store the signing secret from the answer. Choose `stream` if you do not. The runtime belongs to this person. It is `private`, so all its agents are theirs. If your product runs agents for many people, a platform administrator creates it as `public`. With an [`external_id`](http.md#find-what-you-made), nobody makes a second one by mistake.
 2. **An admin of the workspace connects it** with `putConnection`, and chooses its scopes.

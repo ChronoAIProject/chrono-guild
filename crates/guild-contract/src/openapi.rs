@@ -195,7 +195,7 @@ fn who(operation: &Operation) -> String {
 	if let Some(approved) = RequestOperation::named(operation.id) {
 		let limits = match approved {
 			RequestOperation::UpdateWorkspace => {
-				" A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it."
+				" A page can approve the coordinator, `limits`, or both in one request. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it. Omit `coordinator_reads_all` without `coordinator`. In `limits`, send at least one number. Keep or lower each ceiling and keep or lengthen `period_seconds`. Compare with the stored value or, if absent, its default. A raise, a shorter period, a null limit or any other workspace setting needs a signed-in person."
 			}
 			RequestOperation::CreateTrigger => " A page can approve only a `schedule`.",
 			RequestOperation::UpdateTrigger => {

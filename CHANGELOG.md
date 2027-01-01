@@ -4,6 +4,16 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.2.0
+
+This version is not out yet.
+
+**You can go back** as far as with [1.1.0](#110). Nothing changes in storage.
+
+A person can [approve workspace limits on a page](spec/security.md#one-request-approved-on-a-page), alone or with the coordinator. Keep or lower each ceiling and keep or lengthen the period. Where the workspace has no stored value, compare with the default. Raising or clearing a ceiling, shortening the period or clearing it still needs a sign-in.
+
+`person_required` now says whether a page can help in `approvable_on_page`. Older clients can ignore the field. Wait until every replica reports `1.2.0` in `X-Guild-Version` before asking for approval of workspace limits. A `1.1.0` replica refuses them with `person_required` and omits the field. Guild does not save that refusal for repeats, so the same approved request can succeed on a newer replica if the revision still matches.
+
 ## 1.1.0
 
 This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.
