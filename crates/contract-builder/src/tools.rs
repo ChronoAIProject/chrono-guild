@@ -375,19 +375,24 @@ esac"#,
 
 	#[cfg(unix)]
 	#[test]
-	fn interrupted_tools_report_a_source_problem() {
+	fn interrupted_or_silent_tools_are_tool_faults() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
-		for body in ["echo 'fatal runtime error' >&2; kill -TERM $$", "exit 1", "exit 0"] {
+		for body in [
+			"echo 'fatal runtime error' >&2; kill -TERM $$",
+			r#"echo '{"level":"error","message":"partial","spans":[{"line_start":2}]}' >&2; kill -TERM $$"#,
+			"exit 1",
+			"exit 0",
+		] {
 			let tool = script(root, "stop", body);
 			let tools = Tools { rustc: tool.clone(), verus: tool };
 			for (name, error) in [
 				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
 				("compiler", tools.compile(root).unwrap_err()),
 			] {
-				let crate::BuildError::Refused(p) = error else { panic!("{error:?}") };
-				assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 1, 1));
-				assert!(p.text.contains(name) && p.text.contains("stopped"), "{p:?}");
+				let crate::BuildError::Tool(error) = error else { panic!("{error:?}") };
+				let text = error.to_string();
+				assert!(text.contains(name) && text.contains("stopped"), "{text}");
 			}
 		}
 	}
