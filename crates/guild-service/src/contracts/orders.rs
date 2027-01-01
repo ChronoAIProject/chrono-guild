@@ -299,6 +299,9 @@ impl ContractRunDoc {
 		let mut details = String::new();
 		let mut priority = String::new();
 		let mut wanted = item(&step.name);
+		if outline.reviewed.is_some() && matches!(step.kind, StepKind::Check | StepKind::Review) {
+			wanted.limits.max_attempts = Some(2);
+		}
 		wanted.parent_id = Some(root.item.id.clone());
 		wanted.project_id = root.item.project_id.clone();
 		wanted.priority = root.item.priority;

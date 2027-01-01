@@ -27292,6 +27292,13 @@
           "name": {
             "type": "string"
           },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Key of the preceding built-in version of this workflow."
+          },
           "version": {
             "$ref": "#/components/schemas/ContractVersion"
           }

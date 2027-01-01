@@ -6,12 +6,12 @@ A contract describes how work moves from one step to the next. Its outline names
 
 ## Choose a version
 
-For an example of a built-in contract, see [Write a text](../docs/contracts/write-a-text.md)
-(`write-a-text`). It takes a draft through review and a person's approval.
+[Chrono Harness Engineering](../docs/contracts/chrono-harness-engineering.md) takes a change from a plan to a trial of the merged result.
+[Write a text](../docs/contracts/write-a-text.md) takes a draft through review and a person's approval.
 
 | Call | What it does |
 | --- | --- |
-| `listBuiltInContracts` | Lists the key, name and version of each built-in contract. An agent key works only inside its workspace, so it cannot read this catalog |
+| `listBuiltInContracts` | Lists the key, name, version and optional `replaces` key of each built-in contract. An agent key works only inside its workspace, so it cannot read this catalog |
 | `createContract` | Adds a contract to a workspace from a built-in key or a pair of files |
 | `publishContractVersion` | Adds a version to a contract from the same choice of inputs |
 | `listContracts` | Lists contracts in the workspace. Filter by state or search with `q` |
@@ -28,6 +28,8 @@ In the outline, a `decide` step that allows work to continue names its `release`
 A version from files starts as `submitted`. You can read its files and publish a new version. This server cannot approve or run submitted source. Choose a built-in contract to start a run. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation. The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version. An author's own statement keeps its sentence and has `proven` set to false, even if the proof checks. See [how the builder checks a promise](../docs/contract-builder.md#make-a-promise). Up to two examples show how the steps fit together when all goes well or someone asks for changes once.
 
 For a version from files, [erasing a publisher’s text](security.md#erase-a-person) leaves the version number and hash. Its state becomes `refused` without `problems`. Its files, approval, build, promises and examples are removed. Guild keeps the first answer to a [repeated request](http.md#repeat-a-request-safely) for up to 7 days. Erasure deletes the person’s own saved answers. [Answers to other callers](security.md#what-ends-later) can still contain the text until they expire.
+
+A built-in that follows an earlier version names the earlier key in `replaces`. Guild omits this field for a first version. A catalog can group versions of one workflow by following these links. Both keys still work. To upgrade an existing contract, call `publishContractVersion` on the same contract with the new `built_in` key, then approve the returned version. Existing runs keep their original versions.
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
@@ -52,7 +54,7 @@ A role with `person` set to true needs a named member. For each role in `never`,
 
 Anyone who has run a part at any depth below a step or holds an open part counts as a worker of that step, even for later revisions. The same rules apply to each part. A part of a review cannot go to anyone who did the work under review. A part of a work step cannot go to a check agent or a fixed reviewer of the run.
 
-A fixed reviewer or check agent cannot hold **any** work role in this version, even if `never` names fewer roles.
+A fixed reviewer or check agent cannot hold **any** work role in this version, even if `never` names fewer roles. In a `reviewed` outline, the two reviewers in the Reviewing phase always review the same result. Approval and start reject the same fixed worker for both. A department can supply both roles if different workers take them.
 
 Workspace members and connections with `workspace_read` see `contract.changed`. The subject of `contract.changed` is the contract id. Its data gives the revision, which fields changed, the newest version number and the approved version number if one exists.
 
@@ -92,7 +94,7 @@ A check with `report` set to true passes only with exit code zero, no timeout an
 
 The runner discards an oversized file in full. For a valid file it removes known secrets before it applies the byte limit to the text it sends. If the replacements make the text too long, it stops at the last complete character within the limit.
 
-Under the default failure policy a retryable failure tries the same item again. The first two retries use no repairs. The third failure asks a person whether to continue or cancel. If the last lease expired, the question names the step, says that the runner stopped answering and points to its run log. The program receives no answer during retries or while the question is open. Cancellation delivers one failed step.
+Under the default failure policy, a retryable failure tries the same item again. Checks and reviews in a `reviewed` outline get at most two attempts before Guild asks the originator whether to continue or cancel. Other steps keep the default of three attempts. Lower limits still apply. Retries cost no repairs. The question names the step, the reason and the run for the log. If the last lease expired, it says the runner stopped answering. The program receives no answer during retries or while the question is open. Cancellation delivers one failed step.
 
 For a review or check ordered for a commit, `commit` is also a required expected value. Guild refuses a different id even on a negative verdict. The order stays open for a corrected answer. For a check, `input.check.commit` also contains the requested id.
 

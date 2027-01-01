@@ -57,24 +57,30 @@ struct BuiltIn {
 	module: &'static [u8],
 }
 
-fn built_in(key: &str, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
+fn built_in(key: &str, replaces: Option<&str>, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
 	let mut version: ContractVersion = serde_json::from_slice(record).ok()?;
 	if !runs::built(&version) || version.build.as_ref()?.module_sha256 != body_digest(module) {
 		return None;
 	}
 	graph::examples(&mut version);
-	let entry = BuiltInContract { key: key.into(), name: version.outline.name.clone(), version };
+	let entry = BuiltInContract {
+		key: key.into(),
+		name: version.outline.name.clone(),
+		replaces: replaces.map(str::to_owned),
+		version,
+	};
 	Some(BuiltIn { entry, module })
 }
 
-type Package = (&'static str, &'static [u8], &'static [u8]);
+type Package = (&'static str, Option<&'static str>, &'static [u8], &'static [u8]);
 const PACKAGES: &[Package] = include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
-	let catalog =
-		PACKAGES.iter().map(|&(key, record, module)| built_in(key, record, module).expect("invalid built-in contract"));
+	let catalog = PACKAGES.iter().map(|&(key, replaces, record, module)| {
+		built_in(key, replaces, record, module).expect("invalid built-in contract")
+	});
 	#[cfg(test)]
-	let catalog = catalog.chain(built_in("example", &tests::example(), tests::MODULE));
+	let catalog = catalog.chain(built_in("example", None, &tests::example(), tests::MODULE));
 	catalog.collect()
 });
 
@@ -523,9 +529,9 @@ mod tests {
 	#[test]
 	fn a_built_in_requires_the_matching_module() {
 		let record = example();
-		assert!(built_in("example", &record, MODULE).is_some());
-		assert!(built_in("example", &record, b"other").is_none());
-		assert!(built_in("example", b"{}", MODULE).is_none());
+		assert!(built_in("example", None, &record, MODULE).is_some());
+		assert!(built_in("example", None, &record, b"other").is_none());
+		assert!(built_in("example", None, b"{}", MODULE).is_none());
 	}
 
 	#[cfg(feature = "mock")]

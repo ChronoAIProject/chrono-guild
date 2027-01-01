@@ -150,7 +150,9 @@ an escalation and an end can use all 39.
 
 ## Review the plan before starting work
 
-For the [basic reviewed plan](../contracts/builder/tests/reviewed-basic/outline.json), set
+For a complete example see [Chrono Harness Engineering version 2](contracts/chrono-harness-engineering.md).
+Use the [basic reviewed outline](../contracts/built-in/chrono-harness-engineering-v2/outline.json) and its
+[program](../contracts/built-in/chrono-harness-engineering-v2/contract.rs) together. Set
 `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
 The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
 keeps the original phase names, gate meanings and library promises.
@@ -336,7 +338,9 @@ Going over budget refuses the build. The builder can repeat the call once at the
 engine ceiling to report its cost. It discards the result.
 Answers follow issue order. Work supplies sample values, checks pass, reviews approve
 and decisions choose the release option or the first option when all answers stop.
-The second run asks for changes on the first review. The host checks each answer
+In the second run, the first review asks for changes. With `reviewed`, the challenger
+accepts the plan and the second reviewer in Reviewing asks for changes once.
+Both reviewers then approve the repaired result. The host checks each answer
 against the history model before calling `next`. It also tries the all-good run with all
 yes-or-no inputs false. A failure refuses the build. This extra graph is never stored.
 A contract without a review gets one graph. Examples exercise particular histories.
@@ -368,7 +372,9 @@ publication and build times, then compares the module and the whole record byte 
    For example, run `scripts/build-builtin.sh write-a-text`. Include the generated
    [contract.wasm](../contracts/built-in/write-a-text/contract.wasm) and
    [version.json](../contracts/built-in/write-a-text/version.json) beside the sources.
-   Keep only these four files.
+   Keep only these four files. If this key follows another one, set its
+   `replaces` entry in the [catalog build script](../crates/guild-service/build.rs).
+   The earlier key must still exist.
 4. Follow [write_a_text.rs](../crates/contract-builder/tests/write_a_text.rs).
    Run the module in the engine, validate answers and turns, check state payloads,
    and cover success, failure and limits. Add one change that breaks each proof.
