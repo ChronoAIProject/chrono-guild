@@ -82,6 +82,9 @@ history gives a mismatch at the first such entry.
 
 The source is the body of a strict async function. Only an explicit `return`
 supplies a result. Falling through or returning `undefined` gives JSON null.
+Inside a result, a request or a log line, `undefined` follows `JSON.stringify`:
+an object field is left out and a list element becomes null. Functions,
+symbols, big integers, nonfinite numbers, getters and cycles are refused.
 A returned promise is awaited. A body that finishes with unanswered requests
 or cannot settle with no open requests gives `Failed(Fault::Unsettled)`.
 For example, a final bare `request('a', 0)` fails and gives the host nothing

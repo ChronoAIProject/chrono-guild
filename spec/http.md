@@ -18,7 +18,11 @@ If both headers are present, they must name the same subject.
 
 Guild accepts an access token only if its `client_id` is on the deployment's list, such as the web board and the runner. An assertion must name Guild as the service it was made for. [Security](security.md#which-tokens-count) has the exact rules.
 
-Some operations need a person, and answer `person_required` without a sign-in or the matching approval. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. A person can confirm an answer to an ask elsewhere. For operations marked `x-guild-request`, a person can also approve the exact request on a page. Send its `confirmation_id` as `Idempotency-Key`, including for `putConnection`, which otherwise takes no key. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
+Some operations need a person, and answer `person_required` without a sign-in or the matching approval. They set who has access, where events go, what the limits are, and what happens at a `decision`. A person can confirm an answer to an ask elsewhere.
+
+Only `person_required` carries `approvable_on_page`. True means a person can [approve an exact request on a page](security.md#one-request-approved-on-a-page) within the operation's description in [OpenAPI](openapi.json). False means the operation has no page approval or this approved request exceeded what a page can approve. Do not prepare the same request again. If the token was for another operation, path, headers or body, the field describes the operation called. Older servers omit the field. Check `x-guild-request` and the operation's description then.
+
+Send the approval's `confirmation_id` as `Idempotency-Key`, including for `putConnection`, which otherwise takes no key. For these calls, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
 
 **Find the workspace.** Almost every address begins with the id of a workspace.
 

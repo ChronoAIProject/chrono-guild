@@ -71,9 +71,15 @@ pub fn body(cx: &Cx<'_>) -> Result<(), Fault> {
 	let Some(request) = call.caller.approved_request() else { return Ok(()) };
 	let allowed = match request.operation {
 		RequestOperation::UpdateWorkspace => cx.body_with_fields::<UpdateWorkspace>().is_ok_and(|(patch, fields)| {
-			patch.coordinator.is_some_and(|id| id.is_none() || patch.coordinator_reads_all)
-				&& fields.as_object().is_some_and(|fields| {
-					fields.keys().all(|key| matches!(key.as_str(), "coordinator" | "coordinator_reads_all"))
+			let Some(fields) = fields.as_object() else { return false };
+			!fields.is_empty()
+				&& fields.iter().all(|(key, value)| match key.as_str() {
+					"coordinator" => {
+						patch.coordinator.as_ref().is_some_and(|id| id.is_none() || patch.coordinator_reads_all)
+					}
+					"coordinator_reads_all" => patch.coordinator.is_some(),
+					"limits" => value.as_object().is_some_and(|limits| !limits.is_empty()),
+					_ => false,
 				})
 		}),
 		RequestOperation::CreateTrigger => {

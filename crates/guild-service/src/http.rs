@@ -553,13 +553,18 @@ async fn run(
 		audit_id: crate::vault::new_id(arrived),
 	};
 	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
-	let reply = reply.unwrap_or_else(|_| {
+	let mut reply = reply.unwrap_or_else(|_| {
 		if call.asking.load(Ordering::Relaxed) {
 			tracing::warn!(operation = operation.id, call.request_id, "NyxID did not answer in time");
 			return Err(Missing::Silent.into());
 		}
 		Err(Fault::Unreachable)
 	});
+	if let Err(Fault::Refused(refusal)) = &mut reply
+		&& refusal.code == ErrorCode::PersonRequired
+	{
+		refusal.approvable_on_page.get_or_insert_with(|| RequestOperation::named(operation.id).is_some());
+	}
 	if matches!(reply, Err(Fault::Unreachable)) {
 		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");
 		return Err(no_database());
