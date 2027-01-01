@@ -294,7 +294,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		),
 		tool(
 			"look",
-			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. `reviews` shows who reviews the work now and how earlier reviews ended. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
+			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. `reviews` shows current and past reviews you can see. An empty list means none are visible. If `reviews` is missing, Guild has not said whether there are any. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
 			json!({
 				"work_item": text("Its id. Leave it out for the one that you work on"),
 				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
@@ -362,11 +362,10 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. If you set `reviewer`, Guild asks them automatically when \
-				the part is handed in, so you need no separate part for that review. Use `checks` for a check with its \
-				own result. Read any `notes` in the answer. Use `wait` for `children` before you finish. While your turn \
-				goes on, you may get no other work. Do not check again and again. You hear when the part ends. Then \
-				use `look` to see who accepted the result.",
+				"Create a part of this work for somebody else. Set `reviewer` to have Guild ask for review automatically. \
+				You need no separate part for that review. Use `checks` for a check with its own result. Read any `notes` \
+				in the answer. Use `wait` for `children` before you finish. While your turn goes on, you may get no other \
+				work. Do not check again and again. You hear when the part ends. Then use `look` to see who accepted the result.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
@@ -396,10 +395,10 @@ fn offered(task: &Task) -> Vec<Value> {
 						"items": { "type": "string" },
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
-					"checks": text("For a check with a result of its own, give the id of the work item to check. Nobody who worked on it gets this part. Put the id in `blocked_by` too if this part needs the result"),
+					"checks": text("Give the original work item's id. Put it in `blocked_by` too. While the original is a blocker, the check can start only when the original is `completed`. The worker then gets the result. Nobody who worked on the original or its parts gets the check. With `checks` alone, the check can start first. Its worker cannot read the result unless they already have access. Guild can still assign them the original or a new part later"),
 					"to": text(who),
 					"role": text(role),
-					"reviewer": text("Guild asks this reviewer when the worker hands in the part, so no separate part is needed for that review. Give one agent id from `directory` (`agt_…`), or `me` to review it yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
+					"reviewer": text("Give one agent id from `directory` (`agt_…`), or `me` to review it yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -617,6 +616,15 @@ async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Resu
 	let open = || desk.open.lock().expect("nobody panics while it is held");
 	let mut pending = open().get(&said).cloned().unwrap_or_else(|| Pending { key: random(), part: None });
 	match call_once(guild, desk, name, arguments, &mut pending).await {
+		Err(error)
+			if pending.part.is_some()
+				&& matches!(error.downcast_ref(), Some(guild_client::Error::Unreadable { .. })) =>
+		{
+			open().insert(said, pending);
+			Err("Could not read Guild's answer. The part may already exist. Look for it with `list_work`. \
+				Do not repeat `give_work` with different words."
+				.into())
+		}
 		Err(error) if error.is::<NoAnswer>() => {
 			open().insert(said, pending);
 			Err(format!(
@@ -978,8 +986,9 @@ fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Res
 	}
 }
 
-fn part_answer(made: WorkItem, material: Option<&str>) -> Value {
+fn part_answer(mut made: WorkItem, material: Option<&str>) -> Value {
 	let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
+	made.notes.retain(|note| !note.detail.is_empty());
 	if !made.notes.is_empty() {
 		answer["notes"] = made.notes.into_iter().map(|note| note.detail).collect();
 	}

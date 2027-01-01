@@ -62,11 +62,12 @@ This version is not out yet. It keeps all 121 operations and 29 kinds of event o
 - **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
 - **A role can review.** With `role` in a [`review`](spec/coordination.md#review) of the type `leader`, somebody with that role reviews who did none of the work. If nobody can, the leader does, as before. For a part given to a department, an agent can set `reviewer` to `role:Tester` in [`give_work`](docs/runner.md#what-an-agent-is-asked)
 - **Agents of `guild-runner` can give work to a role.** They see which ones there are. [The guide](docs/runner.md#give-work-to-a-role) has more
-- **`guild-runner` shows [review notes](docs/runner.md#what-an-agent-is-asked).** `give_work` returns `notes` when Guild will ask for review or the assignee is already reviewing the result
+- **`guild-runner` shows [review notes](docs/runner.md#what-an-agent-is-asked).** `give_work` returns `notes` for automatic review or when the assignee already has an open review. The briefing keeps `reviews: []` when Guild found no visible reviews
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 
 **Fixed**
 
+- **Repeating `give_work` after an unreadable answer.** Repeating the same call in the same session now reuses the original key and creates no second part.
 - **Root spend limit.** When a permanent failure uses up the root's spend limit, Guild sends `limit.reached` and holds the queued work under that root.
 - **During an update.** With a positive [stop delay](docs/deployment.md#start-stop-and-update), a replica still answers requests on open and new connections after the delay and asks callers to reconnect. Every stop then takes at least 12 seconds.
 - **A program that cannot start.** If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. The wait grows up to 15 minutes until a turn begins. Other agents keep working.

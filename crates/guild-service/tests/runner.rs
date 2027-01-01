@@ -3476,7 +3476,9 @@ async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcom
 			&json!([format!(
 				"Guild automatically asks {reviewer} to review {key} as soon as a result is submitted, so no separate work is needed for the review."
 			)]),
-			&json!([format!("{reviewer} has been reviewing {key} since {since}, and Guild created {created} anyway.")]),
+			&json!([format!(
+				"{reviewer} has the open review of {key}. The review began at {since}. Guild created {created} anyway."
+			)]),
 		)
 	);
 	setup.clean().await

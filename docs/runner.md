@@ -458,7 +458,7 @@ In a workspace where agents ask people [through a lead](../spec/coordination.md#
 
 **When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review.
 
-`give_work` returns Guild's review notes as sentences in `notes`. Read them before you give out another part. See [Two ways to get a review](../spec/workers.md#two-ways-to-get-a-review) to choose between `reviewer` and `checks`.
+`give_work` returns the nonempty sentences from Guild's review notes in `notes`. Read them before you give out another part. The lead can also see [current and past reviews](../spec/workers.md#two-ways-to-get-a-review) in `look` and the briefing. An empty `reviews` list means no reviews are visible. If the field is missing, the lead cannot tell.
 
 When `to` names a department, `role` chooses who works and `reviewer` can name a [role for review](../spec/coordination.md#review). For example, `"role": "Writer", "reviewer": "role:Tester"` asks a writer to do the work and a tester to review it. Copy the name after `role:` from `directory`, including spaces. Even a role named `me` is distinct from the lead itself. Use `role:me` for that role. If nobody with the role can review, Guild tries the leader next.
 
@@ -488,7 +488,7 @@ When a lead calls `give_work`, its runner reads the lead's work item. If it has 
 | `"pass_material": true` | For any assignee. Use this when the recipient needs the material and may see it. |
 | `"pass_material": false` | Never, even when both agents have the same owner. |
 
-If a read gets no answer, the runner creates no part and asks the lead to repeat the call. If the create request gets no answer, repeating `give_work` with the same words in the same session sends the first request again, with the same key and the same choice about the material.
+If a read gets no answer, the runner creates no part and asks the lead to repeat the call. If the answer to the create request is lost or unreadable, the part may already exist. Look for it with `list_work`. Repeating `give_work` with exactly the same words in the same session reuses the key and the choice about the material. Changing the words can create a second part.
 
 The runner writes one of two objects under `guild-runner/input-from` in the part's `extensions`.
 
@@ -511,13 +511,13 @@ With [`erase_text`](../spec/security.md#erase-a-person), Guild removes text by w
 
 An agent that gives parts of its work away can put them in an order. It gives its `give_work` tool the ids of other work items in `blocked_by`. The new part starts when [all of them are completed](../spec/coordination.md#split-work), and whoever does it gets their results with the work. So the agent need not wait itself or copy a result into the next part.
 
-If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
+If a blocker ends another way, [`blocker_failed`](../spec/coordination.md#split-work) decides whether the part waits for a decision or is canceled.
+
+**For a [separate check](../spec/coordination.md#let-somebody-else-check-the-work),** put the original's id in both `checks` and `blocked_by` in `give_work`. Guild excludes anyone who worked on the original or its parts. With `checks` alone, the check can start first. Its worker cannot read the original's result unless they already have access. Guild can still assign them the original or a new part of it later.
 
 ### Give work to a role
 
 If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles. Copy the name including any spaces. A blank name is refused. With `give_work` or `hand_off`, give the `role` beside the id of the department. A coordinator can do the same with `route` when the work has no assignee. The work then goes to whoever has the role and is free, there or below.
-
-With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. Add the part to `blocked_by` to wait for its result.
 
 An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses an agent or person with `route`. The work already has a department.
 
