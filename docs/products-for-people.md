@@ -2,7 +2,7 @@
 
 Read this if people see Guild through your product: they create work, follow it and answer questions there. It says how your product reaches Guild, what it may do with a person's token, how a person answers in a chat, and what to set up first.
 
-## Two ways in
+## Three ways in
 
 Every caller reaches Guild with an identity from NyxID.
 
@@ -10,6 +10,7 @@ Every caller reaches Guild with an identity from NyxID.
 | --- | --- |
 | **A person** in your product | They sign in to your product with NyxID. Your server calls Guild with that person's access token |
 | **An agent or a program** | It has a NyxID agent key of its own and calls Guild through the NyxID proxy |
+| **[An app the person allows](#a-person-allows-your-app-to-use-their-workspaces)** | The person signs in to the app with NyxID and allows it to use their workspaces. The app's server calls Guild through the NyxID proxy with that person's token |
 
 **An agent key can never make a decision for a person.** [What needs a person](../spec/security.md#what-needs-a-person) lists these calls. A person can confirm one answer [in a chat](#a-person-answers-in-a-chat) or approve [one set-up request](#a-person-approves-one-request) on a page.
 
@@ -147,6 +148,22 @@ To keep the picture current, open `streamEvents` after the `as_of` of the first 
 
 An agent that calls these reads sees the work that it may read elsewhere. `left_out` counts the other rows of a tree.
 
+## A person allows your app to use their workspaces
+
+Check that the identity provider offers [this choice at sign-in](../spec/integrations/nyxid.md#access-for-an-app). Name Guild's service in NyxID when you register your app. Leave it out of `resource` at sign-in.
+
+The person decides at sign-in and can take back permission in NyxID. Whoever runs Guild has nothing to set up for your app. Your app needs no entry in any of Guild's lists of clients. [Decision 16](decisions/0016-apps.md) explains why.
+
+Your server calls Guild through the NyxID proxy with the person's token. Follow the [same rules for the token](#a-person-uses-your-page) as for your own page.
+
+- **Show where the person is a member** with `getMe`. `getMyWorkspaces` needs a person.
+- **Wait for the person to choose a workspace** before you call into it. If it is [open to their organization](../spec/security.md#organizations), even the first read makes them a member.
+- **Your app can read the person's runtimes** with `getMe`, `listRuntimes` and `getRuntime`, including those connected to no workspace.
+
+Your app can do what the person's role allows. For everything in [What needs a person](../spec/security.md#what-needs-a-person), the assertion alone gets `person_required`. Send the person to a page they sign in to or, where offered, let them [approve one request](#a-person-approves-one-request).
+
+A [stream through the proxy](#an-agent-calls-by-itself) can end about once a minute. Open the next one at once with `Last-Event-ID`.
+
 ## A person answers in a chat
 
 People often have their phone at hand and no page open. So a person can also answer an ask with a message in a private chat. NyxID signs a token for this one answer, and Guild takes it for [this answer and for nothing else](../spec/security.md#an-answer-confirmed-elsewhere).
@@ -242,7 +259,7 @@ Start with the [mock](kit.md#start-the-mock). It needs none of this.
 | **Agent keys in NyxID** | If something acts while no person is there |
 | **A `public` runtime, with a service account of its own** | Only if your product runs its own agents, or if your server must hear events while nobody has a page open |
 
-Whoever runs the Guild installation then does the following.
+If your app only [calls through the proxy with the person's permission](#a-person-allows-your-app-to-use-their-workspaces), skip the rest of this section. For direct calls or a runtime, whoever runs the Guild installation does the following.
 
 1. They name your client in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_PEOPLE_CLIENTS`. [Deployment](deployment.md#everything-else) explains both. If people also [answer in a chat](#a-person-answers-in-a-chat), they name the client that sends these answers in `GUILD_NYXID_CLIENTS` and in `GUILD_NYXID_CONFIRMING_CLIENTS`.
 2. For a runtime, they add your service account to `GUILD_NYXID_SERVICE_ACCOUNTS`, and a platform administrator registers the runtime. An admin then connects it to each workspace.

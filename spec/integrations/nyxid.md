@@ -48,6 +48,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 17. **Let Guild read organization membership, and whether a person can still sign in.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).
 19. **Sign a single answer that a person confirmed.** See [Answers from a private chat](#answers-from-a-private-chat).
+20. **Let a person allow an app to use their workspaces.** See [Access for an app](#access-for-an-app).
 
 ### Organization membership
 
@@ -107,6 +108,7 @@ NyxID says who made a request in the assertion that its proxy adds. A platform a
 | Claim | When | Meaning |
 | --- | --- | --- |
 | `principal_kind` | Always | `person`, `agent` or `service_account`. An agent is never mistaken for its owner |
+| `client_id` | In an assertion with `principal_kind` set to `person` when the person's token was issued to an app | The app's client id, as text. See [Access for an app](#access-for-an-app) |
 | `api_key_id` | For an agent with a key | The id of the agent key. It is the `jti` of the introspection answer |
 | `owner_sub` | For an agent with a key | The subject id of the person or organization that answers for the agent |
 | `org_id` | For an agent of an organization | The id of that organization |
@@ -123,6 +125,16 @@ This is for ordinary keys only. NyxBot and the specialists use the claims above 
 For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
 
 The owner of the key also needs a connection to Guild's service in NyxID, and the key must be allowed to use that service. NyxID makes the connection by itself for everyone who signs in to Guild, if a NyxID administrator lists the clients that sign people in to Guild in the service's `developer_app_ids`. The service must be private for that. Without the connection, NyxID says that the key is not active, and Guild answers `401`.
+
+### Access for an app
+
+The app names Guild's service in NyxID when it registers and leaves it out of `resource` at sign-in. At sign-in, ask the person whether the app may use their workspaces. Give Guild's service a separate choice, off at first. Let the person take back permission in NyxID.
+
+The app's server calls the proxy with the person's token. Check permission on every call. If the person allows it, send the call to Guild with an assertion whose `principal_kind` is `person`. When the person's token was issued to an app, put the app's client id in `client_id`. Leave it out for a session, a key, a service account or a delegated token.
+
+Guild accepts the assertion with or without `client_id`. A missing claim means the app is unknown. It says nothing about whether the person used a session. As with any assertion of a person, the caller may do what the person's role allows, except [what needs a person](../security.md#what-needs-a-person).
+
+The app can read the person's runtimes, even those connected to no workspace. In a workspace open to the person's organization, the first read makes them a member. So [the app must wait for the person to choose that workspace](../../docs/products-for-people.md#a-person-allows-your-app-to-use-their-workspaces).
 
 ### Answers from a private chat
 
