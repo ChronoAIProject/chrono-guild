@@ -348,6 +348,47 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The separate image that proves and builds workflows. Both architectures have to build the same modules.
+  builder:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: scripts/builder-image.sh chrono-guild-builder:ci
+      - if: github.event_name == 'push' && !github.event.repository.fork
+        run: docker save -o target/builder-modules/image.tar chrono-guild-builder:ci
+      # A repeated job replaces its own files. The other architecture keeps what it stored before.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: builder-${{ matrix.arch }}
+          path: target/builder-modules/
+          overwrite: true
+          retention-days: 1
+          if-no-files-found: error
+
+  compare-builders:
+    needs: builder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: builder-*
+      - run: |
+          for workflow in write-a-text chrono-harness-engineering; do
+            cmp "builder-amd64/$workflow.wasm" "builder-arm64/$workflow.wasm"
+          done
+
   publish-image:
     needs: [rust, board, client, spec, supply-chain, image]
     if: >-
@@ -392,6 +433,55 @@ jobs:
         with:
           subject-name: ghcr.io/chronoaiproject/chrono-guild
           subject-digest: ${{ needs.publish-image.outputs.digest }}
+
+  publish-builder:
+    needs: [rust, board, client, spec, supply-chain, compare-builders]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted &&
+      !github.event.repository.fork && github.repository == 'ChronoAIProject/chrono-guild'
+    permissions:
+      packages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: builder-*
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Push the checked images
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          image=ghcr.io/chronoaiproject/chrono-guild-builder
+          tag="$image:main-${GITHUB_SHA:0:12}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          refs=()
+          for arch in amd64 arm64; do
+            skopeo copy --digestfile digest "docker-archive:builder-$arch/image.tar" "docker://$tag-$arch"
+            refs+=("$image@$(cat digest)")
+          done
+          docker buildx imagetools create --tag "$tag" --metadata-file manifest.json "${refs[@]}"
+          digest=$(jq -er '."containerimage.descriptor".digest' manifest.json)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  attest-builder:
+    needs: publish-builder
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ghcr.io/chronoaiproject/chrono-guild-builder
+          subject-digest: ${{ needs.publish-builder.outputs.digest }}
 
   staging:
     needs: [publish-image, attest]
