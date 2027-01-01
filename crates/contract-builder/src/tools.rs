@@ -94,6 +94,7 @@ pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
 
 pub struct Tools {
 	rustc: PathBuf,
+	linker: PathBuf,
 	verus: PathBuf,
 }
 
@@ -131,7 +132,10 @@ impl Tools {
 		}
 		let version = query(Command::new(&verus).arg("--version"), &format!("install Verus {VERUS} and set VERUS"))?;
 		versions(&rust, &version)?;
-		Ok(Self { rustc, verus })
+		// The absolute path lets rustc spawn the same linker without opening a socket pair for PATH lookup.
+		let host = query(Command::new(&rustc).args(["--print", "target-libdir"]), &missing)?;
+		let linker = Path::new(&host).with_file_name("bin").join("rust-lld");
+		Ok(Self { rustc, linker, verus })
 	}
 
 	pub(super) fn prove(&self, root: &Path, names: &Functions) -> Result<()> {
@@ -144,15 +148,19 @@ impl Tools {
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
 		check_names(&parsed, names)?;
 		fs::write(root.join("results.json"), report)?;
-		Self::coverage(root)
+		Self::coverage(root, names)
 	}
 
-	fn coverage(root: &Path) -> Result<()> {
+	fn coverage(root: &Path, names: &Functions) -> Result<()> {
 		let checked = Command::new("python3")
 			.current_dir(root)
 			.args(COVERAGE)
 			.output()
 			.map_err(|_| io::Error::other("install Python 3"))?;
+		Self::check_coverage(checked, names)
+	}
+
+	fn check_coverage(checked: Output, names: &Functions) -> Result<()> {
 		if !checked.status.success() {
 			let stderr = String::from_utf8_lossy(&checked.stderr);
 			let mut fields = stderr.trim().splitn(4, ':');
@@ -166,14 +174,43 @@ impl Tools {
 			}
 			return Err(io::Error::other(excerpt(stderr.trim())).into());
 		}
+		let report = std::str::from_utf8(&checked.stdout).map_err(|_| stopped("coverage checker"))?;
+		let mut lines = report.lines();
+		for (prefix, label, expected) in
+			[("Verus checked ", " rules: ", &names.rules), ("and ", " proofs about them: ", &names.proofs)]
+		{
+			let Some((count, list)) =
+				lines.next().and_then(|s| s.strip_prefix(prefix)).and_then(|s| s.split_once(label))
+			else {
+				return Err(stopped("coverage checker"));
+			};
+			let entries: std::collections::BTreeSet<_> = list.split(", ").filter(|s| !s.is_empty()).collect();
+			let author = entries.iter().filter_map(|s| s.strip_prefix("contract::"));
+			if count.parse::<usize>() != Ok(entries.len()) || !author.eq(expected.keys().map(String::as_str)) {
+				return Err(stopped("coverage checker"));
+			}
+		}
+		// A report that stops early has too few names for its count, or its last name has no end.
+		if lines.next().is_some() || !report.ends_with('\n') {
+			return Err(stopped("coverage checker"));
+		}
 		Ok(())
 	}
 
 	fn compile(&self, dir: &Path) -> Result<Vec<u8>> {
 		for args in [LOGIC, ADAPTER] {
-			run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(args), "compiler")?;
+			let mut command = Command::new(&self.rustc);
+			command.current_dir(dir).args(COMMON).args(args);
+			if args == ADAPTER {
+				let mut linker = std::ffi::OsString::from("linker=");
+				linker.push(&self.linker);
+				// The linker starts one thread for each processor of the host. The module is the same with one.
+				command.arg("-C").arg(linker).args(["-C", "link-arg=--threads=1"]);
+			}
+			run(&mut command, "compiler")?;
 		}
 		match fs::read(dir.join("adapter.wasm")) {
+			Ok(bytes) if bytes.is_empty() => Err(stopped("compiler")),
 			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(stopped("compiler")),
 			result => Ok(result?),
 		}
@@ -215,7 +252,7 @@ fn identical(a: Vec<u8>, b: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 fn stopped(tool: &str) -> crate::BuildError {
-	problem(PROGRAM, 1, 1, format!("the {tool} stopped without reporting a result")).into()
+	io::Error::other(format!("the {tool} stopped without reporting a result")).into()
 }
 
 fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
@@ -223,12 +260,18 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 	if status.success() {
 		return Ok(stdout);
 	}
+	if status.code().is_none() {
+		return Err(stopped(tool));
+	}
 	let mut message = None;
 	for line in stderr.split(|b| *b == b'\n') {
 		if let Ok(d) = serde_json::from_slice::<Value>(line)
 			&& d["level"] == "error"
 			&& let Some(text) = d["message"].as_str()
 		{
+			if text.contains("Resource temporarily unavailable") {
+				return Err(io::Error::other(format!("{tool} could not start a process")).into());
+			}
 			message.get_or_insert_with(|| text.to_owned());
 			if let Some(spans) = d["spans"].as_array()
 				&& let Some(s) = spans.iter().find(|s| s["is_primary"] == true).or_else(|| spans.first())
@@ -245,7 +288,7 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 		}
 	}
 	let reason = message.unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_owned());
-	if status.code().is_none() || reason.is_empty() {
+	if reason.is_empty() {
 		return Err(stopped(tool));
 	}
 	Err(io::Error::other(format!("{tool} failed with {status}: {}", excerpt(&reason))).into())
@@ -284,7 +327,7 @@ mod tests {
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
-			Tools::coverage(root).map_err(|e| match e {
+			Tools::coverage(root, &names).map_err(|e| match e {
 				crate::BuildError::Tool(e) => e,
 				crate::BuildError::Refused(p) => panic!("unexpected source problem {p:?}"),
 			})
@@ -356,7 +399,7 @@ case " $* " in
     *) exit 2 ;;
 esac"#,
 		);
-		let tools = Tools { rustc, verus: verifier(&report.to_string()) };
+		let tools = Tools { linker: "rust-lld".into(), rustc, verus: verifier(&report.to_string()) };
 		assert_eq!(tools.module(&files, "", &names).unwrap(), b"module\n");
 		// Python sees every name in the files. Only the parsed inventory can catch this one.
 		names.proofs.insert("absent".into(), 1);
@@ -375,21 +418,74 @@ esac"#,
 
 	#[cfg(unix)]
 	#[test]
-	fn interrupted_tools_report_a_source_problem() {
+	fn interrupted_or_silent_tools_are_tool_faults() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
-		for body in ["echo 'fatal runtime error' >&2; kill -TERM $$", "exit 1", "exit 0"] {
+		for body in [
+			"echo 'fatal runtime error' >&2; kill -TERM $$",
+			r#"echo '{"level":"error","message":"partial","spans":[{"line_start":2}]}' >&2; kill -TERM $$"#,
+			"exit 1",
+			"exit 0",
+		] {
 			let tool = script(root, "stop", body);
-			let tools = Tools { rustc: tool.clone(), verus: tool };
+			let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
 			for (name, error) in [
 				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
 				("compiler", tools.compile(root).unwrap_err()),
 			] {
-				let crate::BuildError::Refused(p) = error else { panic!("{error:?}") };
-				assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 1, 1));
-				assert!(p.text.contains(name) && p.text.contains("stopped"), "{p:?}");
+				let crate::BuildError::Tool(error) = error else { panic!("{error:?}") };
+				let text = error.to_string();
+				assert!(text.contains(name) && text.contains("stopped"), "{text}");
 			}
 		}
+		let silent = Command::new(script(root, "silent", "exit 0")).output().unwrap();
+		assert!(matches!(Tools::check_coverage(silent, &Functions::default()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn coverage_counts_must_match_the_inventory_and_the_source() {
+		let names = crate::syntax::parse(include_str!("../../../contracts/builder/tests/small/contract.rs")).unwrap();
+		let rules = "2 rules: contract::next, contract::start";
+		let proofs = "2 proofs about them: contract::one_order, contract::outline";
+		for (rules, proofs) in [
+			("2 rules: contract::next", proofs),
+			("1 rules: contract::next", proofs),
+			("2 rules: contract::next, contract::next", proofs),
+			(rules, "2 proofs about them: contract::outline"),
+			(rules, "1 proofs about them: contract::outline"),
+		] {
+			let checked = Command::new("echo").arg(format!("Verus checked {rules}\nand {proofs}")).output().unwrap();
+			assert!(matches!(Tools::check_coverage(checked, &names), Err(crate::BuildError::Tool(_))), "{rules}");
+		}
+		let report = format!(
+			"Verus checked {rules}\nand 3 proofs about them: contract::one_order, contract::outline, wire::round_trip\n"
+		);
+		for (end, complete) in [(0, true), (1, false), (4, false), (16, false), (report.len() - 40, false)] {
+			let checked = Command::new("printf").args(["%s", &report[..report.len() - end]]).output().unwrap();
+			assert_eq!(Tools::check_coverage(checked, &names).is_ok(), complete, "{end} bytes missing");
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn empty_module_is_a_tool_fault() {
+		let dir = tempfile::tempdir().unwrap();
+		let tool = script(dir.path(), "empty", ": > adapter.wasm");
+		let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
+		assert!(matches!(tools.compile(dir.path()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unable_to_start_a_tool_is_not_a_source_diagnostic() {
+		let dir = tempfile::tempdir().unwrap();
+		let msg = serde_json::json!({
+			"level":"error", "message":"could not exec the linker: Resource temporarily unavailable (os error 11)",
+			"spans":[{"file_name":PROGRAM,"line_start":1}]
+		});
+		let tool = script(dir.path(), "error", &format!("echo '{msg}' >&2; exit 1"));
+		assert!(matches!(run(&mut Command::new(tool), "compiler"), Err(crate::BuildError::Tool(_))));
 	}
 
 	#[cfg(unix)]
@@ -424,7 +520,9 @@ esac"#,
 		let root = dir.path();
 		fs::write(root.join("lib.rs"), "pub mod contract;").unwrap();
 		fs::write(root.join(PROGRAM), "\nfn extra() {}").unwrap();
-		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root) else { panic!("expected a source problem") };
+		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root, &Functions::default()) else {
+			panic!("expected a source problem")
+		};
 		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 1));
 		assert!(p.text.contains("extra promises nothing"));
 	}

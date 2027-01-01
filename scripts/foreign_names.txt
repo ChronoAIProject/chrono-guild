@@ -5,6 +5,7 @@ api_key
 api_key_id
 ask_before_merge
 at_once
+attempt_id
 auth_method
 author_association
 authorization_details
@@ -73,6 +74,8 @@ timeout_seconds
 token_command
 token_type
 token_type_hint
+tool_fault
+too_long
 transactionLifetimeLimitSeconds
 unknown_command
 unread_answers
