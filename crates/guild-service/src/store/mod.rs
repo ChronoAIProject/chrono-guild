@@ -790,6 +790,23 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn projecting_the_latest_rows_keeps_the_last_keys_in_order() {
+		#[derive(Deserialize)]
+		struct Rank {
+			rank: i64,
+		}
+		let store = Store::memory();
+		let mut tx = store.begin().await.unwrap();
+		for (key, rank) in [("a", 1), ("b", 2), ("c", 3)] {
+			tx.put(&note(key, rank)).await.unwrap();
+		}
+		tx.commit().await.unwrap();
+		let mut tx = store.begin().await.unwrap();
+		let latest = tx.project::<Note, Rank>(&Query::default().newest(2), &["rank"]).await.unwrap();
+		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [2, 3]);
+	}
+
+	#[tokio::test]
 	async fn a_transaction_sees_its_own_writes_in_order_and_within_the_limit() {
 		let store = Store::memory();
 		let mut tx = store.begin().await.unwrap();
