@@ -1,4 +1,8 @@
-use super::{orders::step_of, runs::invalid, turn};
+use super::{
+	orders::{exit_description, step_of},
+	runs::invalid,
+	turn,
+};
 use crate::{
 	cx::{Cx, Reply, Who},
 	docs::*,
@@ -9,14 +13,14 @@ use guild_contract::{
 	common::{Actor, Assignee, Party, Timestamp},
 	contracts::*,
 	lifecycle::Status,
-	work::{Hold, Run, WaitFor},
+	work::{Hold, MAX_JSON_BYTES, Run, Submission, WaitFor},
 };
 use guild_contract_kit::{
 	kit::{Order, Outcome, What},
 	wire,
 };
-use serde_json::Value;
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn node_kind(step: StepKind) -> Option<NodeKind> {
 	Some(match step {
@@ -175,25 +179,37 @@ fn evidence(
 				.unwrap_or_default();
 			(NodeOutcome::Done, Evidence::Work { values, run_id, by })
 		}
-		What::Checked { passed, .. } => (
-			if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed },
-			Evidence::Check {
+		What::Checked { passed, .. } => {
+			let timed_out = values["timed_out"] == true;
+			let exit = values["exit_code"].as_u64()?;
+			let report = super::orders::report(values);
+			let reason = (step.report && !passed && report.is_none_or(|s| s.trim().is_empty())).then(|| {
+				if timed_out || exit != 0 {
+					format!("{} Reason: no report.", exit_description(timed_out, exit))
+				} else {
+					"no report".into()
+				}
+			});
+			let check = Evidence::Check {
 				command: step.run.clone()?,
 				argv_sha256: values["argv_sha256"].as_str().map(str::to_owned),
 				output_bytes: values["output_bytes"].as_u64(),
-				timed_out: values["timed_out"].as_bool().unwrap_or(false),
-				exit_code: values["exit_code"].as_u64()?.try_into().ok()?,
+				timed_out,
+				exit_code: exit.try_into().ok()?,
 				duration_ms: values["duration_ms"].as_u64()?,
 				output_sha256: values["output_sha256"].as_str()?.to_owned(),
 				commit: values["commit"].as_str().map(str::to_owned),
-				report: super::orders::report(values).map(str::to_owned),
+				report: report.map(str::to_owned),
+				reason,
 				passed: *passed,
 				run_id,
 				by,
-			},
-		),
+			};
+			(if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed }, check)
+		}
 		What::Reviewed { approved, .. } => {
-			let text = values["findings"].as_str().unwrap_or(&result?.summary);
+			let findings = values["findings"].as_str().filter(|text| !text.trim().is_empty());
+			let text = findings.unwrap_or(&result?.summary);
 			let mut chars = text.chars();
 			let findings = chars.by_ref().take(500).collect();
 			let cut = chars.next().is_some();
@@ -283,6 +299,132 @@ async fn visible_items(
 	Ok(items)
 }
 
+fn open_point(
+	what: Option<&What>,
+	saved: &OrderedStep,
+	item: &StoredItem,
+	step: &StepOutline,
+) -> Result<Option<Value>, Fault> {
+	let point = match what {
+		Some(What::Failed) | None => {
+			let reason = item.failure.as_ref().map_or_else(|| word(item.status), |f| f.message.clone());
+			json!({"reason":reason})
+		}
+		Some(What::Decided { choice, .. }) => {
+			let answer = step.options.get(choice.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
+			if step.release.as_ref() == Some(answer) {
+				return Ok(None);
+			}
+			json!({"reason":answer})
+		}
+		Some(what @ (What::Reviewed { approved: false, .. } | What::Checked { passed: false, .. })) => {
+			match evidence(what, saved, item, step, None).ok_or_else(invalid)?.1 {
+				Evidence::Review { findings, cut, .. } => {
+					json!({"reason":"changes requested","findings":findings,"cut":cut})
+				}
+				Evidence::Check { reason, report, timed_out, exit_code, .. } => {
+					let reason = reason.unwrap_or_else(|| exit_description(timed_out, exit_code.into()));
+					let mut point = json!({"reason":reason});
+					if let Some(report) = report {
+						point["report"] = json!(report);
+					}
+					point
+				}
+				_ => return Err(invalid()),
+			}
+		}
+		_ => return Ok(None),
+	};
+	Ok(Some(point))
+}
+
+pub(crate) async fn stopped_result(cx: &mut Cx<'_>, who: &Who, root: &StoredItem) -> Result<Option<Submission>, Fault> {
+	let doc: ContractRunDoc = cx.tx.get(&within(&root.workspace_id, &root.id)).await?.ok_or_else(invalid)?;
+	if doc.erased || doc.run.state != ContractRunState::Stopped {
+		return Ok(None);
+	}
+	let version = doc.version(cx).await?;
+	let outline = &version.version.outline;
+	if !doc.delegated(outline)? {
+		return Ok(None);
+	}
+	let items = visible_items(cx, who, &doc, |_| true).await?;
+	let (orders, events) = turn::prefix(&doc).ok_or_else(invalid)?;
+	let mut points = vec![];
+	let mut merges = vec![];
+	// Scan newest first, so an answered repeat replaces the previous
+	// finding and completed merges keep their own entries.
+	let mut seen = BTreeSet::new();
+	let mut released = BTreeSet::new();
+	// Leave room for the two arrays, partial flag and omitted count.
+	let mut budget = MAX_JSON_BYTES - 128;
+	let mut omitted = 0;
+	let prefix = format!("/v1/workspaces/{}", root.workspace_id);
+	for (&n, item) in items.iter().rev() {
+		let i = n as usize - 1;
+		let saved = &doc.steps[i];
+		let step = step_of(outline, orders.get(i).ok_or_else(invalid)?)?;
+		let item = &*item.item;
+		let what = events.iter().find(|e| e.order.0 == n).map(|e| &e.what);
+		let merged = matches!(what, Some(What::Worked { .. })) && super::in_phase(outline, step, "Merging");
+		if merged && let Some(subject) = &saved.subject {
+			released.insert(&subject.of);
+		}
+		if !merged && (!seen.insert(step.number) || saved.subject.as_ref().is_some_and(|s| released.contains(&s.of))) {
+			continue;
+		}
+		let mut point = if merged {
+			json!({})
+		} else if let Some(point) = open_point(what, saved, item, step)? {
+			point
+		} else {
+			continue;
+		};
+		point["step"] = json!(step.name);
+		point["order"] = json!(n);
+		point["key"] = json!(item.key);
+		point["work_item_id"] = json!(item.id);
+		point["item"] = json!(format!("{prefix}/work-items/{}", item.id));
+		if let Some(run) = &saved.run_id {
+			point["run_id"] = json!(run);
+			point["log"] = json!(format!("{prefix}/runs/{run}/log"));
+		}
+		let commit = if merged {
+			item.result.as_ref().and_then(|r| super::orders::revision(r, &step.gives).0)
+		} else {
+			saved
+				.subject
+				.as_ref()
+				.filter(|s| s.of.parse().is_ok_and(|q: u32| items.contains_key(&q)))
+				.and_then(|s| s.commit.as_deref())
+		};
+		if let Some(commit) = commit {
+			point["commit"] = json!(commit);
+		}
+		let size = point.to_string().len() + 1;
+		if size > budget {
+			omitted += 1;
+			continue;
+		}
+		budget -= size;
+		if merged {
+			merges.push(point);
+		} else {
+			points.push(point);
+		}
+	}
+	points.reverse();
+	merges.reverse();
+	let mut output = json!({"open_points":points,"merges":merges,"partial":items.len()!=doc.steps.len()});
+	if omitted > 0 {
+		output["omitted"] = json!(omitted);
+	}
+	Ok(Some(Submission {
+		summary: "The run stopped. See the open points and earlier merges.".into(),
+		output: Some(output),
+	}))
+}
+
 pub(super) async fn history_evidence(
 	cx: &mut Cx<'_>,
 	who: &Who,
@@ -360,9 +502,7 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		if let Some(id) = step.run_id.as_ref().or(item.item.run_id.as_ref()) {
 			runs.push(within(&workspace, id));
 		}
-		if let Some(ask) = &step.ask
-			&& item.item.status == Status::Completed
-		{
+		if let Some(ask) = &step.ask {
 			asks.push(within(&workspace, ask));
 		}
 	}
@@ -415,7 +555,13 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 				live(&mut current, saved, &item.item, held.as_deref(), cx.is_stopped());
 				// Work closes in workspace order, which may be ahead of the answer clock.
 				let answered_at = match &saved.ask {
-					Some(id) if item.item.status == Status::Completed => cx.ask(id).await?.ask.answered_at,
+					Some(id) => {
+						let ask = cx.ask(id).await?.ask;
+						if let guild_contract::ask::AskBody::Question { choices, .. } = ask.body {
+							current.options = choices;
+						}
+						ask.answered_at
+					}
 					_ => None,
 				};
 				if let Some(answer) = events.iter().find(|e| e.order.0 == number)

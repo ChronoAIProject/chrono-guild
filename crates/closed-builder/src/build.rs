@@ -169,7 +169,13 @@ pub async fn trial() -> Result<()> {
 }
 
 pub async fn measure() -> Result<()> {
-	for name in ["built-in/write-a-text", "supplier-invoice", "built-in/chrono-harness-engineering", "reviewed", "v2"] {
+	for name in [
+		"built-in/write-a-text",
+		"supplier-invoice",
+		"built-in/chrono-harness-engineering",
+		"reviewed",
+		"built-in/chrono-harness-engineering-v2",
+	] {
 		for repetition in 1..=5 {
 			let request = example(&format!("/examples/{name}"))?;
 			let start = Instant::now();

@@ -14127,6 +14127,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20000
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional feedback for the next plan. The exact choice stays in text.",
+                "maxLength": 2000
               }
             },
             "required": [
@@ -27293,6 +27301,13 @@
           "name": {
             "type": "string"
           },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Key of the preceding built-in version of this workflow."
+          },
           "version": {
             "$ref": "#/components/schemas/ContractVersion"
           }
@@ -28421,6 +28436,13 @@
                 ],
                 "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
                 "x-max-bytes": 2048
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why a required report check failed, including a timeout or nonzero exit when the report is missing."
               },
               "passed": {
                 "type": "boolean"

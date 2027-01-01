@@ -154,7 +154,7 @@ def serve(image, folder, options=OPTIONS):
 
 def examples(service):
     source = (TEXT / "contract.rs").read_text()
-    for path in (TEXT, Path("contracts/built-in/chrono-harness-engineering")):
+    for path in sorted(Path("contracts/built-in").iterdir()):
         line = service.build((path / "contract.rs").read_text(), "built", path)
         module = base64.b64decode(line["module"], validate=True)
         assert module == (path / "contract.wasm").read_bytes()

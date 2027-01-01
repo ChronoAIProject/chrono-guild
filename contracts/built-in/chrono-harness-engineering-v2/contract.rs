@@ -812,6 +812,16 @@ proof fn dependencies_ready(r: Trace, i: int, j: int)
 proof fn outline_inputs(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
 	ensures
+		i > 0 ==> {
+			let prev = (model().phase_number)(r.t[i - 1].state.phase);
+			let next = (model().phase_number)(r.t[i].state.phase);
+			prev == next || (model().follows)(prev, next)
+		},
+		r.t[i].state.phase is Draining ==> r.t[i].orders@.len() == 0,
+		r.t[i].orders@.len() > 0 && group(r.t[i].state.phase) is Some ==> {
+			let gate = group(r.t[i].state.phase)->0;
+			r.t[i].orders@.len() == (if gate.b.test is Some { 3int } else { 2int })
+		},
 		!decision_refused(decision_model(model(), reviewed_ids(), r, i), r, i) || stopped_turn(r.t[i]),
 		sent(r.t, i).len() >= i && i < sent(r.t, i + 1).len() <= i + 3,
 		sent(r.t, i).len() == 0 || !(sent(r.t, i).last() is End),
@@ -846,6 +856,10 @@ proof fn outline_inputs(r: Trace, i: int)
 	}
 }
 
+spec fn decision_or_end(p: Phase) -> bool {
+	p is Asking || terminal(p) || p is PlanDecision || p is Judging || p is RiskChecks || p is Deciding
+}
+
 proof fn outline_rules(r: Trace, i: int, m: Model)
 	requires history(model(), r), 0 <= i < r.t.len(),
 		m.phase_number == model().phase_number, m.follows == model().follows,
@@ -853,12 +867,34 @@ proof fn outline_rules(r: Trace, i: int, m: Model)
 		m.human == model().human,
 		forall|v: Step| (#[trigger] (m.release_choice)(v) == 0) <==> release_choice(v) == 0,
 		!decision_refused(m, r, i) || stopped_turn(r.t[i]),
+		!decision_or_end(r.t[i].state.phase),
 	ensures claim_outline(m, ids(), r, i),
 {
 	induct(r, i);
 	let t = r.t[i];
-	let p = r.e.take(i);
 	outline_inputs(r, i);
+	subjects(r, i);
+	match t.state.phase {
+		Phase::Checking(_) | Phase::Confirming(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
+		Phase::Reviewing(_) | Phase::Trying(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
+		_ => { assert(claim_outline(m, ids(), r, i)) by {}; },
+	}
+}
+
+pub proof fn outline(r: Trace, i: int)
+	requires history(model(), r), 0 <= i < r.t.len(),
+	ensures claim_reviewed_outline(model(), reviewed_ids(), r, i),
+{
+	outline_inputs(r, i);
+	let m = decision_model(model(), reviewed_ids(), r, i);
+	assert forall|v: Step| (#[trigger] (m.release_choice)(v) == 0) <==> release_choice(v) == 0 by {}
+	let t = r.t[i];
+	if !decision_or_end(t.state.phase) {
+		outline_rules(r, i, m);
+		return;
+	}
+	induct(r, i);
+	let p = r.e.take(i);
 	if i > 0 {
 		induct(r, i - 1);
 		subjects(r, i - 1);
@@ -876,23 +912,11 @@ proof fn outline_rules(r: Trace, i: int, m: Model)
 		}
 	}
 	match t.state.phase {
-		Phase::Checking(_) | Phase::Confirming(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		Phase::Reviewing(_) | Phase::Trying(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
 		Phase::PlanDecision(_) | Phase::Judging(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
 		Phase::RiskChecks(_) | Phase::Deciding(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
 		Phase::Asking => { assert(claim_outline(m, ids(), r, i)) by {}; },
 		_ => { assert(claim_outline(m, ids(), r, i)) by {}; },
 	}
-}
-
-pub proof fn outline(r: Trace, i: int)
-	requires history(model(), r), 0 <= i < r.t.len(),
-	ensures claim_reviewed_outline(model(), reviewed_ids(), r, i),
-{
-	outline_inputs(r, i);
-	let m = decision_model(model(), reviewed_ids(), r, i);
-	assert forall|v: Step| (#[trigger] (m.release_choice)(v) == 0) <==> release_choice(v) == 0 by {}
-	outline_rules(r, i, m);
 }
 
 spec fn certificates(r: Trace, i: int) -> bool {

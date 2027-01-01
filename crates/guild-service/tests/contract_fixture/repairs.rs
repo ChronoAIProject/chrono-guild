@@ -373,7 +373,7 @@ async fn leaving_cancels_the_question_without_an_answer_on_someone_elses_behalf(
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
 	p.remove_member(id, "bob").await?;
 	let former = client(&guild.url, "dev-person-bob");
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	let refused = former.answer_ask(id, ask, &answer, &random()).await.unwrap_err();
 	assert_eq!(refused.code(), Some(ErrorCode::NotFound));
 	assert_eq!(p.get_ask(id, ask).await?.state, AskState::Canceled);
@@ -779,15 +779,7 @@ async fn a_pass_with_nobody_to_ask_gives_one_unrouted_notice() -> Outcome {
 	let now = p.get_work_item(id, step.id.as_str()).await?;
 	assert_eq!(now.usage.runs_of_unknown_cost, Some(1));
 	assert_eq!(now.holds, [Hold::Unrouted]);
-	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
-	let key = format!("{id}/{}", step.id);
-	guild
-		.edit_due(("work_items", "i.wake"), &key, due, |doc| {
-			assert!(doc["wake_ms"].is_number());
-			doc["wake_ms"] = due.as_millisecond().into();
-			doc["offered_since_ms"] = 1.into();
-		})
-		.await?;
+	expire_unclaimed(&guild, &step).await?;
 	until("unrouted notice", 20, async || {
 		let events = p.list_events(id, &EventQuery { limit: Some(200), ..Default::default() }).await?;
 		let mut notices = events.items.iter().filter(|e| matches!(e.body, EventBody::WorkItemUnrouted(_)));

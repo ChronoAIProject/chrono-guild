@@ -137,6 +137,9 @@ impl Cx<'_> {
 		answer: Answer,
 		usage: Option<Usage>,
 	) -> Result<Ask, Fault> {
+		if matches!(answer, Answer::Question { note: Some(_), .. }) {
+			return Err(Fault::field("/answer/note", "only a request for another plan can carry feedback"));
+		}
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}

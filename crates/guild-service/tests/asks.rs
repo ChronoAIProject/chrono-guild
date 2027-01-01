@@ -38,7 +38,7 @@ fn question(to: Party) -> CreateAsk {
 }
 
 fn text(text: &str) -> AnswerAsk {
-	AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None }
+	AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None }
 }
 
 fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {

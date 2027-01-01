@@ -1320,7 +1320,7 @@ async fn a_leads_owner_can_leave_while_a_question_waits_for_somebody_else() -> O
 
 	assert_eq!(setup.role_of("bob").await?, None);
 	assert_eq!(ann.get_agent(id, &team.leader, &Default::default()).await?.state, AgentState::Archived);
-	let answer = AnswerAsk { answer: Answer::Question { text: "Go on".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Go on".into(), note: None }, usage: None };
 	for (ask, who, to) in [(first, "cat", cat), (second, "ann", setup.workspace.escalation_contact.clone())] {
 		let open = ann.get_ask(id, &ask).await?;
 		assert_eq!((open.state, open.to), (AskState::Open, Party::Member(to.clone())));

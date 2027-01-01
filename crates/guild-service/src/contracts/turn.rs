@@ -202,8 +202,10 @@ mod tests {
 	#[test]
 	fn only_the_plan_return_can_continue_without_release() {
 		use guild_contract_kit::state::{Payload, encode_state};
-		let mut outline: Outline =
-			serde_json::from_str(include_str!("../../../../contracts/builder/tests/reviewed/outline.json")).unwrap();
+		let mut outline: Outline = serde_json::from_str(include_str!(
+			"../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json"
+		))
+		.unwrap();
 		let q = OrderNo(1);
 		let orders = [
 			Order::Work { step: Step(1), role: Role(1), after: vec![] },
@@ -212,7 +214,11 @@ mod tests {
 		];
 		let accepts = |outline: &Outline, choice, phase, used, new| {
 			let events = [
-				Event { order: q, issued: 1, what: What::Worked { values: vec![] } },
+				Event {
+					order: q,
+					issued: 1,
+					what: What::Worked { values: outline.steps[0].gives.iter().map(|_| Val::Hidden).collect() },
+				},
 				Event { order: OrderNo(2), issued: 2, what: What::Reviewed { of: q, by: Who(2), approved: true } },
 				Event { order: OrderNo(3), issued: 3, what: What::Decided { choice, by: Who(3) } },
 			];

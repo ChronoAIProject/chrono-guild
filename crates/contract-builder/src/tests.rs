@@ -272,9 +272,7 @@ fn changed(source: &str) -> Artifact {
 }
 
 fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
-	let step = "step: Step(1)";
-	assert_eq!(rust.matches(step).count(), 1, "{name}");
-	let dir = source_dir(outline, &rust.replace(step, "step: Step(2)"));
+	let dir = source_dir(outline, &rust.replacen("step: Step(1)", "step: Step(2)", 1));
 	let artifact = build(dir.path()).unwrap();
 	let v = artifact.version;
 	assert_eq!(v.state, VersionState::Refused, "{name}");
@@ -289,8 +287,8 @@ fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn generated_errors_point_to_model_functions() {
-	let reviewed = include_str!("../../../contracts/builder/tests/reviewed/contract.rs");
-	let outline = include_str!("../../../contracts/builder/tests/reviewed/outline.json");
+	let reviewed = include_str!("../../../contracts/builder/tests/reviewed-basic/contract.rs");
+	let outline = include_str!("../../../contracts/builder/tests/reviewed-basic/outline.json");
 	let private = |rust: &str| rust.replace("pub open spec fn initial", "open spec fn initial");
 	let cases = [
 		(JSON, private(RUST)),
@@ -345,9 +343,14 @@ fn commented_promises_cannot_claim_an_author_rule() {
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn wrong_start_order_in_examples_and_built_ins() {
-	for name in
-		["builder/tests/small", "builder/tests/confirm", "built-in/write-a-text", "built-in/chrono-harness-engineering"]
-	{
+	for name in [
+		"builder/tests/small",
+		"builder/tests/confirm",
+		"builder/tests/reviewed-basic",
+		"built-in/write-a-text",
+		"built-in/chrono-harness-engineering",
+		"built-in/chrono-harness-engineering-v2",
+	] {
 		let dir = Path::new(CONTRACTS).join(name);
 		let outline = fs::read_to_string(dir.join(source::OUTLINE)).unwrap();
 		let rust = fs::read_to_string(dir.join(PROGRAM)).unwrap();

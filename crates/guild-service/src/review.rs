@@ -34,6 +34,8 @@ pub(crate) struct StepWorkers {
 	parts: BTreeMap<String, Party>,
 	assigned: BTreeMap<WorkItemId, Party>,
 	pub holder: Option<Party>,
+	/// Whoever reviews or has reviewed one of its parts on request, by the ask.
+	pub reviewers: BTreeMap<AskId, Party>,
 	busy: BTreeSet<String>,
 }
 
@@ -42,7 +44,7 @@ impl StepWorkers {
 		self.assigned.values().chain(self.parts.values())
 	}
 
-	fn busy(&self) -> BTreeSet<String> {
+	pub(crate) fn busy(&self) -> BTreeSet<String> {
 		let mut busy = self.busy.clone();
 		busy.extend(self.assigned.values().map(|p| party_id(p).to_owned()));
 		busy
@@ -409,7 +411,25 @@ impl Cx<'_> {
 					group.ran(who, step != &id);
 				}
 			}
-			let agents = workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder));
+			let parts = above.iter().filter(|(id, (step, _))| *id != step).map(|(id, _)| id.as_str());
+			let parts = parts.collect::<Vec<_>>();
+			if !parts.is_empty() {
+				let asks = Query::default().one_of("item", parts);
+				let reviewer = |doc: AskDoc| {
+					let ask = doc.ask;
+					let who = match (&ask.body, ask.state) {
+						(AskBody::Review { .. }, AskState::Open) => ask.to,
+						(AskBody::Review { .. }, AskState::Answered) => ask.answered_by?,
+						_ => return None,
+					};
+					Some((ask.work_item_id?, ask.id, who))
+				};
+				for (id, ask, who) in self.tx.sift(asks, reviewer).await? {
+					workers.entry(above[&id].0.clone()).or_default().reviewers.insert(ask, who);
+				}
+			}
+			let agents =
+				workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder).chain(g.reviewers.values()));
 			let keys = agents
 				.filter_map(|p| match p {
 					Party::Agent(id) => Some(within(&self.workspace_id(), id)),
@@ -428,6 +448,7 @@ impl Cx<'_> {
 		who: &Who,
 		originator: &MemberId,
 		review: &ReviewPolicy,
+		parent: Option<&WorkItemId>,
 		doc: Option<&ItemDoc>,
 		department: Option<&DepartmentId>,
 	) -> Result<(), Fault> {
@@ -446,6 +467,8 @@ impl Cx<'_> {
 			ReviewPolicy::Reviewer { reviewer } => reviewer,
 		};
 		self.check_party(who, originator, &assignee_of(reviewer), "/review/reviewer/id").await?;
+		let rules = boxed(|| self.part_review_exclusions(parent)).await?;
+		rules.check_part(self, reviewer, "/review/reviewer/id").await?;
 		if let Some(doc) = doc
 			&& self.busy_on(doc).await?.contains(party_id(reviewer))
 		{
@@ -530,6 +553,34 @@ impl Cx<'_> {
 		Ok(())
 	}
 
+	/// A review was given to somebody, moved, withdrawn or answered. One call can move several reviews of the same run, so the
+	/// next one has to see this.
+	pub async fn reviewer_changed(&mut self, doc: &ItemDoc, ask: &Ask) -> Result<(), Fault> {
+		let root = &doc.item.root_id;
+		if doc.item.depth < 2
+			|| !matches!(ask.body, AskBody::Review { .. })
+			|| !self.contract_workers.contains_key(root)
+		{
+			return Ok(());
+		}
+		let mut step = doc.item.parent_id.clone();
+		while let Some(id) = &step {
+			let above = self.item(id).await?.item;
+			if above.depth < 2 {
+				break;
+			}
+			step = above.parent_id.clone();
+		}
+		if let (Some(step), Some(tree)) = (step, self.contract_workers.get_mut(root)) {
+			let group = tree.entry(step).or_default();
+			match ask.state {
+				AskState::Canceled => group.reviewers.remove(&ask.id),
+				_ => group.reviewers.insert(ask.id.clone(), ask.to.clone()),
+			};
+		}
+		Ok(())
+	}
+
 	/// Refuses to give work to whoever did what it checks.
 	pub async fn did_not_do_it(&mut self, assignee: &Assignee, checked: Option<&WorkItemId>) -> Result<(), Fault> {
 		if !matches!(assignee, Assignee::Department { .. })
@@ -555,7 +606,9 @@ impl Cx<'_> {
 		if let Some(step) = step
 			&& let Some(party) = named(assignee)
 		{
-			boxed(|| self.check_part(&step, &party, field)).await?;
+			let item = self.item(&step).await?;
+			let rules = boxed(|| self.step_exclusions(&item)).await?;
+			rules.check_part(self, &party, field).await?;
 		}
 		Ok(())
 	}
@@ -610,9 +663,20 @@ impl Cx<'_> {
 		if let Some(why) = self.why_away_now(party).await? {
 			return Ok(Some(why));
 		}
+		if !self.independent_reviewer(doc, party).await? {
+			return Ok(Some(PassReason::NotIndependent));
+		}
 		let whole = self.whole(doc).await?;
 		let worked = self.workers(whole).await?.contains(party_id(party));
 		Ok(worked.then_some(PassReason::NotIndependent))
+	}
+
+	async fn independent_reviewer(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {
+		if doc.item.depth < 2 {
+			return Ok(true);
+		}
+		let rules = boxed(|| self.part_review_exclusions(doc.item.parent_id.as_ref())).await?;
+		rules.allows(self, party).await
 	}
 
 	/// Why this one can review nothing now. An agent whose runtime is away can still come back in time.
@@ -661,7 +725,7 @@ impl Cx<'_> {
 			(before.as_ref() != Some(party), load.get(party_id(party)).copied().unwrap_or_default())
 		});
 		for party in able {
-			if self.why_away_now(&party).await?.is_some() {
+			if self.why_away_now(&party).await?.is_some() || !self.independent_reviewer(doc, &party).await? {
 				continue;
 			}
 			if let Party::Agent(id) = &party
@@ -761,12 +825,15 @@ impl Cx<'_> {
 			return Err(Fault::field("/answer/feedback", "is required for `request_changes`"));
 		}
 		let whole = self.whole(doc).await?;
-		if self.workers(whole).await?.contains(party_id(&ask.ask.to)) {
+		if self.workers(whole).await?.contains(party_id(&ask.ask.to))
+			|| !self.independent_reviewer(doc, &ask.ask.to).await?
+		{
 			return Err(not_independent("You worked on this, so you cannot review it."));
 		}
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
+		self.reviewer_changed(doc, &ask.ask).await?;
 		match verdict {
 			Verdict::Approve => self.go(doc, Cause::Approve, None).await?,
 			Verdict::RequestChanges => {

@@ -57,29 +57,46 @@ struct BuiltIn {
 	module: &'static [u8],
 }
 
-fn built_in(key: &str, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
+fn built_in(key: &str, replaces: Option<&str>, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
 	let mut version: ContractVersion = serde_json::from_slice(record).ok()?;
 	if !runs::built(&version) || version.build.as_ref()?.module_sha256 != body_digest(module) {
 		return None;
 	}
 	graph::examples(&mut version);
-	let entry = BuiltInContract { key: key.into(), name: version.outline.name.clone(), version };
+	let entry = BuiltInContract {
+		key: key.into(),
+		name: version.outline.name.clone(),
+		replaces: replaces.map(str::to_owned),
+		version,
+	};
 	Some(BuiltIn { entry, module })
 }
 
-type Package = (&'static str, &'static [u8], &'static [u8]);
+type Package = (&'static str, Option<&'static str>, &'static [u8], &'static [u8]);
 const PACKAGES: &[Package] = include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
-	let catalog =
-		PACKAGES.iter().map(|&(key, record, module)| built_in(key, record, module).expect("invalid built-in contract"));
+	let catalog = PACKAGES.iter().map(|&(key, replaces, record, module)| {
+		built_in(key, replaces, record, module).expect("invalid built-in contract")
+	});
 	#[cfg(test)]
-	let catalog = catalog.chain(built_in("example", &tests::example(), tests::MODULE));
+	let catalog = catalog.chain(built_in("example", None, &tests::example(), tests::MODULE));
 	catalog.collect()
 });
 
-pub async fn list_built_in_contracts(_: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let mut items: Vec<_> = BUILT_INS.iter().map(|built| built.entry.clone()).collect();
+fn check_profile(cx: &Cx<'_>, outline: &Outline) -> Result<(), Fault> {
+	if outline.reviewed.is_some() && !cx.app.reviewed_contracts {
+		return Err(refuse(ErrorCode::InvalidState, "Reviewed contracts are switched off."));
+	}
+	Ok(())
+}
+
+pub async fn list_built_in_contracts(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
+	let mut items: Vec<_> = BUILT_INS
+		.iter()
+		.filter(|built| check_profile(cx, &built.entry.version.outline).is_ok())
+		.map(|built| built.entry.clone())
+		.collect();
 	for entry in &mut items {
 		entry.version.source = None;
 	}
@@ -208,6 +225,7 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 				.iter()
 				.find(|c| c.entry.key == built_in)
 				.ok_or_else(|| Fault::field("/built_in", "is not a built-in contract"))?;
+			check_profile(cx, &built.entry.version.outline)?;
 			let mut version = ContractVersion {
 				contract_id: Some(id.clone()),
 				number,
@@ -231,6 +249,7 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 				return Err(invalid());
 			}
 			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
+			check_profile(cx, &parsed)?;
 			Clean::default().name("/outline/name", &parsed.name)?;
 			for (i, step) in parsed.steps.iter().enumerate() {
 				Clean::default().name("/outline", &step.name)?;
@@ -352,6 +371,21 @@ fn fixed_reviewers<'a>(
 	Ok(fixed)
 }
 
+fn in_phase(outline: &Outline, step: &StepOutline, phase: &str) -> bool {
+	outline.states.iter().any(|state| state.steps.contains(&step.number) && outline.library_phase(state) == Some(phase))
+}
+
+fn binding(outline: &Outline, step: &StepOutline, assignee: &Assignee, field: &str) -> Result<(), Fault> {
+	if step.kind == StepKind::Decide && !matches!(assignee, Assignee::Member(_)) {
+		return Err(Fault::field(field, "choose a person to answer this question"));
+	}
+	if in_phase(outline, step, "Judging") && (step.kind != StepKind::Review || !matches!(assignee, Assignee::Agent(_)))
+	{
+		return Err(Fault::field(field, "choose one named agent to judge this result"));
+	}
+	Ok(())
+}
+
 async fn assignments(
 	cx: &mut Cx<'_>,
 	who: &Who,
@@ -360,6 +394,13 @@ async fn assignments(
 	roles: &BTreeMap<String, Assignee>,
 	checks: &BTreeMap<String, AgentId>,
 ) -> Result<(), Fault> {
+	if outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some()) {
+		for (i, step) in outline.steps.iter().enumerate() {
+			if in_phase(outline, step, "RiskChecks") && !step.report {
+				return Err(Fault::field(format!("/steps/{i}/report"), "a risk check needs a report"));
+			}
+		}
+	}
 	let mut owners = BTreeMap::new();
 	for role in &outline.roles {
 		let field = format!("/roles/{}", role.name);
@@ -372,8 +413,12 @@ async fn assignments(
 		}
 		let mut values = false;
 		for step in outline.steps.iter().filter(|s| s.role.as_ref() == Some(&role.name)) {
-			if step.kind == StepKind::Decide && !matches!(assignee, Assignee::Member(_)) {
-				return Err(Fault::field(field, "choose a person to answer this question"));
+			binding(outline, step, assignee, &field)?;
+			if in_phase(outline, step, "Judging")
+				&& let Assignee::Agent(id) = assignee
+				&& checks.values().any(|check| check == id)
+			{
+				return Err(independence_error(field, "choose a judge who runs none of the checks"));
 			}
 			values |= step.kind == StepKind::Review || guild_contract::values::requires_values(&step.gives);
 		}
@@ -523,9 +568,9 @@ mod tests {
 	#[test]
 	fn a_built_in_requires_the_matching_module() {
 		let record = example();
-		assert!(built_in("example", &record, MODULE).is_some());
-		assert!(built_in("example", &record, b"other").is_none());
-		assert!(built_in("example", b"{}", MODULE).is_none());
+		assert!(built_in("example", None, &record, MODULE).is_some());
+		assert!(built_in("example", None, &record, b"other").is_none());
+		assert!(built_in("example", None, b"{}", MODULE).is_none());
 	}
 
 	#[cfg(feature = "mock")]

@@ -35,9 +35,6 @@ COPY contracts/built-in /examples/built-in
 COPY contracts/examples/supplier-invoice /examples/supplier-invoice
 COPY contracts/builder/tests/reviewed /examples/reviewed
 COPY contracts/builder/tests/small /examples/small
-ADD --checksum=sha256:94f223db4431ebb797f97132f5504375e5e4a6f1447a9031824d19613d8b36a7 --chmod=444 https://raw.githubusercontent.com/ChronoAIProject/chrono-guild/036808cf174b41f4abf15453eff89d4a3b7cf94f/contracts/built-in/chrono-harness-engineering-v2/contract.rs /examples/v2/contract.rs
-ADD --checksum=sha256:2f6697b9c48271a74feb124da4ed69cf823cfd5d8e17c8897113131ad40c7c0c --chmod=444 https://raw.githubusercontent.com/ChronoAIProject/chrono-guild/036808cf174b41f4abf15453eff89d4a3b7cf94f/contracts/built-in/chrono-harness-engineering-v2/outline.json /examples/v2/outline.json
-RUN chmod 755 /examples/v2
 COPY --from=tools /builder /builder
 USER 56419:56419
 EXPOSE 8443 9090

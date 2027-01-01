@@ -605,7 +605,19 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 	r.stop(No);
 }
 
-const DECISIONS: &str = include_str!("../../../../contracts/builder/tests/reviewed/outline.json");
+const DECISIONS: &str = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json");
+
+#[test]
+fn delegated_decisions_require_both_risk_reports() {
+	for id in [10, 19] {
+		let mut outline = outline::parse(DECISIONS).unwrap();
+		let step = &mut outline.steps[id - 1];
+		assert!(step.report);
+		step.report = false;
+		let problem = outline::ids(&outline, &mut []).unwrap_err();
+		assert_eq!(problem.text, format!("RiskChecks step {id} needs a report"));
+	}
+}
 
 #[test]
 fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
@@ -621,11 +633,11 @@ fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 		("agents_decide", "goal", "required yes_no"),
 		("Plan again", "Build it", "different"),
 		("Plan again", "Missing", "option"),
-		(r#","delegate_input":"agents_decide""#, "", "together"),
-		(r#""steps":63"#, r#""steps":62"#, "63 steps"),
-		(r#""reader","breaker","merger""#, r#""reader","breaker""#, "list merger"),
-		(r#""run":"keeps_data""#, r#""run":"safe""#, "distinct command"),
-		(r#""role":"judge""#, r#""role":"approver""#, "agent"),
+		(r#", "delegate_input": "agents_decide""#, "", "together"),
+		(r#""steps": 63"#, r#""steps":62"#, "63 steps"),
+		(r#""reader", "breaker", "merger""#, r#""reader","breaker""#, "list merger"),
+		(r#""run": "keeps_data""#, r#""run":"safe""#, "distinct command"),
+		(r#""role": "judge""#, r#""role":"approver""#, "agent"),
 	] {
 		let json = DECISIONS.replacen(from, to, 1);
 		let problem = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
@@ -637,8 +649,32 @@ fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn reviewed_plan_and_risk_decisions() {
 	use Reply::*;
-	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
+	let rust = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.rs");
+	let dir = source_dir(DECISIONS, rust);
+	let (v, wasm) = built(build(dir.path()).unwrap());
+	assert!(
+		wasm == include_bytes!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.wasm").as_slice()
+	);
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven));
+	assert_eq!(v.examples.len(), 2);
+	for example in &v.examples {
+		let nodes = &example.graph.nodes;
+		let verdicts = nodes
+			.iter()
+			.filter(|n| n.kind == NodeKind::Review)
+			.map(|n| (n.step.unwrap(), n.outcome.unwrap()))
+			.collect::<Vec<_>>();
+		use NodeOutcome::{Approved, Changes};
+		match example.example {
+			ExampleKind::AllGood => assert_eq!(verdicts, [(2, Approved), (7, Approved), (8, Approved), (15, Approved)]),
+			ExampleKind::ChangesOnce => assert_eq!(
+				verdicts,
+				[(2, Approved), (7, Approved), (8, Changes), (7, Approved), (8, Approved), (15, Approved)]
+			),
+			_ => panic!(),
+		}
+		assert_eq!(nodes.last().unwrap().outcome, Some(NodeOutcome::Done));
+	}
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("62 answers and 63 orders.")));
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();

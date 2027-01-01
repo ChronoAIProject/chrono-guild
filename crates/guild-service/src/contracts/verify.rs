@@ -64,7 +64,10 @@ impl Replay {
 	}
 
 	fn end(&self, doc: &ContractRunDoc, body: &Value) -> bool {
-		if body["outcome"] != json!(doc.run.state) || doc.run.ended_at.is_none() {
+		if body["outcome"] != json!(doc.run.state)
+			|| doc.run.ended_at.is_none()
+			|| (doc.run.state == ContractRunState::Stopped && doc.adopted.is_some())
+		{
 			return false;
 		}
 		let Ok(ended) = serde_json::from_value::<ContractEnd>(body.clone()) else { return false };

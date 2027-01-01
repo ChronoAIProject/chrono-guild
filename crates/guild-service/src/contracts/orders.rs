@@ -45,8 +45,16 @@ fn expected(name: &str, kind: ValueType) -> ExpectedValue {
 	ExpectedValue { name: name.into(), kind, choices: vec![], required: true, description: String::new() }
 }
 
+fn last_plan<'a>(outline: &'a Outline, step: &StepOutline, rounds: guild_contract_kit::kit::Rounds) -> Option<&'a str> {
+	if rounds.used == rounds.limit && super::in_phase(outline, step, "PlanDecision") {
+		return outline.reviewed.as_ref()?.replan_choice.as_deref();
+	}
+	None
+}
+
 struct Child<'a> {
 	step: &'a StepOutline,
+	choices: Vec<String>,
 	wanted: CreateWorkItem,
 	subject: Option<NodeSubject>,
 }
@@ -59,7 +67,7 @@ fn subject(q: OrderNo, result: &Submission, expected: &[ExpectedValue]) -> Resul
 
 // Older outlines could declare more than one commit. The digest still
 // identifies the result, even if there is no single revision to check.
-fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
+pub(super) fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
 	let values = result.output.as_ref().and_then(|v| v.get("values"));
 	let mut ids =
 		expected.iter().filter(|e| e.kind == ValueType::Commit).filter_map(|e| values?.get(&e.name)?.as_str());
@@ -221,6 +229,11 @@ pub(super) fn report(values: &Value) -> Option<&str> {
 	values["report"].as_str().filter(|s| s.len() <= MAX_CHECK_REPORT_BYTES)
 }
 
+pub(super) fn exit_description(timed_out: bool, code: u64) -> String {
+	let timeout = if timed_out { "Timed out. " } else { "" };
+	format!("{timeout}Exit code {code}.")
+}
+
 impl ContractRunDoc {
 	pub(super) async fn result(&self, cx: &mut Cx<'_>, q: OrderNo) -> Result<(ItemDoc, NodeSubject), Fault> {
 		let saved = self.steps.get(q.0.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
@@ -299,6 +312,9 @@ impl ContractRunDoc {
 		let mut details = String::new();
 		let mut priority = String::new();
 		let mut wanted = item(&step.name);
+		if outline.reviewed.is_some() && matches!(step.kind, StepKind::Check | StepKind::Review) {
+			wanted.limits.max_attempts = Some(2);
+		}
 		wanted.parent_id = Some(root.item.id.clone());
 		wanted.project_id = root.item.project_id.clone();
 		wanted.priority = root.item.priority;
@@ -422,6 +438,7 @@ impl ContractRunDoc {
 			Some(name) => format!("/checks/{name}"),
 			None => format!("/roles/{}", step.role.as_ref().ok_or_else(invalid)?),
 		};
+		super::binding(outline, step, &assignee, &field)?;
 		if !self.events.is_empty() {
 			eligible(
 				cx,
@@ -449,11 +466,15 @@ impl ContractRunDoc {
 			Fault::Refused(r) => Fault::field(field, r.detail),
 			other => other,
 		})?;
-		Ok(Child { step, wanted, subject })
+		let mut choices = step.options.clone();
+		if let Some(choice) = last_plan(outline, step, turn.rounds) {
+			choices.retain(|v| v != choice);
+		}
+		Ok(Child { step, wanted, subject, choices })
 	}
 
 	async fn issue(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, child: Child<'_>) -> Result<(), Fault> {
-		let Child { step, wanted, subject } = child;
+		let Child { step, wanted, subject, choices } = child;
 		let mut created = boxed(|| cx.create(wanted, root.item.originator.clone(), Some(root), None, None)).await?;
 		root.note_child();
 		self.run.steps.ordered += 1;
@@ -469,8 +490,7 @@ impl ContractRunDoc {
 		});
 		let ask = if step.kind == StepKind::Decide {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
-			let body =
-				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
+			let body = AskBody::Question { text: created.item.goal.clone(), choices, closed: true };
 			Some(boxed(|| cx.put_ask(&mut created, Party::Member(id), body, None)).await?.id)
 		} else {
 			None

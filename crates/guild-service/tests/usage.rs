@@ -267,7 +267,8 @@ async fn a_work_item_says_how_many_of_its_runs_have_an_unknown_cost() -> Outcome
 		escalate_after_seconds: None,
 		extensions: Default::default(),
 	};
-	let answer = |spend| AnswerAsk { answer: Answer::Question { text: "So".into() }, usage: used(1, 1, spend) };
+	let answer =
+		|spend| AnswerAsk { answer: Answer::Question { text: "So".into(), note: None }, usage: used(1, 1, spend) };
 	let first = Party::Agent(office.agents[0].id.clone());
 	let asks = [
 		alice.create_ask(id, &own.id, &about(first.clone()), &random()).await?,
@@ -497,7 +498,8 @@ async fn answers_count_too_and_a_question_to_the_coordinator_is_in_no_root() -> 
 	let row = rows(alice, id, by(UsageBy::Agent)).await?[coordinator.as_str()];
 	assert_eq!((row.0, row.1), (3, 3), "its run and two asks, and nobody knows their cost");
 	for (ask, spend) in asks.iter().zip([5, 6]) {
-		let answer = AnswerAsk { answer: Answer::Question { text: "Well".into() }, usage: used(1, 1, spend) };
+		let answer =
+			AnswerAsk { answer: Answer::Question { text: "Well".into(), note: None }, usage: used(1, 1, spend) };
 		office.worker(0).answer_ask(id, &ask.id, &answer, &random()).await?;
 	}
 	assert_eq!(rows(alice, id, by(UsageBy::Agent)).await?[coordinator.as_str()], (3, 1, 2, 2, Some(11)));
@@ -526,7 +528,7 @@ async fn no_number_grows_beyond_what_every_reader_can_hold() -> Outcome {
 	};
 	let answered = async || {
 		let ask = alice.create_ask(id, &root.id, &asked, &random()).await?.id;
-		let answer = AnswerAsk { answer: Answer::Question { text: "So".into() }, usage: used(2, 1, 0) };
+		let answer = AnswerAsk { answer: Answer::Question { text: "So".into(), note: None }, usage: used(2, 1, 0) };
 		office.worker(0).answer_ask(id, &ask, &answer, &random()).await?;
 		let usage = alice.get_work_item(id, root.id.as_str()).await?.usage;
 		Outcome::Ok((usage.input_tokens, usage.output_tokens))

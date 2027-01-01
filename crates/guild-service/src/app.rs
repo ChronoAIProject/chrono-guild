@@ -44,6 +44,7 @@ pub struct App {
 	pub spend_reporters: BTreeSet<String>,
 	pub work_stats: bool,
 	pub contracts: bool,
+	pub reviewed_contracts: bool,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
 	/// Where the address of a caller stands in `X-Forwarded-For`, counted from the end. 0 is the connection's own.
@@ -120,6 +121,7 @@ impl App {
 			spend_reporters: BTreeSet::new(),
 			work_stats: false,
 			contracts: false,
+			reviewed_contracts: false,
 			identity_secret: None,
 			address_position: None,
 			push,

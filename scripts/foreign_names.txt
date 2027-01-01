@@ -1,7 +1,9 @@
+agents_decide
 all_unread_answers
 apiKeyHelper
 api_key
 api_key_id
+ask_before_merge
 at_once
 attempt_id
 auth_method
@@ -19,6 +21,7 @@ data_keys
 developer_app_ids
 duration_ms
 exit_code
+failed_before
 fetch_failed
 from_version
 github_issue
@@ -29,6 +32,7 @@ in_progress
 introspection_client_ids
 invalid_client
 keep_run
+keeps_data
 list_work
 macro_rules
 maxPoolSize
@@ -56,6 +60,7 @@ serde_json
 service_account
 service_id
 show_model
+show_plan
 sign_in_arguments
 skip_serializing_if
 snake_case

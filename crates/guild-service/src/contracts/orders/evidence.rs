@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use guild_contract::{common::Timestamp, ids::RunId, work::Run};
+use guild_contract::{ask::Answer, common::Timestamp, ids::RunId, work::Run};
 use guild_contract_kit::kit::{Event, What};
 
 use super::{super::turn, *};
@@ -14,6 +14,9 @@ pub(super) struct Notes {
 	pub run_id: Option<RunId>,
 	pub findings: Vec<Finding>,
 	pub earlier: Vec<String>,
+	/// Its text, its key and where a worker finds it.
+	pub plan: Option<(String, String, String)>,
+	show_reviews: bool,
 	decisions: Vec<String>,
 }
 
@@ -21,6 +24,7 @@ pub(super) struct Finding {
 	pub line: String,
 	pub text: String,
 	pub key: String,
+	pub source: String,
 	pub green: bool,
 	pub reported: bool,
 }
@@ -31,6 +35,9 @@ impl Notes {
 			details.push_str("\n\n");
 			details.push_str(decision);
 		}
+		if let Some((text, key, source)) = &self.plan {
+			details.push_str(&format!("\n\nAccepted plan ({key}):{}", goal::shorten(text, 2000, source)));
+		}
 		if !self.findings.is_empty() {
 			details.push_str("\n\nWhat was found about it:");
 		}
@@ -40,9 +47,9 @@ impl Notes {
 			if finding.reported {
 				details.push_str("\nReport:");
 				details.push_str(&finding.text);
-			} else if !finding.green && !finding.text.is_empty() {
+			} else if (!finding.green || self.show_reviews) && !finding.text.is_empty() {
 				details.push_str("\nFindings:");
-				details.push_str(&goal::shorten(&finding.text, 500, &finding.key));
+				details.push_str(&goal::shorten(&finding.text, 500, &finding.source));
 			}
 		}
 	}
@@ -78,25 +85,22 @@ fn finding(
 		let values = result.output.as_ref().and_then(|o| o.get("values"));
 		if step.kind == StepKind::Check
 			&& let Some(values) = values
+			&& let Some(exit) = values["exit_code"].as_u64()
 		{
-			if values["timed_out"] == true {
-				line.push_str(" Timed out.");
-			}
-			if let Some(exit) = values["exit_code"].as_u64() {
-				line.push_str(&format!(" Exit code {exit}."));
-			}
+			line.push(' ');
+			line.push_str(&exit_description(values["timed_out"] == true, exit));
 		}
 		let report = values.filter(|_| step.kind == StepKind::Check).and_then(report).filter(|s| !s.trim().is_empty());
 		reported = report.is_some();
 		if step.report && !reported {
-			line.push_str(" No nonblank report.");
+			line.push_str(" Reason: no report.");
 		}
 		let findings = values.and_then(|v| v["findings"].as_str()).filter(|s| !s.is_empty());
 		goal::quote(report.or(findings).unwrap_or(&result.summary))
 	} else {
 		String::new()
 	};
-	Ok(Finding { line, text, key, green, reported })
+	Ok(Finding { line, text, key, source: goal::source(item), green, reported })
 }
 
 fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &NodeSubject) -> Result<String, Fault> {
@@ -116,7 +120,7 @@ fn vote_input(outline: &Outline) -> &str {
 }
 
 fn phase(outline: &Outline, number: u32) -> Option<&str> {
-	outline.states.iter().find(|s| s.number == number)?.library_phase()
+	outline.library_phase(outline.states.iter().find(|s| s.number == number)?)
 }
 
 // A merge can depend on the work alone, even when a separate order
@@ -167,6 +171,25 @@ fn ancestors(orders: &[Order], target: usize) -> Result<BTreeMap<usize, BTreeSet
 	Ok(rounds)
 }
 
+fn returned_plans(outline: &Outline, orders: &[Order], events: &[Event]) -> BTreeMap<usize, usize> {
+	let mut returned = BTreeMap::new();
+	let Some(choice) = outline.reviewed.as_ref().and_then(|r| r.replan_choice.as_deref()) else { return returned };
+	for event in events {
+		let What::Decided { choice: selected, .. } = event.what else { continue };
+		let Some(index) = event.order.0.checked_sub(1).map(|n| n as usize) else { continue };
+		let Some(order @ Order::Decide { of, .. }) = orders.get(index) else { continue };
+		if let Ok(step) = step_of(outline, order)
+			&& super::super::in_phase(outline, step, "PlanDecision")
+			&& let Some(answer) = selected.checked_sub(1)
+			&& step.options.get(answer as usize).is_some_and(|s| s == choice)
+			&& let Some(plan) = of.0.checked_sub(1)
+		{
+			returned.insert(plan as usize, index);
+		}
+	}
+	returned
+}
+
 // The stored goal already names some answers. Only the others need
 // fields at claim, but all their keys must open the same results.
 struct Sources<'a> {
@@ -192,7 +215,7 @@ impl ContractRunDoc {
 		events: impl Iterator<Item = &'a Event>,
 		subject: &NodeSubject,
 		kind: StepKind,
-		merging: bool,
+		stage: Option<&str>,
 	) -> Result<Vec<&'a Event>, Fault> {
 		let mut answers = vec![];
 		for event in events {
@@ -202,13 +225,17 @@ impl ContractRunDoc {
 			}
 			match orders.get(i).ok_or_else(invalid)? {
 				Order::Check { .. } => {}
-				Order::Review { .. } if matches!(kind, StepKind::Work | StepKind::Decide) => {}
+				Order::Review { .. }
+					if matches!(kind, StepKind::Work | StepKind::Decide) || stage == Some("Judging") => {}
 				Order::Decide { .. } if kind == StepKind::Work && matches!(event.what, What::Decided { .. }) => {}
 				_ => continue,
 			}
 			answers.push(event);
 		}
-		if kind == StepKind::Work && !merging && !answers.iter().any(|e| matches!(e.what, What::Decided { .. })) {
+		if kind == StepKind::Work
+			&& stage != Some("Merging")
+			&& !answers.iter().any(|e| matches!(e.what, What::Decided { .. }))
+		{
 			answers.clear();
 		}
 		Ok(answers)
@@ -227,9 +254,41 @@ impl ContractRunDoc {
 		let original = self.steps.get(target).ok_or_else(invalid)?;
 		let question = next.kind == StepKind::Decide;
 		let work = next.kind == StepKind::Work;
-		let mut notes = Notes::default();
-		let merging = self.run.ordered_in.and_then(|p| phase(outline, p)) == Some("Merging");
-		let answers = self.answers_about(&orders, events.iter(), subject, next.kind, merging)?;
+		let stage = self.run.ordered_in.and_then(|p| phase(outline, p));
+		let merging = stage == Some("Merging");
+		let extended = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
+		let mut notes = Notes { show_reviews: extended && (merging || stage == Some("Judging")), ..Notes::default() };
+		let returned = returned_plans(outline, &orders, &events);
+		if matches!(stage, Some("Planning" | "Challenging")) && !returned.is_empty() {
+			let earlier = ancestors(&orders, target)?;
+			for (plan, answer) in &returned {
+				if *plan != target && !earlier.contains_key(plan) {
+					continue;
+				}
+				let saved = self.steps.get(*answer).ok_or_else(invalid)?;
+				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
+				if let Some(Answer::Question { text, note }) = ask.answer {
+					notes.decisions.push(format!("A person chose {text:?} for the previous plan."));
+					if let Some(feedback) = note {
+						notes.decisions.push(format!("Feedback for the new plan:{}", goal::quote(&feedback)));
+					}
+				}
+			}
+		}
+		if extended
+			&& (question || stage == Some("Judging"))
+			&& phase(outline, original.phase) != Some("Planning")
+			&& let Some(&i) = ancestors(&orders, target)?
+				.keys()
+				.rev()
+				.find(|&&i| phase(outline, self.steps[i].phase) == Some("Planning") && !returned.contains_key(&i))
+		{
+			let plan = cx.item(&self.steps[i].item).await?;
+			if let Some(result) = completed(&plan.item) {
+				notes.plan = Some((goal::quote(&result.summary), plan.item.key.clone(), goal::source(&plan.item)));
+			}
+		}
+		let answers = self.answers_about(&orders, events.iter(), subject, next.kind, stage)?;
 		let mut parties: Vec<_> =
 			answers.iter().filter_map(|e| self.steps[e.order.0 as usize - 1].by.clone()).collect();
 		if question && let Some(by) = &original.by {
@@ -248,21 +307,33 @@ impl ContractRunDoc {
 			.filter(|s| s.ask.is_none())
 			.map(|s| within(&self.workspace_id, &s.item));
 		cx.tx.load::<ItemDoc>(keys.collect::<Vec<_>>()).await?;
-		let mut safety = None;
+		let mut safety = BTreeMap::new();
 		for event in answers {
 			let i = event.order.0 as usize - 1;
 			let (saved, step, what) = (&self.steps[i], step_of(outline, &orders[i])?, &event.what);
 			let by = name(saved);
 			if let What::Decided { choice, .. } = what {
+				if stage == Some("Planning") && returned.contains_key(&target) {
+					continue;
+				}
 				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
 				let at = ask.answered_at.ok_or_else(invalid)?;
 				let by = by.ok_or_else(invalid)?;
 				notes.decisions.push(decision(step, *choice, &by, at, subject)?);
 			} else {
 				let item = cx.item(&saved.item).await?;
-				if phase(outline, saved.phase) == Some("Weighing") && matches!(what, What::Checked { passed: true, .. })
-				{
-					safety = step.run.as_deref();
+				match (phase(outline, saved.phase), what) {
+					(Some("Weighing" | "RiskChecks"), What::Checked { passed: true, .. }) => {
+						safety.insert(step.number, step.run.as_deref().ok_or_else(invalid)?);
+					}
+					(Some("Judging"), What::Reviewed { approved: true, .. }) if merging => {
+						let judge = by.as_deref().ok_or_else(invalid)?;
+						let commit = subject.commit.as_deref().ok_or_else(invalid)?;
+						notes
+							.decisions
+							.push(format!("Approved by {judge}, the judge, for exactly this commit: {commit}."));
+					}
+					_ => {}
 				}
 				notes.findings.push(finding(step, what, &item.item, by.as_deref(), saved.run_id.as_ref())?);
 			}
@@ -274,9 +345,10 @@ impl ContractRunDoc {
 			&& self.run.steps.open == 0
 			&& needs[vote] == false
 			&& merging
-			&& let Some(check) = safety
+			&& safety.len() == if extended { 2 } else { 1 }
 			&& notes.findings.iter().all(|f| f.green)
 		{
+			let check = safety.into_values().collect::<Vec<_>>().join(" and ");
 			notes.decisions.push(format!(
 				"No person has to approve: {check} passed for this commit, and the run was started with {vote} = no."
 			));
@@ -332,6 +404,7 @@ impl ContractRunDoc {
 			_ => return Ok(Sources { results, answers, in_goal: vec![] }),
 		};
 		let earlier = ancestors(orders, target)?;
+		let returned = returned_plans(outline, orders, events);
 		match order {
 			Order::Review { step, of, .. } => {
 				results.insert(target, "Result under review");
@@ -340,7 +413,7 @@ impl ContractRunDoc {
 						&& matches!(&orders[event.order.0 as usize - 1], Order::Check { of: q, .. } if q == of)
 				}));
 				let reviews = events.iter().filter(|event| {
-					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)))
+					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)) && !returned.contains_key(&(q.0 as usize - 1)))
 						&& matches!(&orders[event.order.0 as usize - 1], Order::Review { step: old, .. } if old == step)
 				});
 				// Events are in answer order. A tie goes to the last review.
@@ -377,23 +450,28 @@ impl ContractRunDoc {
 			}
 			_ => unreachable!(),
 		}
+		let mut in_goal = vec![];
 		if !results.is_empty()
 			&& let Some(&plan) = earlier.keys().rev().find(|&&i| {
 				phase(outline, self.steps[i].phase) == Some("Planning")
+					&& !returned.contains_key(&i)
 					&& !events
 						.iter()
 						.any(|e| matches!(e.what, What::Reviewed { of, approved: false, .. } if of.0 as usize == i + 1))
 			}) {
-			results.insert(plan, "Plan");
+			if stage == Some("Judging") {
+				in_goal.push(plan);
+			} else {
+				results.insert(plan, "Plan");
+			}
 		}
 		results.retain(|&i, _| {
 			events.iter().any(|e| e.order.0 as usize == i + 1 && matches!(e.what, What::Worked { .. }))
 		});
-		let mut in_goal = vec![];
 		if let Some(subject) = subject {
 			let prior = events.iter().filter(|e| e.issued as usize <= index);
 			let kind = step_of(outline, order)?.kind;
-			for answer in self.answers_about(orders, prior, subject, kind, stage == Some("Merging"))? {
+			for answer in self.answers_about(orders, prior, subject, kind, stage)? {
 				if !matches!(answer.what, What::Decided { .. }) && !answers.contains(&answer) {
 					in_goal.push(answer.order.0 as usize - 1);
 				}
@@ -462,7 +540,8 @@ impl Cx<'_> {
 		self.tx.load::<ItemDoc>(keys).await?;
 		let mut references = vec![];
 		for i in in_goal {
-			references.push(self.item(&doc.steps[i].item).await?.item.key.clone());
+			let prior = &self.item(&doc.steps[i].item).await?.item;
+			references.push((prior.key.clone(), goal::source(prior)));
 		}
 		let parties: Vec<_> = answers.iter().filter_map(|e| doc.steps[e.order.0 as usize - 1].by.clone()).collect();
 		let names = names(self, &parties).await?;
@@ -482,14 +561,22 @@ impl Cx<'_> {
 			let step = step_of(outline, &orders[i])?;
 			let mut found = finding(step, &event.what, &prior.item, by, saved.run_id.as_ref())?;
 			if link.kind == StepKind::Review && step.kind == StepKind::Review {
-				found.line.insert_str(0, "\nConfirm the difference from the earlier review without starting again.\n");
+				// A new plan replaces the earlier one. A repair changes the same work.
+				let scope = if super::super::in_phase(outline, step, "Challenging") {
+					"\nThis was found about an earlier plan. Yours is a new plan, so check all of it.\n"
+				} else {
+					"\nConfirm the difference from the earlier review without starting again.\n"
+				};
+				found.line.insert_str(0, scope);
 				if let Some(commit) = saved.subject.as_ref().and_then(|s| s.commit.as_deref()) {
 					found.line.push_str(&format!(" Previous commit {commit}."));
 				}
 			}
-			fields.push(goal::finding_field(found));
+			let source = std::mem::take(&mut found.source);
+			fields.push(goal::finding_field(found, source));
 		}
-		goal::supplement(&mut item.goal, &item.key, fields, references);
+		let own = goal::source(item);
+		goal::supplement(&mut item.goal, &own, fields, references);
 		Ok(())
 	}
 }

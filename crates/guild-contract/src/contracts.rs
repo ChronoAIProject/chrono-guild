@@ -46,6 +46,9 @@ pub struct Contract {
 pub struct BuiltInContract {
 	pub key: String,
 	pub name: String,
+	/// Key of the preceding built-in version of this workflow.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub replaces: Option<String>,
 	pub version: ContractVersion,
 }
 
@@ -646,6 +649,9 @@ pub enum Evidence {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
 		report: Option<String>,
+		/// Why a required report check failed, including a timeout or nonzero exit when the report is missing.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		run_id: Option<RunId>,

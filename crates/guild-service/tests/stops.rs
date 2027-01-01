@@ -100,7 +100,7 @@ fn question(to: Party, seconds: Option<u32>) -> CreateAsk {
 }
 
 fn text(text: &str) -> AnswerAsk {
-	AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None }
+	AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None }
 }
 
 /// Everything that happened, in order.

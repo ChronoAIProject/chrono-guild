@@ -119,7 +119,7 @@ The lemmas `spend::a_report_counts_once` and `trace::once` use the specification
 Changing `>` to `>=` in `wire::read_u32` still passed because the promise only describes a successful decode.
 
 The [builder tests](../crates/contract-builder/src/tests.rs) change the first order from step 1 to step 2
-in copies of the small and confirmation examples, both phase sets and both built-in contracts.
+in copies of the small, confirmation and basic reviewed examples, both phase sets and all three built-in contracts.
 Each must fail a postcondition and produce neither a proven record nor a module.
 
 In a scratch copy, break the Rust body while keeping the contract. Run the same check.
@@ -134,7 +134,7 @@ scripts/verify.sh --install-verus target/contract-tools
 VERUS="$PWD/target/contract-tools/tools/verus" python3 scripts/check_reviewed.py
 ```
 
-For each mistake the script changes the executable body. The builder must reject it
+The script checks eight mistakes in the [basic profile](../contracts/builder/tests/reviewed-basic/contract.rs) and twelve in [version 2](../contracts/built-in/chrono-harness-engineering-v2/contract.rs). Each mistake changes the executable body. The builder must reject it
 at exactly one transition postcondition and produce no module or build record.
 The script then passes the corresponding bad [history](../crates/guild-contract-kit/tests/proofs/claims.rs)
 to the named predicate in place of the good one. Only that postcondition may fail.
@@ -148,17 +148,17 @@ The linked files above list the exact edits, including checks that go beyond the
 
 | Rule | Change to the Rust body | What caught it |
 | --- | --- | --- |
-| `// promise outline` | Jump from Building to Reviewing | `reacts()` and `claim_outline()` |
-| `// promise plan_accepted` | Build on a refusal | `challenge_answer()` and `claim_reviewed_plan_accepted()` |
-| `// promise all_required` | Merge on a negative safety check without a vote | `reacts()` and `claim_reviewed_all_required()` |
-| `// promise repairs` | Drop the last issued dependency | `check_response()` and `claim_reviewed_repairs()` |
-| `// promise on_red` | Spend a repair when a check could not run | `check_response()` and `claim_reviewed_on_red()` |
-| `// promise confirmed` | Use an earlier result for the trial after a repair | `check_response()` and `claim_reviewed_confirmed()` |
+| `// promise outline` | Jump from Building to Reviewing | `reacts()` and `claim_outline()` or `claim_reviewed_outline()` |
+| `// promise plan_accepted` | Build on a refused challenge in the basic profile | `challenge_answer()` and `claim_reviewed_plan_accepted()` |
+| `// promise all_required` | Merge on a negative safety check without a vote in the basic profile | `reacts()` and `claim_reviewed_all_required()` |
+| `// promise repairs` | Drop the last issued dependency | `check_response()` or `check_group_response()`, and `claim_reviewed_repairs()` |
+| `// promise on_red` | Spend a repair when a check could not run | `check_response()` or `check_group_response()`, and `claim_reviewed_on_red()` |
+| `// promise confirmed` | Use an earlier result for the trial after a repair | `check_response()` or `check_group_response()`, and `claim_reviewed_confirmed()` |
 | `// promise frontier` | Enter Planning without issuing its order | `one()` and `claim_frontier()` |
-| `// promise progress` | Replan without charging a round | `challenge_answer()` and `claim_reviewed_progress()` |
-| Reviewed decisions | Request judgment on a prior result, with delegation off, after a negative or unavailable data check, or before both answers arrive | `risk_response()` and `claim_reviewed_all_required()` |
-| Reviewed decisions | Build after Stop | `decision_answer()` and `claim_reviewed_plan_accepted()` |
-| Reviewed decisions | Return a plan without spending a replan | `decision_answer()` and `claim_reviewed_progress()` |
+| `// promise progress` | Replan without charging a round in the basic profile | `challenge_answer()` and `claim_reviewed_progress()` |
+| `// promise all_required` in version 2 | Accept a judge's approval of a prior result, with delegation off, after a negative or unavailable data check, or before both answers arrive | `risk_response()` and `claim_reviewed_all_required()` |
+| `// promise plan_accepted` in version 2 | Build after Stop | `decision_answer()` and `claim_reviewed_plan_accepted()` |
+| `// promise progress` in version 2 | Return a plan without spending a replan | `decision_answer()` and `claim_reviewed_progress()` |
 | Gate | Count two reviews by the same reviewer in `opens` (**Auto**), or accept a review of another subject in `mark` | The promise of each function |
 | Rounds | Grant a round at the limit | The promise of `try_round()` and possible overflow |
 | `kit::gate_law` | Remove the reviewer comparison from `ready` | The open gate can lack distinct approvals |

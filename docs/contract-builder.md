@@ -215,7 +215,9 @@ an escalation and an end can use all 39.
 
 ## Review the plan before starting work
 
-For the [basic reviewed plan](../contracts/builder/tests/reviewed-basic/outline.json), set
+For a complete example see [Chrono Harness Engineering version 2](contracts/chrono-harness-engineering.md).
+Use the [basic reviewed outline](../contracts/builder/tests/reviewed-basic/outline.json) and its
+[program](../contracts/builder/tests/reviewed-basic/contract.rs) together. Set
 `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
 The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
 keeps the original phase names, gate meanings and library promises.
@@ -223,8 +225,8 @@ keeps the original phase names, gate meanings and library promises.
 Build, Repair and Merge each need a required `commit` output. Checks, approvals and the trial are promised for
 exactly that commit, so the builder refuses an outline without it.
 
-For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/builder/tests/reviewed/outline.json)
-and its [program](../contracts/builder/tests/reviewed/contract.rs). Add all three bindings to `reviewed` together.
+For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/built-in/chrono-harness-engineering-v2/outline.json)
+and its [program](../contracts/built-in/chrono-harness-engineering-v2/contract.rs). Add all three bindings to `reviewed` together.
 
 ```json
 {
@@ -249,7 +251,7 @@ and each check a different command. Omit `role` on checks. The two review roles 
 | Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
 | Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to RiskChecks in the extended profile or Weighing in the basic profile. |
 | Weighing and Deciding | With Weighing, a safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
-| RiskChecks | Order safety first, then the data check, for the same result in one batch. Wait for both answers in either order. For this pair a failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. The builder tells the two apart only by this order, so check it when you review an outline. |
+| RiskChecks | Order safety first, then the data check, for the same result in one batch. The builder requires `"report": true` on both steps and tells them apart by their order. Wait for both answers in either order. A failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. |
 | Judging | With a data pass and a safety nonpass, request a vote unless delegation is on. With delegation, only an approval by the judge for this result permits a merge. Refusal or failure stops the run. Exclude the planner, builders, repairers, reviewers and merger in the judge’s `never`. |
 | Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
 | Draining and Asking | Outside RiskChecks, a failed check or review waits for outstanding siblings. When stuck, stop directly with delegation or ask a person who takes over. Every handoff answer stops the run. |
@@ -270,9 +272,9 @@ A negative trial links only the second result and the trial.
 
 The basic budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders.
 The extended budget is `3 * (1 + replans) + 13 * (1 + repairs) + 2`.
-With two replans and three repairs, the extended fixture allows 62 answers and 63 orders
+With two replans and three repairs, the built-in workflow allows 62 answers and 63 orders
 including the handoff and End. Delegation removes the handoff, leaving at most 61 answers
-and 62 orders. Both profiles allow three outstanding orders. The extended fixture sets a seven-day deadline.
+and 62 orders. Both profiles allow three outstanding orders. The built-in workflow sets a seven-day deadline.
 Use `// promise outline` and `// promise frontier` as before.
 The other six library promises have their own predicates.
 Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder
@@ -414,7 +416,9 @@ Going over budget refuses the build. The builder can repeat the call once at the
 engine ceiling to report its cost. It discards the result.
 Answers follow issue order. Work supplies sample values, checks pass, reviews approve
 and decisions choose the release option or the first option when all answers stop.
-The second run asks for changes on the first review. The host checks each answer
+In the second run, the first review asks for changes. With `reviewed`, the challenger
+accepts the plan and the second reviewer in Reviewing asks for changes once.
+Both reviewers then approve the repaired result. The host checks each answer
 against the history model before calling `next`. It also tries the all-good run with all
 yes-or-no inputs false. A failure refuses the build. This extra graph is never stored.
 A contract without a review gets one graph. Examples exercise particular histories.
@@ -446,7 +450,9 @@ publication and build times, then compares the module and the whole record byte 
    For example, run `scripts/build-builtin.sh write-a-text`. Include the generated
    [contract.wasm](../contracts/built-in/write-a-text/contract.wasm) and
    [version.json](../contracts/built-in/write-a-text/version.json) beside the sources.
-   Keep only these four files.
+   Keep only these four files. If this key follows another one, set its
+   `replaces` entry in the [catalog build script](../crates/guild-service/build.rs).
+   The earlier key must still exist.
 4. Follow [write_a_text.rs](../crates/contract-builder/tests/write_a_text.rs).
    Run the module in the engine, validate answers and turns, check state payloads,
    and cover success, failure and limits. Add one change that breaks each proof.

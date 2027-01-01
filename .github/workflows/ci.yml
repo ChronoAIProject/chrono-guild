@@ -385,8 +385,8 @@ jobs:
         with:
           pattern: builder-*
       - run: |
-          for workflow in write-a-text chrono-harness-engineering; do
-            cmp "builder-amd64/$workflow.wasm" "builder-arm64/$workflow.wasm"
+          for module in builder-amd64/*.wasm; do
+            cmp "$module" "builder-arm64/${module##*/}"
           done
 
   publish-image:
