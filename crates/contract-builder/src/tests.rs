@@ -245,7 +245,9 @@ fn same_source_same_module_and_two_real_runs() {
 	invalid.roles[1].never.push("reader".into());
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
-	let err = examples::examples(&invalid, &v.hash, &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&invalid, &v.hash, &engine, &module) else {
+		panic!("expected example refusal")
+	};
 	assert!(err.text.contains("example answer"), "{err:?}");
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
 	assert_eq!(v.examples.len(), 2);
@@ -522,7 +524,9 @@ fn examples_check_state_and_step_limits() {
 		(r#""steps":3"#, r#""steps":2"#, "step limit"),
 	] {
 		let o = outline::parse(&JSON.replace(from, to)).unwrap();
-		let err = examples::examples(&o, &v.hash, &engine, &module).unwrap_err();
+		let Err(BuildError::Refused(err)) = examples::examples(&o, &v.hash, &engine, &module) else {
+			panic!("expected example refusal")
+		};
 		assert!(err.text.contains(expected), "{err:?}");
 	}
 }
@@ -563,7 +567,9 @@ fn example_reports_the_cost_of_an_over_budget_call() {
 	let run = engine.call(&module, Export::Start, &input, Limits::CONTRACT).unwrap();
 	assert_eq!(guild_contract_kit::FUEL_PER_CALL, 25_000_000);
 	assert!(run.steps > guild_contract_kit::FUEL_PER_CALL);
-	let err = examples::examples(&outline::parse(JSON).unwrap(), "", &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&outline::parse(JSON).unwrap(), "", &engine, &module) else {
+		panic!("expected example refusal")
+	};
 	assert!(
 		err.text.contains("all_good") && err.text.contains(&run.steps.to_string()) && err.text.contains("25000000"),
 		"{err:?}"
@@ -1095,7 +1101,10 @@ fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
 	// Bypass the proof to exercise the example host's own transition check.
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
-	let err = examples::examples(&outline::parse(&json).unwrap(), &v.hash, &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&outline::parse(&json).unwrap(), &v.hash, &engine, &module)
+	else {
+		panic!("expected example refusal")
+	};
 	assert!(err.text.contains("draft false") && err.text.contains("changed state"), "{err:?}");
 	assert_eq!(v.examples.len(), 2);
 	assert!(v.examples.iter().all(|e| e.needs["draft"] == true));

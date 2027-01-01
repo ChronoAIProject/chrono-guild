@@ -187,7 +187,10 @@ fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 }
 
 fn engine_error(context: &str, error: program_engine::Error) -> BuildError {
-	problem(PROGRAM, 1, 1, format!("{context}: {error}")).into()
+	match error {
+		program_engine::Error::HostMemory => io::Error::other(error).into(),
+		_ => problem(PROGRAM, 1, 1, format!("{context}: {error}")).into(),
+	}
 }
 
 fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
@@ -285,9 +288,8 @@ pub proof fn check_{id}(r: Trace, i: int)
 		}
 		error
 	})?;
-	let error = |e| engine_error("module rejected by the engine", e);
 	let engine = Engine::new().map_err(io::Error::other)?;
-	let loaded = engine.load(&module).map_err(error)?;
+	let loaded = engine.load(&module).map_err(|e| engine_error("module rejected by the engine", e))?;
 	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;
 	let identity = tools::identity(&files, &adapter);
 	v.build = Some(BuildRecord {

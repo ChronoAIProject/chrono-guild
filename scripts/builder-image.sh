@@ -9,7 +9,7 @@ else
     docker build -f Dockerfile.builder --build-arg "GUILD_COMMIT=$commit" -t "$image" .
 fi
 case $(docker image inspect -f '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image") in
-    "linux/arm64 65532:65532"|"linux/amd64 65532:65532") ;;
+    "linux/arm64 56419:56419"|"linux/amd64 56419:56419") ;;
     *) echo "unexpected builder platform or user" >&2; exit 1 ;;
 esac
 docker run --rm --network none --read-only --cap-drop ALL --entrypoint sh "$image" -ec '

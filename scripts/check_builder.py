@@ -17,8 +17,9 @@ import time
 from builder_cases import CHANGES, costly
 
 IMAGE, COMMIT = sys.argv[1:]
-OPTIONS = ["--cpus", "2", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-           "--memory", "3g", "--tmpfs", "/tmp:size=512m"]
+BASE_OPTIONS = ["--cpus", "2", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--memory", "3g"]
+OPTIONS = [*BASE_OPTIONS, "--tmpfs", "/tmp:size=512m"]
 TEXT = Path("contracts/built-in/write-a-text")
 SMALL = Path("contracts/builder/tests/small")
 
@@ -32,13 +33,14 @@ def certificates(folder):
         subprocess.run(["openssl", *args], check=True, cwd=folder, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
     for issuer in ("ca", "other"):
         openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={issuer}",
-                "-addext", "basicConstraints=critical,CA:TRUE", "-keyout", issuer + ".key", "-out", issuer + ".pem")
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectKeyIdentifier=hash",
+                "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", issuer + ".key", "-out", issuer + ".pem")
     for serial, name in enumerate(("server", "client", "wrong", "expired"), 1):
         issuer = "other" if name == "wrong" else "ca"
         openssl("req", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={name}",
                 "-keyout", name + ".key", "-out", name + ".csr")
         ext = "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth" if name == "server" else "extendedKeyUsage=clientAuth"
-        (folder / "ext").write_text(ext + "\n")
+        (folder / "ext").write_text(ext + "\nauthorityKeyIdentifier=keyid:always\n")
         if name == "expired":
             (folder / "index").touch()
             (folder / "serial").write_text("04\n")
@@ -231,7 +233,7 @@ def accept_error(service):
 
 def restart(image, folder):
     volume = docker("volume", "create")
-    options = [*OPTIONS[:-2], "-v", volume + ":/tmp"]
+    options = [*BASE_OPTIONS, "-v", volume + ":/tmp"]
     source = (SMALL / "contract.rs").read_text() + "\n// wait"
     try:
         with serve(image, folder, options) as service:
@@ -303,7 +305,7 @@ def check(folder):
     assert local["image_id"] == COMMIT and local["outcome"] == "built"
     assert base64.b64decode(local["module"]) == (TEXT / "contract.wasm").read_bytes()
     assert len(local["record"]["examples"]) == 2 and "source" not in local["record"]
-    print("offline trial matched stored bytes and returned two examples")
+    print("offline trial matched stored bytes beside 64 threads under user 65532 and returned two examples")
     writable = subprocess.run(["docker", "run", "--rm", "--network", "none", "--cap-drop", "ALL",
                                "--tmpfs", "/opt/verus/tools:mode=777", IMAGE, "serve"], text=True, capture_output=True)
     assert writable.returncode != 0 and "writable tool path /opt/verus/tools" in writable.stderr, writable.stderr
@@ -317,7 +319,13 @@ def check(folder):
         examples(service)
     with serve(IMAGE, folder, [*OPTIONS, "--ulimit", "nofile=32:32"]) as service:
         accept_error(service)
-    test = test_image()
+    test = f"builder-tests:{os.getpid()}"
+    docker("build", "-t", test, "-f", "-", "scripts", input=f"""FROM {IMAGE}
+USER root
+COPY builder_test_tool.py /test-tool
+RUN chmod 755 /test-tool && for p in /opt/verus/tools/verus /usr/local/rustup/toolchains/*/lib/rustlib/*/bin/rust-lld; do mv "$p" "$p.real"; cp /test-tool "$p"; done
+USER 56419:56419
+""")
     try:
         with serve(test, folder, [arg for arg in OPTIONS if arg != "--read-only"]) as service:
             faults(service)
@@ -331,17 +339,5 @@ def check(folder):
         docker("image", "rm", test)
 
 
-def test_image():
-    test = f"builder-tests:{os.getpid()}"
-    docker("build", "-t", test, "-f", "-", "scripts", input=f"""FROM {IMAGE}
-USER root
-COPY builder_test_tool.py /test-tool
-RUN chmod 755 /test-tool && for p in /opt/verus/tools/verus /usr/local/rustup/toolchains/*/lib/rustlib/*/bin/rust-lld; do mv "$p" "$p.real"; cp /test-tool "$p"; done
-USER 65532:65532
-""")
-    return test
-
-
-if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(dir=Path("target").absolute()) as tmp:
-        check(Path(tmp))
+with tempfile.TemporaryDirectory(dir=Path("target").absolute()) as tmp:
+    check(Path(tmp))

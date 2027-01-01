@@ -21,7 +21,8 @@ LABEL org.opencontainers.image.title="Chrono Guild Builder" \
     org.opencontainers.image.source="https://github.com/ChronoAIProject/chrono-guild" \
     org.opencontainers.image.licenses="Apache-2.0"
 RUN apt-get update && apt-get install -y --no-install-recommends python3 libstdc++6 && rm -rf /var/lib/apt/lists/* && \
-    mkdir /home/author && echo 'author:x:65532:65532::/home/author:/bin/false' >>/etc/passwd && \
+    mkdir /home/author && echo 'author:x:56419:' >>/etc/group && \
+    echo 'author:x:56419:56419::/home/author:/bin/false' >>/etc/passwd && \
     ln -s /usr/local/cargo /home/author/.cargo && ln -s /usr/local/rustup /home/author/.rustup && \
     ln -s /usr/local/cargo/bin/rustup /usr/bin/rustup && ln -s /opt/verus/tools/verus /usr/bin/verus
 COPY --from=tools /usr/local/cargo/bin/rustup /usr/local/cargo/bin/rustup
@@ -38,7 +39,7 @@ ADD --checksum=sha256:94f223db4431ebb797f97132f5504375e5e4a6f1447a9031824d19613d
 ADD --checksum=sha256:2f6697b9c48271a74feb124da4ed69cf823cfd5d8e17c8897113131ad40c7c0c --chmod=444 https://raw.githubusercontent.com/ChronoAIProject/chrono-guild/036808cf174b41f4abf15453eff89d4a3b7cf94f/contracts/built-in/chrono-harness-engineering-v2/outline.json /examples/v2/outline.json
 RUN chmod 755 /examples/v2
 COPY --from=tools /builder /builder
-USER 65532:65532
+USER 56419:56419
 EXPOSE 8443 9090
 ENTRYPOINT ["/builder"]
 CMD ["serve"]

@@ -24,6 +24,7 @@ def denied(operation, expected):
 
 def check_isolation():
     assert "BUILDER_KEY" not in os.environ
+    denied(lambda: open("/builder", "ab"), {errno.EACCES})
     for pid in (1, os.getppid()):
         for name in ("environ", "mem"):
             denied(lambda: open(f"/proc/{pid}/{name}", "rb"), {errno.EACCES, errno.EPERM})
@@ -74,7 +75,6 @@ if Path(sys.argv[0]).name == "rust-lld":
 elif "--version" not in sys.argv:
     source = Path("contract.rs").read_text()
     if "// check isolation" in source:
-        denied(lambda: open("/builder", "ab"), {errno.EACCES})
         check_isolation()
     if "// tasks" in source:
         tasks()

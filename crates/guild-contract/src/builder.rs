@@ -30,11 +30,18 @@ pub struct ResultLine {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
-	Built { record: Box<Record>, module: String },
-	Refused { refusal: Refusal },
+	Built {
+		record: Box<Record>,
+		module: String,
+	},
+	Refused {
+		refusal: Refusal,
+	},
 	TooLong,
 	TooMuchMemory,
 	ToolFault,
+	#[serde(other)]
+	Unknown,
 }
 
 #[derive(Serialize, Deserialize)]

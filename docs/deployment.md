@@ -526,8 +526,13 @@ Guild does not contact this service yet. Deploy it separately to try
 time. There is no queue or shared state. Use one dedicated Linux container
 with its own PID namespace, two CPUs and 3 GiB of memory. Use the normal
 container seccomp profile, drop all capabilities and set no new privileges.
-Run the entry point directly as 65532:65532, PID 1. Do not add an init
+Run the entry point directly as 56419:56419, PID 1. Do not add an init
 process, sidecars in its PID namespace, host directories or other secrets.
+
+Reserve this user and group for the builder. Linux counts tasks, including
+threads, across the host for each real user ID. Map each copy on the same
+host to a different host user ID. To share a host user ID, replace the
+per-user limit with a per-container task limit.
 
 Use `ghcr.io/chronoaiproject/chrono-guild-builder:main-<first 12 commit digits>`
 on amd64 or arm64. Pin the published digest for deployment. For a local build
@@ -545,11 +550,13 @@ Replace the DNS name with the one the client will check.
 umask 077
 mkdir -p private certs
 openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj /CN=builder-ca \
-  -addext basicConstraints=critical,CA:TRUE -keyout private/ca.key -out certs/ca.pem
+  -addext basicConstraints=critical,CA:TRUE -addext subjectKeyIdentifier=hash \
+  -addext keyUsage=critical,keyCertSign,cRLSign -keyout private/ca.key -out certs/ca.pem
 for side in server client; do
   openssl req -newkey rsa:3072 -nodes -subj "/CN=$side" \
     -keyout "private/$side.key" -out "private/$side.csr"
   echo "extendedKeyUsage=${side}Auth" >private/ext
+  echo authorityKeyIdentifier=keyid:always >>private/ext
   if [ "$side" = server ]; then echo subjectAltName=DNS:builder.example.org >>private/ext; fi
   openssl x509 -req -in "private/$side.csr" -days 7 -extfile private/ext \
     -CA certs/ca.pem -CAkey private/ca.key -CAcreateserial -out "private/$side.pem"
@@ -585,16 +592,18 @@ and reading process status under `/proc`. A read-only root is recommended.
 With a writable root the image user must still have no write access to the
 program, libraries or tools. The service checks these paths at startup. Only
 `/tmp` and `/dev/shm` are scratch space. Use disposable filesystems. The
-service ends all other processes in the container and empties both directories
-at startup and after every build. A crash loses the connection and all
-in-flight work. Restart the whole container and wait for readiness.
+service ends all other processes in the container, empties both directories
+and removes queues in `/dev/mqueue` at startup and after every build.
+On SIGTERM it stops accepting requests, cancels the build, cleans up and
+exits with status 0. A crash loses the connection and all in-flight work.
+Restart the whole container and wait for readiness.
 
 ### Limits and checks
 
 | Limit | Value |
 | --- | --- |
 | Simultaneous builds | 1, HTTP 503 when busy |
-| TLS handshake and request body | 5 seconds each |
+| TLS handshake, request headers and request body | 5 seconds each |
 | JSON request body | 600 KiB including escaping |
 | Outline and Rust source | 32 KiB and 64 KiB of UTF-8 |
 | Wall time | 90 seconds from acceptance, also stop on disconnect |
@@ -602,12 +611,15 @@ in-flight work. Restart the whole container and wait for readiness.
 | Temporary storage | 512 MiB across both directories, 512 MiB per file |
 | Tasks | 64 including threads for the user, or a lower inherited hard limit |
 | Core dumps | Disabled |
-| Report and module | 256 KiB of JSON plus up to 1 MiB of module bytes before Base64 |
+| Report and module | 256 KiB for the final JSON line including both IDs and newline, plus up to 1 MiB of module bytes before Base64 |
 
-Memory and free space are sampled about every 5 ms. Shared pages can count
+Task count, memory and free space are sampled about every 5 ms. Shared pages can count
 more than once. Short peaks can be missed. A rise in the kernel's out-of-memory
 kill counter during a build also counts as excess memory. Without that counter
-an unexplained tool exit is a tool fault. No control group delegation is needed.
+an unexplained tool exit is a tool fault. The kernel decides which process
+to stop. The image check verifies the judge's memory kill preference and
+the service response. An engine allocation failure on the host is a tool
+fault. No control group delegation is needed.
 
 On port 9090, `GET /alive` checks the listener. `GET /ready` returns 503
 until the small example builds in the restricted child and the TLS listener
@@ -620,8 +632,27 @@ On 8443 use mutual TLS and HTTP/1.1. Send `POST /v1/builds` with a JSON
 object containing three strings. Use `attempt_id` for 1 to 128 ASCII letters,
 digits, hyphens or underscores, `outline` for the JSON text and `source` for
 the Rust text. The [private protocol](../crates/guild-contract/src/builder.rs) is in
-`guild_contract::builder`. A successful HTTP response has two newline-delimited
-JSON objects. The first acknowledges the attempt immediately. The second
+`guild_contract::builder`. Read the response even if sending the body fails.
+A busy builder can send 503 before reading any of the body.
+
+| HTTP status | Meaning |
+| --- | --- |
+| 100 | Continue sending the body when using `Expect: 100-continue`. |
+| 200 | The builder accepted the request. Read both lines for the result. |
+| 400 | Bad request, invalid JSON or invalid attempt ID |
+| 404 | Unknown path |
+| 405 | Wrong method |
+| 408 | Request body timed out |
+| 413 | Request body exceeds 600 KiB |
+| 414 | Request URI too long |
+| 415 | Missing or incorrect JSON content type |
+| 422 | JSON fields do not match the request |
+| 431 | Request headers too large |
+| 503 | The builder is busy, or the readiness check is still waiting |
+
+The server can close a failed handshake or an idle connection without
+sending an HTTP status. A 200 response has two newline-delimited JSON
+objects. The first acknowledges the attempt immediately. The second
 gives the outcome and, where available, the [trial result](contract-builder.md#try-a-workflow-offline).
 For example, a tool fault gives these two lines.
 
@@ -630,9 +661,15 @@ For example, a tool fault gives these two lines.
 {"attempt_id":"example-1","image_id":"0123456789abcdef0123456789abcdef01234567","outcome":"tool_fault"}
 ```
 
-The fixed outcomes are `built`, `refused`, `too_long`, `too_much_memory`
-and `tool_fault`. Only the first two give source diagnostics or records.
-Do not log request or response bodies.
+| Outcome | Meaning |
+| --- | --- |
+| `built` | The module is available. Read `record.proven` to see whether every promise was proven. For each unproven promise, read its `reason`. |
+| `refused` | Read the located problems in `refusal.problems`. |
+| `too_long` | The build reached the time limit. |
+| `too_much_memory` | The build reached the memory limit or the kernel reported a memory kill. |
+| `tool_fault` | The builder could not complete a check or return a complete result. |
+
+Treat any unknown outcome as an incomplete build. Do not log request or response bodies.
 
 Run `measure` instead of `serve` to build each of the five packaged workflows
 five times without credentials or network. It prints milliseconds, sampled

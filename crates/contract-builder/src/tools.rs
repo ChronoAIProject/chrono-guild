@@ -160,7 +160,7 @@ impl Tools {
 		Self::check_coverage(checked, names)
 	}
 
-	fn check_coverage(checked: Output, _names: &Functions) -> Result<()> {
+	fn check_coverage(checked: Output, names: &Functions) -> Result<()> {
 		if !checked.status.success() {
 			let stderr = String::from_utf8_lossy(&checked.stderr);
 			let mut fields = stderr.trim().splitn(4, ':');
@@ -173,6 +173,25 @@ impl Tools {
 				return Err(problem(PROGRAM, line, column, excerpt(text)).into());
 			}
 			return Err(io::Error::other(excerpt(stderr.trim())).into());
+		}
+		let report = std::str::from_utf8(&checked.stdout).map_err(|_| stopped("coverage checker"))?;
+		let mut lines = report.lines();
+		for (prefix, label, expected) in
+			[("Verus checked ", " rules: ", &names.rules), ("and ", " proofs about them: ", &names.proofs)]
+		{
+			let Some((count, list)) =
+				lines.next().and_then(|s| s.strip_prefix(prefix)).and_then(|s| s.split_once(label))
+			else {
+				return Err(stopped("coverage checker"));
+			};
+			let entries: std::collections::BTreeSet<_> = list.split(", ").filter(|s| !s.is_empty()).collect();
+			let author = entries.iter().filter_map(|s| s.strip_prefix("contract::"));
+			if count.parse::<usize>() != Ok(entries.len()) || !author.eq(expected.keys().map(String::as_str)) {
+				return Err(stopped("coverage checker"));
+			}
+		}
+		if lines.next().is_some() {
+			return Err(stopped("coverage checker"));
 		}
 		Ok(())
 	}
@@ -189,6 +208,7 @@ impl Tools {
 			run(&mut command, "compiler")?;
 		}
 		match fs::read(dir.join("adapter.wasm")) {
+			Ok(bytes) if bytes.is_empty() => Err(stopped("compiler")),
 			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(stopped("compiler")),
 			result => Ok(result?),
 		}
@@ -247,6 +267,9 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 			&& d["level"] == "error"
 			&& let Some(text) = d["message"].as_str()
 		{
+			if text.contains("Resource temporarily unavailable") {
+				return Err(io::Error::other(format!("{tool} could not start a process")).into());
+			}
 			message.get_or_insert_with(|| text.to_owned());
 			if let Some(spans) = d["spans"].as_array()
 				&& let Some(s) = spans.iter().find(|s| s["is_primary"] == true).or_else(|| spans.first())
@@ -421,11 +444,16 @@ esac"#,
 	#[test]
 	fn coverage_counts_must_match_the_inventory_and_the_source() {
 		let names = crate::syntax::parse(include_str!("../../../contracts/builder/tests/small/contract.rs")).unwrap();
-		for rules in ["2 rules: contract::next", "1 rules: contract::next", "2 rules: contract::next, contract::next"] {
-			let checked = Command::new("echo")
-				.arg(format!("Verus checked {rules}\nand 2 proofs about them: contract::one_order, contract::outline"))
-				.output()
-				.unwrap();
+		let rules = "2 rules: contract::next, contract::start";
+		let proofs = "2 proofs about them: contract::one_order, contract::outline";
+		for (rules, proofs) in [
+			("2 rules: contract::next", proofs),
+			("1 rules: contract::next", proofs),
+			("2 rules: contract::next, contract::next", proofs),
+			(rules, "2 proofs about them: contract::outline"),
+			(rules, "1 proofs about them: contract::outline"),
+		] {
+			let checked = Command::new("echo").arg(format!("Verus checked {rules}\nand {proofs}")).output().unwrap();
 			assert!(matches!(Tools::check_coverage(checked, &names), Err(crate::BuildError::Tool(_))), "{rules}");
 		}
 	}

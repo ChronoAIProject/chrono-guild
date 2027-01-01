@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fs, io, os::unix::fs::MetadataExt, path::Path, time::Duration};
+use std::{
+	collections::BTreeMap,
+	fs, io,
+	os::unix::fs::{MetadataExt, PermissionsExt},
+	path::Path,
+	time::Duration,
+};
 
 use rustix::{
 	fs::{Access, access},
@@ -13,11 +19,12 @@ use crate::Result;
 pub const DISK: u64 = 512 << 20;
 pub const MEMORY: u64 = 2 << 30;
 pub const TIME: Duration = Duration::from_secs(90);
+pub const TASKS: usize = 64;
 const SCRATCH: [&str; 2] = ["/tmp", "/dev/shm"];
 
 fn readonly(path: &Path) -> Result<()> {
 	let metadata = path.symlink_metadata()?;
-	if access(path, Access::WRITE_OK).is_ok() || metadata.uid() == 65532 {
+	if access(path, Access::WRITE_OK).is_ok() || metadata.uid() == process::getuid().as_raw() {
 		return Err(format!("writable tool path {}", path.display()).into());
 	}
 	if metadata.is_dir() {
@@ -29,8 +36,8 @@ fn readonly(path: &Path) -> Result<()> {
 }
 
 pub fn prepare() -> Result<()> {
-	if std::process::id() != 1 || process::getuid().as_raw() != 65532 {
-		return Err("run as PID 1, user 65532 in a dedicated container".into());
+	if std::process::id() != 1 || process::getuid().as_raw() != 56419 || process::getgid().as_raw() != 56419 {
+		return Err("run as PID 1, user and group 56419 in a dedicated container".into());
 	}
 	if std::env::current_exe()? != Path::new("/builder") {
 		return Err("expected the unprivileged builder image".into());
@@ -61,21 +68,29 @@ pub fn cleanup() -> io::Result<()> {
 			Err(e) => return Err(e.into()),
 		}
 	}
-	for base in SCRATCH {
-		for entry in fs::read_dir(base)? {
-			let entry = entry?;
-			if entry.file_type()?.is_dir() {
-				fs::remove_dir_all(entry.path())?;
-			} else {
-				fs::remove_file(entry.path())?;
-			}
+	for base in SCRATCH.into_iter().chain(["/dev/mqueue"]) {
+		empty(Path::new(base))?;
+	}
+	Ok(())
+}
+
+fn empty(dir: &Path) -> io::Result<()> {
+	for entry in fs::read_dir(dir)? {
+		let entry = entry?;
+		let path = entry.path();
+		if entry.file_type()?.is_dir() {
+			fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+			empty(&path)?;
+			fs::remove_dir(path)?;
+		} else {
+			fs::remove_file(path)?;
 		}
 	}
 	Ok(())
 }
 
 pub fn restrict() -> Result<()> {
-	for (resource, limit) in [(Resource::Fsize, DISK), (Resource::Nproc, 64), (Resource::Core, 0)] {
+	for (resource, limit) in [(Resource::Fsize, DISK), (Resource::Nproc, TASKS as u64), (Resource::Core, 0)] {
 		let value = Some(process::getrlimit(resource).maximum.unwrap_or(limit).min(limit));
 		process::setrlimit(resource, Rlimit { current: value, maximum: value })?;
 	}
@@ -260,12 +275,14 @@ pub struct Usage {
 	pub memory: u64,
 	pub disk: u64,
 	pub processes: usize,
+	pub tasks: usize,
 }
 
 impl Usage {
 	pub fn sample(&mut self, free: u64) -> io::Result<()> {
 		let mut memory = 0;
 		let mut processes = 0;
+		let mut tasks = 0;
 		for entry in fs::read_dir("/proc")? {
 			let entry = entry?;
 			if entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
@@ -275,6 +292,11 @@ impl Usage {
 					Err(e) => return Err(e),
 				};
 				processes += 1;
+				tasks += status
+					.lines()
+					.find_map(|s| s.strip_prefix("Threads:"))
+					.and_then(|n| n.trim().parse::<usize>().ok())
+					.ok_or(io::ErrorKind::InvalidData)?;
 				if let Some(rss) = status.lines().find_map(|s| s.strip_prefix("VmRSS:")) {
 					memory += rss
 						.split_whitespace()
@@ -288,6 +310,7 @@ impl Usage {
 		self.memory = self.memory.max(memory);
 		self.disk = self.disk.max(free.saturating_sub(free_disk()?));
 		self.processes = self.processes.max(processes);
+		self.tasks = self.tasks.max(tasks);
 		Ok(())
 	}
 }

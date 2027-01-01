@@ -18,8 +18,10 @@ docker run --rm --pull=never --network none --read-only --cap-drop ALL --securit
 ```
 
 Read `outcome` in `result.json`. For `built`, `record` holds the proof results,
-file digests and up to two example courses. The `module` field holds the
-WebAssembly bytes in standard Base64. To save them after a successful trial, run
+file digests and up to two example courses. A build can succeed with unproven
+promises. Check `record.proven` and read the `reason` on each unproven promise.
+The `module` field holds the WebAssembly bytes in standard Base64.
+To save them after a successful trial, run
 `python3 -c 'import base64,json; open("contract.wasm","xb").write(base64.b64decode(json.load(open("result.json"))["module"]))'`.
 
 For `refused`, read `refusal.problems` for one-based file locations. A refusal

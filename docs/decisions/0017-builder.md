@@ -32,8 +32,9 @@ absolute so the compiler can start it without a socket pair.
 
 The cost is one build per container. A busy instance returns 503. With only one
 build, PID 1 can end and reap every other process, even one that changed its
-session. It empties both temporary directories before serving and after each
-build, including on disconnect. Losing PID 1 ends the container's processes.
+session. It empties the temporary directories and removes message queues
+before serving and after each build, including on disconnect or SIGTERM.
+Losing PID 1 ends the container's processes.
 Restart discards temporary storage or cleans it before another request.
 
 ## What remains

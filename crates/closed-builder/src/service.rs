@@ -18,8 +18,16 @@ use axum::{
 };
 use futures_util::{StreamExt, stream};
 use guild_contract::builder::{Accepted, Outcome, Request};
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use hyper_util::{
+	rt::{TokioIo, TokioTimer},
+	service::TowerToHyperService,
+};
+use tokio::{
+	net::TcpListener,
+	signal::unix::{SignalKind, signal},
+	sync::Semaphore,
+	time::{sleep, timeout},
+};
 use tokio_rustls::{
 	TlsAcceptor,
 	rustls::{
@@ -105,7 +113,7 @@ async fn start(
 			Outcome::Refused { .. } => "refused",
 			Outcome::TooLong => "too_long",
 			Outcome::TooMuchMemory => "too_much_memory",
-			Outcome::ToolFault => "tool_fault",
+			Outcome::ToolFault | Outcome::Unknown => "tool_fault",
 		};
 		let elapsed = start.elapsed();
 		let mut metrics = service.metrics.lock().unwrap();
@@ -127,6 +135,7 @@ async fn start(
 }
 
 pub async fn serve() -> Result<()> {
+	let mut terminate = signal(SignalKind::terminate())?;
 	if IMAGE.len() != 40 || !IMAGE.bytes().all(|b| b.is_ascii_hexdigit()) {
 		return Err("build the image with a full GUILD_COMMIT".into());
 	}
@@ -152,6 +161,8 @@ pub async fn serve() -> Result<()> {
 	let port = TcpListener::bind("0.0.0.0:9090").await?;
 	let admin = axum::serve(port, admin);
 	tokio::select! {
+		biased;
+		_ = terminate.recv() => Ok(()),
 		result = admin.into_future() => Ok(result?),
 		result = builds(tls, state) => result,
 	}
@@ -169,12 +180,21 @@ async fn builds(tls: TlsAcceptor, state: Arc<Service>) -> Result<()> {
 	let listener = TcpListener::bind("0.0.0.0:8443").await?;
 	state.ready.store(true, Ordering::Release);
 	loop {
-		let (socket, _) = listener.accept().await?;
+		let (socket, _) = match listener.accept().await {
+			Ok(connection) => connection,
+			Err(error) => {
+				eprintln!("cannot accept builder connection: {error}");
+				sleep(Duration::from_millis(100)).await;
+				continue;
+			}
+		};
 		let accept = tls.accept(socket);
 		let app = app.clone();
 		tokio::spawn(async move {
 			if let Ok(Ok(socket)) = timeout(Duration::from_secs(5), accept).await {
 				let _ = hyper::server::conn::http1::Builder::new()
+					.timer(TokioTimer::new())
+					.header_read_timeout(Duration::from_secs(5))
 					.keep_alive(false)
 					.serve_connection(TokioIo::new(socket), TowerToHyperService::new(app))
 					.await;

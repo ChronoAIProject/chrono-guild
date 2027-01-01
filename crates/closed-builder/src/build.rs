@@ -12,7 +12,7 @@ use guild_contract::builder::{Outcome, Record, Refusal, Request, ResultLine};
 
 use crate::{
 	Result,
-	isolation::{self, DISK, MEMORY, TIME, Usage},
+	isolation::{self, DISK, MEMORY, TASKS, TIME, Usage},
 };
 
 const REPORT: usize = 256 << 10;
@@ -49,9 +49,13 @@ pub fn example(path: &str) -> Result<Request> {
 	let program =
 		if path == "/examples/supplier-invoice" { Path::new("/examples/built-in/write-a-text") } else { folder };
 	let read = |base: &Path, file: &str, limit: u64| -> io::Result<String> {
-		let mut s = String::new();
-		fs::File::open(base.join(file))?.take(limit + 1).read_to_string(&mut s)?;
-		Ok(s)
+		let mut bytes = Vec::new();
+		fs::File::open(base.join(file))?.take(limit + 1).read_to_end(&mut bytes)?;
+		if bytes.len() as u64 > limit {
+			// The judge reports the size before decoding. The last character may be incomplete.
+			return Ok(String::from_utf8_lossy(&bytes).into_owned());
+		}
+		String::from_utf8(bytes).map_err(io::Error::other)
 	};
 	Ok(Request {
 		attempt_id: "local".into(),
@@ -63,10 +67,10 @@ pub fn example(path: &str) -> Result<Request> {
 fn limit(elapsed: Duration, usage: &Usage) -> Option<Outcome> {
 	if usage.memory >= MEMORY {
 		Some(Outcome::TooMuchMemory)
+	} else if usage.disk >= DISK || usage.tasks >= TASKS {
+		Some(Outcome::ToolFault)
 	} else if elapsed >= TIME {
 		Some(Outcome::TooLong)
-	} else if usage.disk >= DISK || usage.processes > 64 {
-		Some(Outcome::ToolFault)
 	} else {
 		None
 	}
@@ -113,7 +117,10 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result
 			}
 			break;
 		}
+		// Reserve room for /proc and one status file while the listener accepts connections.
+		let reserve = [output.try_clone()?, output.try_clone()?];
 		tokio::time::sleep(Duration::from_millis(5)).await;
+		drop(reserve);
 	}
 	output.rewind()?;
 	let mut data = vec![];
@@ -122,16 +129,7 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result
 	if data.len() > max {
 		return Ok(Outcome::ToolFault);
 	}
-	let result: Outcome = serde_json::from_slice(&data)?;
-	let bytes = match &result {
-		Outcome::Built { module, .. } if STANDARD.decode(module)?.len() <= MODULE => module.len(),
-		Outcome::Built { .. } => return Ok(Outcome::ToolFault),
-		_ => 0,
-	};
-	if data.len() - bytes > REPORT {
-		return Ok(Outcome::ToolFault);
-	}
-	Ok(result)
+	Ok(serde_json::from_slice(&data)?)
 }
 
 pub async fn run(input: Request, start: Instant) -> (ResultLine, Usage) {
@@ -141,11 +139,28 @@ pub async fn run(input: Request, start: Instant) -> (ResultLine, Usage) {
 }
 
 fn result_line(attempt_id: String, result: Outcome) -> ResultLine {
-	ResultLine { attempt_id, image_id: IMAGE.into(), result }
+	let mut line = ResultLine { attempt_id, image_id: IMAGE.into(), result };
+	let module = match &line.result {
+		Outcome::Built { module, .. } if STANDARD.decode(module).is_ok_and(|bytes| bytes.len() <= MODULE) => {
+			module.len()
+		}
+		Outcome::Built { .. } | Outcome::Unknown => {
+			line.result = Outcome::ToolFault;
+			return line;
+		}
+		_ => 0,
+	};
+	if serde_json::to_vec(&line).unwrap().len() + 1 > REPORT + module {
+		line.result = Outcome::ToolFault;
+	}
+	line
 }
 
 pub async fn trial() -> Result<()> {
-	let (line, _) = run(example("/input")?, Instant::now()).await;
+	let line = match example("/input") {
+		Ok(input) => run(input, Instant::now()).await.0,
+		Err(_) => result_line("local".into(), Outcome::ToolFault),
+	};
 	println!("{}", serde_json::to_string(&line)?);
 	Ok(())
 }
@@ -198,9 +213,9 @@ mod tests {
 		usage.memory += 1;
 		assert!(matches!(limit(Duration::ZERO, &usage), Some(Outcome::TooMuchMemory)));
 		usage.memory = 0;
-		usage.processes = 64;
+		usage.tasks = 64;
 		assert!(matches!(limit(TIME, &usage), Some(Outcome::ToolFault)));
-		usage.processes = 0;
+		usage.tasks = 0;
 		usage.disk = DISK;
 		assert!(matches!(limit(Duration::ZERO, &usage), Some(Outcome::ToolFault)));
 	}
