@@ -608,6 +608,18 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 const DECISIONS: &str = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json");
 
 #[test]
+fn delegated_decisions_require_both_risk_reports() {
+	for id in [10, 19] {
+		let mut outline = outline::parse(DECISIONS).unwrap();
+		let step = &mut outline.steps[id - 1];
+		assert!(step.report);
+		step.report = false;
+		let problem = outline::ids(&outline, &mut []).unwrap_err();
+		assert_eq!(problem.text, format!("RiskChecks step {id} needs a report"));
+	}
+}
+
+#[test]
 fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 	let o = outline::parse(DECISIONS).unwrap();
 	let fields = outline::ids_at(DECISIONS, &o, &mut []).unwrap();
