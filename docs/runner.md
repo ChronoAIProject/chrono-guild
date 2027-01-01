@@ -9,7 +9,7 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 Each version has the runner as a program to download.
 
 ```sh
-tag=v1.0.0
+tag=v1.1.0
 name=guild-runner-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"

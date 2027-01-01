@@ -110,7 +110,8 @@ pub struct ItemReview {
 	/// The work item that carries out the review, if separate.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub work_item_id: Option<WorkItemId>,
-	/// Who has the review now, or had it when it ended.
+	/// For an ask, its recipient. For checking work, the holder of its active run. Once the run ends,
+	/// Guild names the agent that submitted the result if known. Otherwise it names the assignee, if any.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reviewer: Option<Assignee>,
 	/// When the review began, even if it later went to someone else.
@@ -289,9 +290,11 @@ pub struct WorkItem<I = Value> {
 	/// them with `listComments`. Where it is absent, it means "not counted here" and never zero.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub comment_count: Option<u64>,
-	/// The newest 20 visible reviews, oldest first. Includes open or answered asks and work items that
-	/// check this one. Only in `getWorkItem` when the caller can read the asks. An empty list means no
-	/// visible reviews. An absent field says nothing about them.
+	/// Up to 20 recent visible reviews from asks and checking work, oldest first. Only in `getWorkItem`.
+	/// Guild checks visibility after limiting each read. In briefings all items share those reads, so
+	/// rounds or whole lists can be missing. Guild omits the field when the caller cannot read the asks,
+	/// older asks or work items still need a rebuild, or a read reaches its count or byte limit without
+	/// a visible match. Only an empty list means no visible reviews.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,
@@ -748,8 +751,11 @@ pub struct RelatedResult {
 	pub key: String,
 	pub title: String,
 	pub status: Status,
-	/// As in `getWorkItem`, the newest 20 visible reviews, oldest first. Absent when the caller
-	/// cannot read the asks. An empty list means no visible reviews.
+	/// Up to 20 recent visible reviews per item, oldest first. All items share one read of asks and one
+	/// of checking work. A list may show only the newest rounds. Guild omits the field if the caller
+	/// cannot read the asks, if either read reaches its count or byte limit without a visible match
+	/// for this item, or if the workspace still has older asks or work items to rebuild.
+	/// Only an empty list means no visible reviews.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,

@@ -402,28 +402,30 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 | A verdict on the submitted result before the work completes | Set [`review`](coordination.md#review) on the work item |
 | A separate result, such as a test report | Create a work item with the original's id in [`checks_id`](coordination.md#let-somebody-else-check-the-work) and [`blocked_by`](coordination.md#split-work) |
 
-With `checks_id` alone, the check can start first. Its worker gains no access to the original's result and can still take the original or a new part of it later.
+See [how to keep the check independent](coordination.md#let-somebody-else-check-the-work) if you leave out `blocked_by`.
 
 **Avoid a second assignment for the same review.** Read `notes` in the `201` answer to `createWorkItem`. Guild has already created the work. Show each nonempty `detail` in order, even for a `code` you do not know.
 
 - `review_by_itself` means the work already calls for review. You need no separate check for that review.
-- `review_open` means the assignee already has an open review of an item in `checks_id` or `blocked_by`. The note names that item in `work_item_id` and gives the review in `review`.
+- `review_open` means the assignee already has an open review of an item in `checks_id` or `blocked_by`. For a separate check, Guild matches the new assignee against the check's assignee or active run holder. The note names the original in `work_item_id` and gives the review in `review`. If both kinds match, the note names the ask.
 
 **To see who is reviewing the result,** read `reviews` in `getWorkItem` or on a child or blocker under `related` in a briefing.
 
 - An empty list (`[]`) means Guild found no reviews you can see. A hidden check can leave you with `[]` even when someone else sees an open review.
 - A missing field says nothing about reviews. Lists, events and older servers omit it. Guild also omits it if you cannot read the item's asks.
 
-For one item, Guild reads the newest 20 open or answered review asks and the newest 20 work items that check it. In a briefing, visible children and blockers share a limit for each kind. It is 20 times the number of those items, up to 200. Guild then filters out checks you cannot see. If either read reaches its limit, Guild omits `reviews` for every item with no visible match.
+While any older ask or work item still needs its search fields rebuilt, Guild omits `reviews` throughout the workspace. During the rebuild, `createWorkItem` can still find an open review ask by item and recipient. Notes about separate checks wait until all work items have the new search fields.
 
-Guild shows up to 20 reviews per item, oldest first, keeping ask rounds in order even if clocks disagree. Older entries can be missing briefly after an upgrade.
+For one item, Guild reads up to 20 recent open or answered review asks and up to 20 separate checks. In a briefing, visible children and blockers share one read per source, each limited to 20 times the number of those items, up to 200. Guild filters out hidden checks after applying the count limit. If either read reaches its count or byte limit, Guild omits `reviews` for items with no visible match.
+
+Guild shows up to 20 visible reviews per item by start time, oldest first. Ask rounds stay in order even if clocks disagree. A list may contain only the newest rounds.
 
 | Field | `kind` is `ask` | `kind` is `work_item` |
 | --- | --- | --- |
 | Id | `ask_id` names the ask and `run_id` the run that submitted the result | `work_item_id` names the check |
 | `since` | When Guild created the ask | When Guild created the check |
 | `open` | True while the ask awaits an answer | True until the check ends, even before anyone starts |
-| `reviewer` | Whoever has the ask or answered it | The assignee, if any. A department stays the assignee after an agent claims the check |
+| `reviewer` | Whoever has the ask or answered it | The active run holder. After the run ends, the agent who submitted the result if known, otherwise the assignee |
 | `round` | The number of change requests before this ask, plus one | Absent |
 | Outcome | An answered ask has a `verdict` | `status` tells how the work is going or how it ended |
 

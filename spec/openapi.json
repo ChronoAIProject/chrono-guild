@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -19308,7 +19308,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "The newest 20 visible reviews, oldest first. Includes open or answered asks and work items that\ncheck this one. Only in `getWorkItem` when the caller can read the asks. An empty list means no\nvisible reviews. An absent field says nothing about them.",
+            "description": "Up to 20 recent visible reviews from asks and checking work, oldest first. Only in `getWorkItem`.\nGuild checks visibility after limiting each read. In briefings all items share those reads, so\nrounds or whole lists can be missing. Guild omits the field when the caller cannot read the asks,\nolder asks or work items still need a rebuild, or a read reaches its count or byte limit without\na visible match. Only an empty list means no visible reviews.",
             "maxItems": 20
           },
           "notes": {
@@ -19852,7 +19852,7 @@
                 "type": "null"
               }
             ],
-            "description": "Who has the review now, or had it when it ended."
+            "description": "For an ask, its recipient. For checking work, the holder of its active run. Once the run ends,\nGuild names the agent that submitted the result if known. Otherwise it names the assignee, if any."
           },
           "since": {
             "$ref": "#/components/schemas/Timestamp",
@@ -21589,7 +21589,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "As in `getWorkItem`, the newest 20 visible reviews, oldest first. Absent when the caller\ncannot read the asks. An empty list means no visible reviews.",
+            "description": "Up to 20 recent visible reviews per item, oldest first. All items share one read of asks and one\nof checking work. A list may show only the newest rounds. Guild omits the field if the caller\ncannot read the asks, if either read reaches its count or byte limit without a visible match\nfor this item, or if the workspace still has older asks or work items to rebuild.\nOnly an empty list means no visible reviews.",
             "maxItems": 20
           },
           "closed": {
