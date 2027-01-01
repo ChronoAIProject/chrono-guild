@@ -46,7 +46,9 @@ fn read_report(file: &File) -> Option<String> {
 	}
 	let mut bytes = vec![0; size];
 	file.read_exact_at(&mut bytes, 0).ok()?;
-	String::from_utf8(bytes).ok()
+	let mut text = crate::secrets::remove(std::str::from_utf8(&bytes).ok()?);
+	text.truncate(text.floor_char_boundary(MAX_CHECK_REPORT_BYTES));
+	Some(text)
 }
 
 struct Check {

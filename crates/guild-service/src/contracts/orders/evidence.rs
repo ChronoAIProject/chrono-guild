@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use guild_contract::{common::Timestamp, ids::RunId};
+use guild_contract::{common::Timestamp, ids::RunId, work::Run};
 use guild_contract_kit::kit::{Event, What};
 
 use super::{super::turn, *};
@@ -163,7 +163,53 @@ fn ancestors(orders: &[Order], target: usize) -> Result<BTreeMap<usize, BTreeSet
 	Ok(rounds)
 }
 
+// The stored goal already names some answers. Only the others need
+// fields at claim, but all their keys must open the same results.
+struct Sources<'a> {
+	results: BTreeMap<usize, &'static str>,
+	answers: Vec<&'a Event>,
+	in_goal: Vec<usize>,
+}
+
+impl Sources<'_> {
+	fn indices(&self) -> impl Iterator<Item = usize> {
+		self.results
+			.keys()
+			.copied()
+			.chain(self.answers.iter().map(|e| e.order.0 as usize - 1))
+			.chain(self.in_goal.iter().copied())
+	}
+}
+
 impl ContractRunDoc {
+	fn answers_about<'a>(
+		&self,
+		orders: &[Order],
+		events: impl Iterator<Item = &'a Event>,
+		subject: &NodeSubject,
+		kind: StepKind,
+		merging: bool,
+	) -> Result<Vec<&'a Event>, Fault> {
+		let mut answers = vec![];
+		for event in events {
+			let i = event.order.0.checked_sub(1).ok_or_else(invalid)? as usize;
+			if self.steps.get(i).ok_or_else(invalid)?.subject.as_ref() != Some(subject) {
+				continue;
+			}
+			match orders.get(i).ok_or_else(invalid)? {
+				Order::Check { .. } => {}
+				Order::Review { .. } if matches!(kind, StepKind::Work | StepKind::Decide) => {}
+				Order::Decide { .. } if kind == StepKind::Work && matches!(event.what, What::Decided { .. }) => {}
+				_ => continue,
+			}
+			answers.push(event);
+		}
+		if kind == StepKind::Work && !merging && !answers.iter().any(|e| matches!(e.what, What::Decided { .. })) {
+			answers.clear();
+		}
+		Ok(answers)
+	}
+
 	pub(super) async fn evidence_for(
 		&self,
 		cx: &mut Cx<'_>,
@@ -178,32 +224,12 @@ impl ContractRunDoc {
 		let question = next.kind == StepKind::Decide;
 		let work = next.kind == StepKind::Work;
 		let mut notes = Notes::default();
-		let mut answers = vec![];
-		let mut parties = vec![];
+		let merging = self.run.ordered_in.and_then(|p| phase(outline, p)) == Some("Merging");
+		let answers = self.answers_about(&orders, events.iter(), subject, next.kind, merging)?;
+		let mut parties: Vec<_> =
+			answers.iter().filter_map(|e| self.steps[e.order.0 as usize - 1].by.clone()).collect();
 		if question && let Some(by) = &original.by {
 			parties.push(by.clone());
-		}
-		for event in &events {
-			let i = event.order.0.checked_sub(1).ok_or_else(invalid)? as usize;
-			let saved = self.steps.get(i).ok_or_else(invalid)?;
-			if saved.subject.as_ref() != Some(subject) {
-				continue;
-			}
-			let step = step_of(outline, orders.get(i).ok_or_else(invalid)?)?;
-			match step.kind {
-				StepKind::Check => {}
-				StepKind::Review if question || work => {}
-				StepKind::Decide if work && matches!(event.what, What::Decided { .. }) => {}
-				_ => continue,
-			}
-			parties.extend(saved.by.clone());
-			answers.push((saved, step, &event.what));
-		}
-		// A repair already receives its dependencies in the briefing. Keep
-		// ordinary work unchanged unless it carries out a decision.
-		let merging = self.run.ordered_in.and_then(|p| phase(outline, p)) == Some("Merging");
-		if work && !merging && !answers.iter().any(|(_, _, what)| matches!(what, What::Decided { .. })) {
-			return Ok(notes);
 		}
 		if !question && answers.is_empty() {
 			return Ok(notes);
@@ -212,11 +238,16 @@ impl ContractRunDoc {
 		let name = |s: &OrderedStep| s.by.as_ref().and_then(|by| names.get(party_id(by))).cloned();
 		notes.author = name(original);
 		notes.run_id.clone_from(&original.run_id);
-		let keys =
-			answers.iter().filter(|(s, _, _)| s.ask.is_none()).map(|(s, _, _)| within(&self.workspace_id, &s.item));
+		let keys = answers
+			.iter()
+			.map(|e| &self.steps[e.order.0 as usize - 1])
+			.filter(|s| s.ask.is_none())
+			.map(|s| within(&self.workspace_id, &s.item));
 		cx.tx.load::<ItemDoc>(keys.collect::<Vec<_>>()).await?;
 		let mut safety = None;
-		for (saved, step, what) in answers {
+		for event in answers {
+			let i = event.order.0 as usize - 1;
+			let (saved, step, what) = (&self.steps[i], step_of(outline, &orders[i])?, &event.what);
 			let by = name(saved);
 			if let What::Decided { choice, .. } = what {
 				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
@@ -275,12 +306,138 @@ impl ContractRunDoc {
 		}
 		Ok(earlier)
 	}
+
+	fn sources<'a>(
+		&self,
+		outline: &Outline,
+		orders: &[Order],
+		events: &'a [Event],
+		index: usize,
+		holder: &Party,
+	) -> Result<Sources<'a>, Fault> {
+		let held = self.steps.get(index).ok_or_else(invalid)?;
+		let stage = phase(outline, held.phase);
+		let mut results = BTreeMap::new();
+		let mut answers = vec![];
+		let mut subject = held.subject.as_ref();
+		let order = orders.get(index).ok_or_else(invalid)?;
+		let target = match order {
+			Order::Review { of, .. } => of.0 as usize - 1,
+			Order::Work { .. } => index,
+			_ => return Ok(Sources { results, answers, in_goal: vec![] }),
+		};
+		let earlier = ancestors(orders, target)?;
+		match order {
+			Order::Review { step, of, .. } => {
+				results.insert(target, "Result under review");
+				answers.extend(events.iter().filter(|event| {
+					event.issued as usize > index
+						&& matches!(&orders[event.order.0 as usize - 1], Order::Check { of: q, .. } if q == of)
+				}));
+				let reviews = events.iter().filter(|event| {
+					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)))
+						&& matches!(&orders[event.order.0 as usize - 1], Order::Review { step: old, .. } if old == step)
+				});
+				// Events are in answer order. A tie goes to the last review.
+				answers.extend(
+					reviews.max_by_key(|event| self.steps[event.order.0 as usize - 1].by.as_ref() == Some(holder)),
+				);
+			}
+			Order::Work { after, .. } => {
+				let mut dependencies = BTreeSet::new();
+				for event in events.iter().filter(|e| after.contains(&e.order)) {
+					let i = event.order.0 as usize - 1;
+					let result = match &orders[i] {
+						Order::Review { of, .. } | Order::Check { of, .. } => {
+							answers.push(event);
+							of.0 as usize - 1
+						}
+						Order::Decide { of, .. } => of.0 as usize - 1,
+						Order::Work { .. } if matches!(event.what, What::Worked { .. }) => i,
+						_ => continue,
+					};
+					dependencies.insert(result);
+					if result != i || matches!(stage, Some("Merging" | "Repairing")) {
+						results.insert(result, "Earlier result");
+					}
+				}
+				// A text result has no commit to pin on the work order. Its checks,
+				// reviews and decisions still identify it when all dependencies agree.
+				if subject.is_none()
+					&& let Some(&only) = dependencies.first().filter(|_| dependencies.len() == 1)
+				{
+					let number = (only + 1).to_string();
+					subject = self.steps[..index].iter().filter_map(|s| s.subject.as_ref()).find(|s| s.of == number);
+				}
+			}
+			_ => unreachable!(),
+		}
+		if !results.is_empty()
+			&& let Some(&plan) = earlier.keys().rev().find(|&&i| {
+				phase(outline, self.steps[i].phase) == Some("Planning")
+					&& !events
+						.iter()
+						.any(|e| matches!(e.what, What::Reviewed { of, approved: false, .. } if of.0 as usize == i + 1))
+			}) {
+			results.insert(plan, "Plan");
+		}
+		results.retain(|&i, _| {
+			events.iter().any(|e| e.order.0 as usize == i + 1 && matches!(e.what, What::Worked { .. }))
+		});
+		let mut in_goal = vec![];
+		if let Some(subject) = subject {
+			let prior = events.iter().filter(|e| e.issued as usize <= index);
+			let kind = step_of(outline, order)?.kind;
+			for answer in self.answers_about(orders, prior, subject, kind, stage == Some("Merging"))? {
+				if !matches!(answer.what, What::Decided { .. }) && !answers.contains(&answer) {
+					in_goal.push(answer.order.0 as usize - 1);
+				}
+			}
+		}
+		Ok(Sources { results, answers, in_goal })
+	}
 }
 
 impl Cx<'_> {
+	pub(crate) async fn in_briefing(&mut self, who: &Who, item: &StoredItem) -> Result<bool, Fault> {
+		let (Who::Agent(agent, _), Some(link), Some(closed)) = (who, &item.step, item.closed_at) else {
+			return Ok(false);
+		};
+		let Some(doc) = self.tx.get::<ContractRunDoc>(&within(&self.workspace_id(), &link.run_item_id)).await? else {
+			return Ok(false);
+		};
+		if doc.erased || doc.run.ended_at.is_some() {
+			return Ok(false);
+		}
+		let query = Query::default().is("active_holder", agent.id.as_str());
+		// Orders in the same turn can answer after this agent received its briefing.
+		let held = self
+			.tx
+			.sift(query, |run: RunDoc| {
+				if closed > run.run.started_at {
+					return None;
+				}
+				doc.steps.iter().position(|step| step.item == run.run.work_item_id)
+			})
+			.await?;
+		if held.is_empty() {
+			return Ok(false);
+		}
+		let version = doc.version(self).await?;
+		let (orders, events) = turn::prefix(&doc).ok_or_else(invalid)?;
+		let holder = Party::Agent(agent.id.clone());
+		for index in held {
+			let sources = doc.sources(&version.version.outline, &orders, &events, index, &holder)?;
+			if sources.indices().any(|i| doc.steps[i].item == item.id) {
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	}
+
 	// A department chooses the reviewer at claim. A check issued in the
 	// same turn may also have answered since the review was ordered.
-	pub(crate) async fn brief_step(&mut self, item: &mut StoredItem, holder: &Party) -> Result<(), Fault> {
+	pub(crate) async fn brief_step(&mut self, item: &mut StoredItem, run: &Run) -> Result<(), Fault> {
 		let link = item.step.as_ref().ok_or_else(invalid)?;
 		if !matches!(link.kind, StepKind::Review | StepKind::Work) {
 			return Ok(());
@@ -291,55 +448,17 @@ impl Cx<'_> {
 		let index = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
 		let version = doc.version(self).await?;
 		let outline = &version.version.outline;
-		let mut results = BTreeMap::new();
-		let mut answers = vec![];
-		match orders.get(index).ok_or_else(invalid)? {
-			Order::Review { step, of, .. } => {
-				let target = of.0 as usize - 1;
-				results.insert(target, "Result under review");
-				let earlier = ancestors(&orders, target)?;
-				if let Some(&plan) = earlier.keys().rev().find(|&&i| {
-					phase(outline, doc.steps[i].phase) == Some("Planning")
-						&& !events.iter().any(
-							|e| matches!(e.what, What::Reviewed { of, approved: false, .. } if of.0 as usize == i + 1),
-						)
-				}) {
-					results.insert(plan, "Plan");
-				}
-				// The goal already carries checks answered before this order.
-				answers.extend(events.iter().filter(|event| {
-					event.issued >= link.number
-						&& matches!(&orders[event.order.0 as usize - 1], Order::Check { of: q, .. } if q == of)
-				}));
-				let reviews = events.iter().filter(|event| {
-					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)))
-						&& matches!(&orders[event.order.0 as usize - 1], Order::Review { step: old, .. } if old == step)
-				});
-				// Events are in answer order. A tie goes to the last review.
-				answers.extend(
-					reviews.max_by_key(|event| doc.steps[event.order.0 as usize - 1].by.as_ref() == Some(holder)),
-				);
-			}
-			Order::Work { after, .. } => {
-				for event in &events {
-					if !after.contains(&event.order) {
-						continue;
-					}
-					let i = event.order.0 as usize - 1;
-					if let Order::Review { of, .. } | Order::Check { of, .. } = &orders[i] {
-						results.insert(of.0 as usize - 1, "Earlier result");
-						answers.push(event);
-					}
-				}
-			}
-			_ => return Err(invalid()),
-		}
-		if results.is_empty() {
+		let sources = doc.sources(outline, &orders, &events, index, &run.holder)?;
+		if sources.indices().next().is_none() {
 			return Ok(());
 		}
-		let indices = results.keys().copied().chain(answers.iter().map(|e| e.order.0 as usize - 1));
-		let keys = indices.map(|i| within(&doc.workspace_id, &doc.steps[i].item)).collect::<Vec<_>>();
+		let keys = sources.indices().map(|i| within(&doc.workspace_id, &doc.steps[i].item)).collect::<Vec<_>>();
+		let Sources { results, answers, in_goal } = sources;
 		self.tx.load::<ItemDoc>(keys).await?;
+		let mut references = vec![];
+		for i in in_goal {
+			references.push(self.item(&doc.steps[i].item).await?.item.key.clone());
+		}
 		let parties: Vec<_> = answers.iter().filter_map(|e| doc.steps[e.order.0 as usize - 1].by.clone()).collect();
 		let names = names(self, &parties).await?;
 		let mut fields = vec![];
@@ -351,6 +470,9 @@ impl Cx<'_> {
 			let i = event.order.0 as usize - 1;
 			let saved = &doc.steps[i];
 			let prior = self.item(&saved.item).await?;
+			if prior.item.closed_at.is_none_or(|at| at > run.started_at) {
+				continue;
+			}
 			let by = saved.by.as_ref().and_then(|p| names.get(party_id(p))).map(String::as_str);
 			let step = step_of(outline, &orders[i])?;
 			let mut found = finding(step, &event.what, &prior.item, by, saved.run_id.as_ref())?;
@@ -362,7 +484,7 @@ impl Cx<'_> {
 			}
 			fields.push(goal::finding_field(found));
 		}
-		goal::supplement(item, fields);
+		goal::supplement(&mut item.goal, &item.key, fields, references);
 		Ok(())
 	}
 }

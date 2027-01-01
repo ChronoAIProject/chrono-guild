@@ -222,6 +222,30 @@ async fn end_still_requires_the_routed_holder_to_belong_to_the_approved_departme
 	guild.clean().await
 }
 
+async fn next_check_attempt(guild: &Guild, o: &Office, item: &WorkItem) -> Outcome {
+	assert_eq!(item.status, Status::Queued);
+	assert_eq!(item.holds, [Hold::NotBefore]);
+	let delay = match item.attempts {
+		1 => 10_000,
+		2 => 60_000,
+		_ => panic!("unexpected retry"),
+	};
+	let id = &o.workspace.id;
+	let due = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+	guild
+		.edit_due(("work_items", "i.wake"), &format!("{id}/{}", item.id), due, |doc| {
+			assert_eq!(doc["ready_ms"], item.updated_at.0.as_millisecond() + delay);
+			assert_eq!(doc["wake_ms"], doc["ready_ms"]);
+			doc["ready_ms"] = due.as_millisecond().into();
+			doc["wake_ms"] = due.as_millisecond().into();
+		})
+		.await?;
+	until("next check attempt", 20, async || {
+		Ok(o.person.get_work_item(id, item.id.as_str()).await?.holds.is_empty().then_some(()))
+	})
+	.await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_check_waits_for_a_person_before_the_program_hears_an_answer() -> Outcome {
 	use guild_client::contract::ask::StopReason;
@@ -247,12 +271,7 @@ async fn a_retryable_check_waits_for_a_person_before_the_program_hears_an_answer
 		assert_eq!(item.attempts, attempt);
 		assert_eq!(p.get_contract_run(id, &root.id).await?, before);
 		if attempt < 3 {
-			assert_eq!(item.status, Status::Queued);
-			until("next check attempt", 90, async || {
-				tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-				Ok(p.get_work_item(id, check.id.as_str()).await?.holds.is_empty().then_some(()))
-			})
-			.await?;
+			next_check_attempt(&guild, &o, &item).await?;
 			continue;
 		}
 		assert_eq!(item.status, Status::Waiting);
@@ -301,14 +320,13 @@ async fn the_question_names_the_check_after_three_expired_leases() -> Outcome {
 				doc["run"]["lease_expires_at"] = past.to_string().into();
 			})
 			.await?;
-		let item = until("the next attempt or a decision", 90, async || {
-			tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+		let item = until("lease expiry", 20, async || {
 			let item = p.get_work_item(id, check.id.as_str()).await?;
-			Ok((item.attempts == attempt && item.holds.is_empty()).then_some(item))
+			Ok((item.attempts == attempt).then_some(item))
 		})
 		.await?;
 		if attempt < 3 {
-			assert_eq!(item.status, Status::Queued);
+			next_check_attempt(&guild, &o, &item).await?;
 			continue;
 		}
 		assert_eq!(item.status, Status::Waiting);

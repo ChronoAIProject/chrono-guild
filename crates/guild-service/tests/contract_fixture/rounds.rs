@@ -372,21 +372,31 @@ async fn version_one_holders_can_open_only_the_results_in_their_briefing() -> Ou
 		let worker = o.worker(0);
 		let held = take(&worker, check).await?;
 		assert_eq!(worker.get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
-		worker.submit_run(&held, &checked("test", &commit, 0), &random()).await?;
 		for (review, n) in reviews.iter().zip(1..=2) {
 			let reader = o.worker(n);
-			let briefing = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+			let request = random();
+			let briefing = reader.claim_work_item(id, &review.id, &claim(None), &request).await?;
 			check_sources(&reader, &briefing.work_item.goal, &work).await?;
-			assert_eq!(
-				reader.get_work_item(id, &check.key).await?.result,
-				p.get_work_item(id, &check.key).await?.result
-			);
+			if n == 1 {
+				assert!(!briefing.work_item.goal.contains(&check.key));
+				worker.submit_run(&held, &checked("test", &commit, 0), &random()).await?;
+				let replay = reader.claim_work_item(id, &review.id, &claim(None), &request).await?;
+				assert_eq!(replay.work_item.goal, briefing.work_item.goal);
+				assert_eq!(reader.get_work_item(id, &check.key).await.unwrap_err().code(), hidden);
+			} else {
+				assert!(briefing.work_item.goal.contains(&check.key));
+				assert_eq!(
+					reader.get_work_item(id, &check.key).await?.result,
+					p.get_work_item(id, &check.key).await?.result
+				);
+			}
 			if let Some((_, old_check)) = &prior {
 				assert_eq!(reader.get_work_item(id, old_check).await.unwrap_err().code(), hidden);
 			}
 			assert_eq!(o.worker(3 - n).get_work_item(id, &plan.key).await.unwrap_err().code(), hidden);
 			assert_eq!(reader.list_artifacts(id, &plan.id, &PageQuery::default()).await.unwrap_err().code(), hidden);
 			assert_eq!(reader.list_comments(id, &plan.id, &CommentQuery::default()).await.unwrap_err().code(), hidden);
+			assert_eq!(reader.list_guidance(id, &plan.id, &Default::default()).await.unwrap_err().code(), hidden);
 			assert_eq!(
 				reader.list_contract_history(id, &root, &PageQuery::default()).await.unwrap_err().code(),
 				hidden

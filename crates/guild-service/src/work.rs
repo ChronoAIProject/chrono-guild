@@ -114,11 +114,20 @@ impl Cx<'_> {
 		Ok(doc)
 	}
 
-	/// Like [`Cx::visible_item`]. An agent can also read what the work that it holds waits for, because its briefing
-	/// can leave the result out.
+	/// An agent can also fetch a direct blocker or an item named by its contract briefing.
 	pub async fn readable_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
-		let doc = self.named_item().await?;
-		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+		let mut doc = self.named_item().await?;
+		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? {
+			return Ok(doc);
+		}
+		if self.call().operation.id != "getWorkItem" || !self.in_briefing(who, &doc.item).await? {
+			return Err(not_found());
+		}
+		// An unaccepted submission may remain on a canceled step.
+		if doc.item.status != Status::Completed {
+			doc.item.result = None;
+		}
+		Ok(doc)
 	}
 
 	/// Whether the caller holds work that waited for this.
@@ -1539,13 +1548,17 @@ impl Cx<'_> {
 		};
 		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
 			let mut detail = note;
-			if cause == Cause::RetryableFailure
-				&& let Some(step) = &doc.item.step
-				&& let Some(id) = &doc.item.run_id
-				&& let Some(failure) = &self.run(id).await?.run.failure
-			{
-				let reason = crate::contracts::quote(&failure.message);
-				detail = Some(format!("{} could not run. See the log for run {id}.\nReason:{reason}", step.name));
+			if let (Some(step), Some(id)) = (&doc.item.step, &doc.item.run_id) {
+				let why = match cause {
+					Cause::LeaseExpired => Some(" The runner stopped answering.".to_owned()),
+					Cause::RetryableFailure => {
+						self.run(id).await?.run.failure.as_ref().map(|f| crate::contracts::quote(&f.message))
+					}
+					_ => None,
+				};
+				if let Some(why) = why {
+					detail = Some(format!("{} could not run. See the log for run {id}.\nReason:{why}", step.name));
+				}
 			}
 			return self.stop(doc, Cause::LimitReached, reason, detail).await;
 		}
@@ -2488,7 +2501,7 @@ async fn briefing(
 	let continuation = doc.continuations.get(party_id(&run.holder)).cloned();
 	let mut work_item = cx.shown(who, doc).await?;
 	if work_item.step.is_some() {
-		boxed(|| cx.brief_step(&mut work_item, &run.holder)).await?;
+		boxed(|| cx.brief_step(&mut work_item, &run)).await?;
 	}
 	Ok(Briefing {
 		continuation,

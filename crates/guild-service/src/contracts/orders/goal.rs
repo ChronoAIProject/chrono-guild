@@ -143,8 +143,6 @@ fn value(v: &Value) -> String {
 	}
 }
 
-// Keep the label and the beginning of each field, even if it is the
-// longest one. The key always points to the item holding the full text.
 pub(super) struct Field {
 	label: String,
 	text: String,
@@ -200,16 +198,53 @@ pub(super) fn result_fields(item: &crate::docs::StoredItem, heading: &str, field
 	}
 }
 
-pub(super) fn supplement(item: &mut crate::docs::StoredItem, mut fields: Vec<Field>) {
+pub(super) fn supplement(goal: &mut String, key: &str, mut fields: Vec<Field>, in_goal: Vec<String>) {
 	let size = fields.iter().map(Field::size).sum::<usize>();
-	let mut excess = (size + item.goal.chars().count()).saturating_sub(MAX);
+	let mut excess = (size + goal.chars().count()).saturating_sub(MAX);
 	trim(&mut fields, &mut excess, true);
 	if excess > 0 {
-		item.goal = shorten(&item.goal, item.goal.chars().count().saturating_sub(excess).max(1024), &item.key);
+		*goal = shorten(goal, goal.chars().count().saturating_sub(excess).max(1024), key);
 	}
+	// Shortening the stored goal can also remove links to checks and reviews.
+	let mut sources = std::collections::BTreeSet::new();
+	let mut omitted = 0;
+	let mut length = goal.chars().count() + fields.iter().map(Field::size).sum::<usize>();
+	let note = 'fit: loop {
+		for source in &in_goal {
+			if !goal.contains(&format!("({source})")) && sources.insert(source.clone()) {
+				length += source.len() + 2;
+				omitted += 1;
+			}
+		}
+		loop {
+			let noun = if omitted == 1 { "field" } else { "fields" };
+			let note = if omitted == 0 { String::new() } else { format!("\n{omitted} {noun} omitted. See ") };
+			if length + note.len() <= MAX {
+				break 'fit note;
+			}
+			let Some(field) = fields.pop() else {
+				// At most 200 orders can contribute keys, even if no field fits.
+				let cut = length + note.len() - MAX;
+				*goal = shorten(goal, goal.chars().count() - cut, key);
+				length -= cut;
+				break;
+			};
+			length -= field.size();
+			let size = field.source.len();
+			if sources.insert(field.source) {
+				length += size + 2;
+			}
+			omitted += 1;
+		}
+	};
 	for field in fields {
-		item.goal.push_str(&field.label);
-		item.goal.push_str(&field.text);
+		goal.push_str(&field.label);
+		goal.push_str(&field.text);
+	}
+	if !sources.is_empty() {
+		goal.push_str(&note);
+		goal.push_str(&sources.into_iter().collect::<Vec<_>>().join(", "));
+		goal.push('.');
 	}
 }
 
@@ -339,17 +374,7 @@ mod tests {
 
 	#[test]
 	fn a_repair_with_many_results_names_every_source_within_the_limit() {
-		let id = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
-		let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
-		let at = "2026-12-22T10:00:00Z";
-		let mut item = serde_json::from_value(json!({
-			"id":id,"key":"TS-190","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Repair",
-			"goal":"Repair the findings","acceptance_criteria":[],"status":"working","holds":[],"priority":"normal",
-			"labels":[],"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
-			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
-			"returns":0,"handoffs":0,"usage":{"input_tokens":0,"output_tokens":0},"created_at":at,"updated_at":at
-		}))
-		.unwrap();
+		let mut goal = format!("Repair the findings. {}\n- Check (TS-181) passed.", "一".repeat(3000));
 		let fields = (1..=180)
 			.map(|n| {
 				finding_field(Finding {
@@ -361,15 +386,14 @@ mod tests {
 				})
 			})
 			.collect();
-		supplement(&mut item, fields);
-		let goal = &item.goal;
+		supplement(&mut goal, "TS-190", fields, vec!["TS-181".into()]);
 		let length = goal.chars().count();
 		assert!(length <= MAX, "repair goal has {length} characters");
 		let shown = goal.matches("not approved.").count();
 		assert!(shown > 0 && shown < 180);
 		let last = goal.lines().last().unwrap();
-		assert!(last.contains(&format!("{} fields omitted", 180 - shown)), "{last}");
-		for n in shown + 1..=180 {
+		assert!(last.contains(&format!("{} fields omitted", 181 - shown)), "{last}");
+		for n in shown + 1..=181 {
 			assert!(last.contains(&format!("TS-{n}")), "{last}");
 		}
 	}

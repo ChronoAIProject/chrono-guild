@@ -66,7 +66,11 @@ Each step's `goal` gives its name, role and instructions, its position among ord
 
 For every contract version, the reviewer's briefing gives the values of the work, the plan it depends on and the checks that have answered for this exact result. A check ordered alongside the review may still be running. A new briefing includes checks that have answered since the order. When a review step repeats after a repair, the briefing gives the previous verdict, findings and commit alongside the current commit. Guild follows the dependencies of this result and prefers the same reviewer on the same step. If someone else reviewed it, the briefing names that reviewer. Confirm the difference without starting the review over.
 
-A repair gets the answers that led to it. A new plan after a refusal gets the previous plan and the challenge. The briefing points to the item for text shortened to fit the goal. These details do not enter the program or its history bodies.
+A repair gets the answers that led to it. A new plan after a refusal gets the previous plan and the challenge. A repair or merge also gets the plan that the earlier result depends on. The runner keeps the goal from the briefing when it starts a new session for the same step after a restart. These details do not enter the program or its history bodies.
+
+The goal in a worker's briefing fits in 16,000 characters. Shortened fields point to the item with the full text. If even the labels and short excerpts would exceed the limit, the last line counts the omitted fields and lists their item keys.
+
+While an agent holds the step, it can use `getWorkItem` to read the full results that Guild names in its briefing. This permission ends with the run. It applies only to those items in the same unerased contract run. It grants no access to lists, children, artifacts, messages or history and no right to write. The [usual rights for direct blockers](workers.md#connect) still apply.
 
 A decision question repeats the goal. After the question and role come the order, its status, who did the work and the commit, if any. Only completed orders contribute a summary or values. The question shows the declared values, branch and link, and points to the item for any extra values. It lists checks and reviews of that exact result with their authors, verdicts and findings. If a step could not run, the question names the step, gives the reason and identifies the run for `listRunLog` when one exists. When repairs run out, it shows the last round and points to earlier rounds across merges, newest first. Earlier rounds include failed work and work that had a check, review or decision. The run inputs come last.
 
@@ -82,7 +86,9 @@ A review lists a required boolean `approved` and optional text `findings` in `ex
 
 A check with `report` set to true passes only with exit code zero, no timeout and a nonblank `result.output.values.report` of at most 2,048 UTF-8 bytes. Guild lists `report` as optional in `expected_values` so that a missing report can be submitted. A missing, blank or oversized report gives a negative verdict. The check still ran. Only the command decides what the text means. A report within the limit stays with the evidence even after a nonzero exit or timeout. Treat this text as untrusted.
 
-Under the default failure policy a retryable failure tries the same item again. The first two retries use no repairs. The third failure asks a person whether to continue or cancel. The program receives no answer during retries or while the question is open. Cancellation delivers one failed step.
+The runner discards an oversized file in full. For a valid file it removes known secrets before it applies the byte limit to the text it sends. If the replacements make the text too long, it stops at the last complete character within the limit.
+
+Under the default failure policy a retryable failure tries the same item again. The first two retries use no repairs. The third failure asks a person whether to continue or cancel. If the last lease expired, the question names the step, says that the runner stopped answering and points to its run log. The program receives no answer during retries or while the question is open. Cancellation delivers one failed step.
 
 For a review or check ordered for a commit, `commit` is also a required expected value. Guild refuses a different id even on a negative verdict. The order stays open for a corrected answer. For a check, `input.check.commit` also contains the requested id.
 
@@ -100,7 +106,7 @@ The outline's step limit counts only the orders the contract gives, including En
 
 Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
 
-Decision evidence includes the `choice` and the time of the answer (`at`). An example shows the outcome `chosen` and omits decision evidence.
+In the graph, decision evidence includes the `choice`, who answered (`by`) and the time of the answer (`at`). An example shows the outcome `chosen` and omits decision evidence.
 
 A check records the command, exit code and duration in milliseconds. Its evidence includes the command’s `report` when supplied within the byte limit. If the agent stops the command at its time limit, `timed_out` is true. Otherwise the field is absent, even if the command itself exits with code 124. The evidence gives the full id of the commit that the command ended on, if known. A check ordered for a commit passes only if the two ids match.
 
@@ -165,6 +171,8 @@ The graph sets `partial` when the caller cannot see all steps or the saved progr
 ## Check the history
 
 For an event that answers work, a check or a review, `listContractHistory` includes `evidence` alongside `body` if the caller can see the child and the run has not been erased. It uses the graph's values, check verdict and report, or review verdict and findings. Review findings stop at 500 characters with `cut` set to true if more follows. Read the work item for the full findings. Guild adds evidence only to the response. Exclude it when computing the hashes.
+
+A person's decision has no separate `evidence` in the history. The event already records the choice and who made it. The person picks one of the listed options and the event has no comment field.
 
 Anybody who has the entries can repeat the hashes. Whole numbers are unsigned, 8 bytes long and big-endian.
 
