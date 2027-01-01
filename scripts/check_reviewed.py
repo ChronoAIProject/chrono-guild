@@ -7,11 +7,33 @@ import shutil
 import subprocess
 import tempfile
 
-FIXTURE = Path("contracts/builder/tests/reviewed")
+BASIC = Path("contracts/builder/tests/reviewed-basic")
 BUILT_IN = Path("contracts/built-in/chrono-harness-engineering-v2")
 KIT = Path("crates/guild-contract-kit")
 JUDGE = "return single(Phase::Judging(q), z, Order::Review { step: Step(18), role: Role(9), of: q });"
-DECISIONS = [
+SHARED = [
+    ("outline", 'phase: Phase::Checking(g), rounds: z',
+     'phase: Phase::Reviewing(g), rounds: z', "reacts"),
+    ("frontier", "orders.push(o);", "if let Phase::Planning = &phase { } else { orders.push(o); }", "one"),
+]
+
+
+def checks(extended):
+    args = "delegated, z" if extended else "z"
+    proof = "check_group_response" if extended else "check_response"
+    offset = 13 if extended else 12
+    return [
+        ("repairs", f"return repair({args}, q, dependencies(g.b)); }}\n\tif last",
+         f"return repair({args}, q, dependencies(Batch {{ second: None, ..g.b }})); }}\n\tif last", proof),
+        ("on_red", f"return drain_or_ask({args}, x); }}\n\tif !settled(x) {{\n\t\tlet phase",
+         f"return repair({args}, q, dependencies(g.b)); }}\n\tif !settled(x) {{\n\t\tlet phase", proof),
+        ("confirmed", "if last { return single(Phase::Trying(q)",
+         f"if last && z.used > 0 && q.0 > {offset} {{ return single(Phase::Trying(q), z, Order::Review "
+         f"{{ step: Step(15), role: Role(8), of: OrderNo(q.0 - {offset}) }}); }}\n\tif last {{ return single(Phase::Trying(q)", proof),
+    ]
+
+
+DECISIONS = SHARED + checks(True) + [
     ("stale", JUDGE, "if q.0 > 13 { " + JUDGE.replace("of: q", "of: OrderNo(q.0 - 13)") + " } " + JUDGE, "risk_response"),
     ("disabled", "if delegated {\n\t\t\t" + JUDGE, "if true {\n\t\t\t" + JUDGE, "risk_response"),
     ("data_failed", "if let Mark::Pass = x.z {",
@@ -25,19 +47,10 @@ DECISIONS = [
     ("free_plan", "choice: 3, .. } => match try_round(z) {\n\t\t\tSome(r) => single(Phase::Planning, r,",
      "choice: 3, .. } => match try_round(z) {\n\t\t\tSome(r) => single(Phase::Planning, z,", "decision_answer"),
 ]
-MISTAKES = [
-    ("outline", 'phase: Phase::Checking(g), rounds: z',
-     'phase: Phase::Reviewing(g), rounds: z', "reacts"),
+MISTAKES = SHARED + checks(False) + [
     ("plan_accepted", "What::Reviewed { approved: true, .. } =>\n\t\t\tsingle(Phase::Building",
      "What::Reviewed { approved: false, .. } =>\n\t\t\tsingle(Phase::Building", "challenge_answer"),
     ("all_required", "_ => vote(z, k)", "_ => merge(z, k)", "reacts"),
-    ("repairs", "if !all_passed(x) { return repair(z, q, dependencies(g.b)); }",
-     "if !all_passed(x) { return repair(z, q, dependencies(Batch { second: None, ..g.b })); }", "check_response"),
-    ("on_red", "if let What::Failed = e.what { return drain_or_ask(z, x); }\n\tif !settled(x) {\n\t\tlet phase",
-     "if let What::Failed = e.what { return repair(z, q, dependencies(g.b)); }\n\tif !settled(x) {\n\t\tlet phase", "check_response"),
-    ("confirmed", "if last { return single(Phase::Trying(q)",
-     "if last && z.used > 0 && q.0 > 12 { return single(Phase::Trying(q), z, Order::Review { step: Step(15), role: Role(8), of: OrderNo(q.0 - 12) }); }\n\tif last { return single(Phase::Trying(q)", "check_response"),
-    ("frontier", "orders.push(o);", "if let Phase::Planning = &phase { } else { orders.push(o); }", "one"),
     ("progress", "single(Phase::Planning, r, Order::Work", "single(Phase::Planning, z, Order::Work", "challenge_answer"),
 ]
 
@@ -50,7 +63,7 @@ def proof_errors(text):
 def history(root, name, decisions=False):
     file = root / "claims.rs"
     lines = (KIT / "tests/proofs/claims.rs").read_text().splitlines()
-    if decisions:
+    if decisions and name not in {case[0] for case in MISTAKES}:
         index, = [i for i, line in enumerate(lines) if line.strip().startswith("!claim_reviewed_")
                   and f"(decision_rules(), decisions(), cases.{name}," in line]
         claim = lines[index].strip()[1:].split("(")[0]
@@ -60,6 +73,11 @@ def history(root, name, decisions=False):
         index, = [i for i, line in enumerate(lines) if line.strip().startswith(claim + "(reviewed_model()")]
         rejected = lines[index + 1]
         assert rejected.strip().startswith("!" + claim + "(reviewed_model()")
+        if decisions:
+            rejected = rejected.replace("reviewed_model()", "decision_rules()").replace("reviewed_profile()", "decisions()")
+            if name == "outline":
+                claim = "claim_reviewed_outline"
+                rejected = rejected.replace("claim_outline", claim).replace("decisions().base", "decisions()")
         lines[index] = rejected.replace("!", "", 1)
     file.write_text("\n".join(lines) + "\n")
     result = subprocess.run([os.environ["PINNED_VERUS"], "--crate-type", "lib", "--crate-name", "contract_logic",
@@ -120,7 +138,8 @@ exit "$status"
         with (root / "kit/lib.rs").open("a") as lib:
             lib.write("\npub mod claims;\n")
         (root / "src").mkdir()
-        for fixture, mistakes in [(FIXTURE, DECISIONS), (BUILT_IN, MISTAKES)]:
+        for fixture, mistakes in [(BUILT_IN, DECISIONS), (BASIC, MISTAKES)]:
+            print(f"Checking {fixture}", flush=True)
             for source in ("outline.json", "contract.rs"):
                 shutil.copyfile(fixture / source, root / "src" / source)
             program = root / "src/contract.rs"
@@ -128,8 +147,9 @@ exit "$status"
             for name, before, after, expected in mistakes:
                 assert good.count(before) == 1, name
                 program.write_text(good.replace(before, after))
-                check(builder, root, name, expected)
-                history(root / "kit", name, fixture == FIXTURE)
+                label = f"{fixture.name}-{name}"
+                check(builder, root, label, expected)
+                history(root / "kit", name, fixture == BUILT_IN)
                 program.write_text(good)
-                check(builder, root, name + "-restored", None)
+                check(builder, root, label + "-restored", None)
         history(root / "kit", None)

@@ -288,6 +288,7 @@ fn wrong_start_order_in_examples_and_built_ins() {
 	for name in [
 		"builder/tests/small",
 		"builder/tests/confirm",
+		"builder/tests/reviewed-basic",
 		"built-in/write-a-text",
 		"built-in/chrono-harness-engineering",
 		"built-in/chrono-harness-engineering-v2",

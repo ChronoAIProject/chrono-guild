@@ -1993,7 +1993,7 @@ async fn erasure_clears_the_plan_note_its_copy_and_open_points() -> Outcome {
 	let member = p.put_member(id, "bob", &PutMember::new("Approver", Role::Member)).await?;
 	approval.roles.insert("approver".into(), Assignee::Member(member.id));
 	let root = reviewed_setup::begin(&o, &cid, &approval, true, true).await?;
-	for (n, values) in [(4, json!({})), (1, json!({"approved":true}))] {
+	for (n, values) in [(4, reviewed_setup::plan_values()), (1, json!({"approved":true}))] {
 		let worker = o.worker(n);
 		let step = workflow::children(&o, &root.id).await?.pop().unwrap();
 		let held = Held::from(&worker.claim_work_item(id, &step.id, &claim(None), &random()).await?);

@@ -34,11 +34,19 @@ async fn check(o: &Office, root: &WorkItem, number: u32, command: &str, exit: u3
 }
 
 async fn to_reviews(o: &Office, root: &WorkItem) -> Outcome {
-	answer(o, root, 1, 4, json!({})).await?;
+	answer(o, root, 1, 4, plan_values()).await?;
 	answer(o, root, 2, 1, json!({"approved":true})).await?;
-	answer(o, root, 3, 4, json!({"commit":COMMIT})).await?;
+	answer(
+		o,
+		root,
+		3,
+		4,
+		json!({"commit":COMMIT, "link":"https://example.org/change",
+		"failed_before":"Empty input failed", "evidence":"The empty case passes"}),
+	)
+	.await?;
 	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
-		check(o, root, number, command, 0, "").await?;
+		check(o, root, number, command, 0, if number == 5 { "Length preserved" } else { "" }).await?;
 	}
 	Ok(())
 }
@@ -193,7 +201,9 @@ async fn both_risks_must_answer_and_only_data_protection_can_enable_the_judge() 
 			let wrong = submit(json!({"approved":true,"commit":MERGED}));
 			assert!(judge.submit_run(&held, &wrong, &random()).await.is_err());
 			let result = submit(json!({"approved":true,"commit":COMMIT,"findings":"The risk is limited"}));
-			judge.submit_run(&held, &result, &random()).await?;
+			let key = random();
+			let saved = judge.submit_run(&held, &result, &key).await?;
+			assert_eq!(judge.submit_run(&held, &result, &key).await?, saved);
 			for review in &reviews {
 				assert!(judge.get_work_item(id, &review.key).await.is_err());
 			}
@@ -220,7 +230,7 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	let (cid, approval) = reviewed(&guild, &o).await?;
 	let root = begin(&o, &cid, &approval, true, true).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
-	answer(&o, &root, 1, 4, json!({})).await?;
+	answer(&o, &root, 1, 4, plan_values()).await?;
 	answer(&o, &root, 2, 1, json!({"approved":true,"findings":"Challenge passed"})).await?;
 	let vote = step(&o, &root, 17).await?;
 	let ask = p.list_asks(id, &AskQuery { work_item_id: Some(vote.id), ..Default::default() }).await?.items.remove(0);
@@ -231,7 +241,10 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	for invalid in [request("", "Plan again"), request("Stop", &note), request("Plan again", &format!("{note}!"))] {
 		assert!(p.answer_ask(id, &ask.id, &invalid, &random()).await.is_err());
 	}
-	let saved = p.answer_ask(id, &ask.id, &request("Plan again", &note), &random()).await?;
+	let key = random();
+	let again = request("Plan again", &note);
+	let saved = p.answer_ask(id, &ask.id, &again, &key).await?;
+	assert_eq!(p.answer_ask(id, &ask.id, &again, &key).await?, saved);
 	assert_eq!(json!(saved.answer)["note"], note);
 	let plan = step(&o, &root, 1).await?;
 	let brief = o.worker(4).claim_work_item(id, &plan.id, &claim(None), &random()).await?;
@@ -241,7 +254,7 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 		"{goal}"
 	);
 	assert!(goal.chars().count() <= 16_000);
-	let mut revised = submit(json!({}));
+	let mut revised = submit(plan_values());
 	revised.result.summary = "Revised plan".into();
 	o.worker(4).submit_run(&Held::from(&brief), &revised, &random()).await?;
 	let challenge = step(&o, &root, 2).await?;

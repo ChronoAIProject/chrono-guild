@@ -2,34 +2,64 @@
 
 ## Version 2
 
-Use [version 2](../../contracts/built-in/chrono-harness-engineering-v2/outline.json) to take a change from a reviewed plan to a trial of the merged result on the test system.
-Give a **goal** with the expected result and a way to test it.
-Set **ask_before_merge** to **Yes** for a vote before every merge.
-With **No**, a passing `safe` check can skip that vote.
+Give a goal, set **Show plan** to **Yes**, **Ask before merge** to **No** and **Agents decide** to **Yes**. Confirm the plan once after an independent review. After that, you decide on a merge only when the change could delete data, including when the checks cannot tell. An independent judge decides on other risks. If the run gets stuck, it stops and returns its open points to whoever started it.
 
-1. The planner changes nothing. Plan returns six required texts. Give the cause or goal in `purpose`, what must stay true in `invariants`, what to prove in `proofs`, what only tests cover in `tests`, what to assume in `assumptions` and an observation that could disprove the plan in `falsifier`. The challenger tries concrete inputs, event orders and old records. A refusal sends the findings back for a new plan. The third refusal asks who takes over. Nothing has been built.
-2. Build from the accepted plan. Build and Repair both return an HTTPS `link` and the proposed `commit`. Name the test or proof that failed before the change in `values.failed_before`. In `evidence`, distinguish what is proven, tested and assumed. Use the full commit ID, 40 or 64 lowercase hexadecimal digits.
-3. Run `test`, `prove` and `rules` together. Only three passes send the change to the reader and breaker. The reader checks the result and its evidence against the goal, plan and documents. The breaker looks for a counterexample such as a lost answer, a second server or an old record. Both must approve the same result.
-4. With **Yes**, skip `safe` and ask the approver. With **No**, run `safe`. If it fails or cannot run, ask the approver. When a vote is required, only **Yes** on this result lets the merger proceed. An earlier vote cannot release a later commit. **No** or a failed vote stops the run. Merge exactly the approved change and return the merged `commit`.
-5. Run `full` and `deployed` together on the merged commit. After both pass, the tester tries that commit as a person would, from the first click to the result. Approval ends the run with that merged commit.
+### Choose how much to decide
 
-### Bind the six commands
+The [outline](../../contracts/built-in/chrono-harness-engineering-v2/outline.json) requires all four inputs. Set `goal` to the change you want, the expected result and a way to test it. The three choices apply throughout the run.
 
-The workflow knows only these six names. Bind each name to your repository's harness command or to a trusted script in the [runner configuration](../runner.md#let-an-agent-run-your-commands-and-nothing-else).
-Keep the programs outside the checkout. Check the requested commit and exit zero only under the conditions below.
-A nonzero exit or a command timeout is a negative answer.
+| Input | Yes | No |
+| --- | --- | --- |
+| `show_plan` | Decide on each plan the challenger accepts. | Build as soon as the challenger accepts. |
+| `ask_before_merge` | Ask you before every merge, even when agents decide. Skip the two risk checks. | Run both risk checks and use the table below. |
+| `agents_decide` | Let the judge decide on other risks when deletion has been ruled out. A stuck run stops without a handoff question. | You decide on any risk that needs approval. A stuck run asks who takes over. |
+
+The planner changes nothing. Plan returns the purpose of the change in `purpose`, what must stay true in `invariants`, what to prove in `proofs`, what only tests cover in `tests`, what to assume in `assumptions` and one observation that could disprove the plan in `falsifier`. The challenger tries concrete inputs, event orders and old records. A refusal sends the findings back for another plan.
+
+When asked **Shall we build this plan?**, choose one answer.
+
+- **Build it** approves this plan. Repairs follow the same plan without another plan vote.
+- **Plan again** returns the plan for revision. You can add a note of up to 2,000 characters. The challenger reviews the new plan in full. You and the challenger share two replans after the first plan. A further request uses the stuck-run rule.
+- **Stop** ends the run before anything is built. A failed plan decision also stops the run.
+
+### Review and merge the change
+
+Build and Repair both return an HTTPS `link`, the proposed `commit`, the test or proof that failed before the change in `failed_before` and the evidence in `evidence`. Separate what is proven, tested and assumed. Give the full commit ID, 40 or 64 lowercase hexadecimal digits.
+
+Guild runs `test`, `prove` and `rules` together. Only three passes send the same result to the reader and breaker. The reader checks the change and its evidence against the goal, plan and documents. The breaker looks for a counterexample such as a lost answer, a second server or an old record. Both must approve.
+
+**Ask before merge** set to **Yes** always sends the commit to the person. Otherwise Guild waits for both `safe` and `keeps_data` on this commit, in either order. **No pass** includes a negative answer, a missing report or a check that could not run.
+
+| `keeps_data` | `safe` | Agents decide | Next |
+|---|---|---|---|
+| No pass | Any | Either | Person |
+| Pass | Pass | Either | Merge |
+| Pass | No pass | Yes | Judge |
+| Pass | No pass | No | Person |
+
+The person or judge sees the plan, exact commit, both reviews and available risk reports. Only **Yes** from the person or approval by the assigned judge releases that commit. A refusal or failed decision stops the run. A judge who has yet to answer leaves it waiting. There is no fallback vote. An earlier decision cannot release a later result.
+
+Merge exactly the approved change and return the merged `commit`. Guild runs `full` and `deployed` together on that commit. After both pass, the tester tries it as a person would, from the first click to the result. Approval ends the run with the merged commit.
+
+### Bind the seven commands
+
+Bind each name to a trusted command in the [runner configuration](../runner.md#let-an-agent-run-your-commands-and-nothing-else).
+Keep the programs outside the checkout so a change cannot alter its own checks.
+Check the requested commit and exit zero only when the conditions below hold. A nonzero exit or timeout is a negative answer.
 
 | Command | When to pass |
 | --- | --- |
 | `test` | The proposed commit builds and its tests pass. |
-| `prove` | Run the repository proofs. They must all pass. For each proof, plant a mistake in a fresh copy and check that exactly that proof fails. A proof that still passes with its mistake is red. Report what was proven. When no proof applies, say so and explain why for this change. A green result always needs a report. |
-| `rules` | Dependencies respect the boundaries between parts of the code. The function register lists each function as proven or explains why it is a thin input or output wrapper. Formatting, documents and contracts pass their checks. |
-| `safe` | Your rules allow a merge without a person's approval. Changes to sign-in, security, billing, data deletion or repository automation often need a vote. |
-| `full` | The complete test run passes on exactly the merged commit. |
-| `deployed` | The test system is running exactly the merged commit and a small check there passes. |
+| `prove` | All applicable proofs pass. Plant one mistake per proof in a fresh copy and check that exactly that proof fails. Report what was proven. If no proof applies, explain why in the report. |
+| `rules` | Dependencies respect the repository boundaries. The function register lists each function as proven or explains why it is a thin input or output wrapper. Formatting, documents and contracts pass their checks. |
+| `safe` | The proposed commit meets the repository rules for merging without further review of risks such as sign-in, billing or automation. Report the risks checked and the findings. |
+| `keeps_data` | The check can rule out deletion of data by the proposed change. Examine the affected operations and migrations. Report the evidence. If any path could delete data or the check cannot tell, return a nonzero exit and explain why. |
+| `full` | The complete test suite passes on exactly the merged commit. |
+| `deployed` | The test system runs exactly the merged commit and a small check there passes. |
 
-For example, suppose your harness has a command that checks the proofs and their planted mistakes and emits a short summary on success.
-A `prove` script can save that summary in the empty file supplied by the runner.
+The `prove`, `safe` and `keeps_data` runners must advertise `check_reports`. Each command must write nonblank UTF-8 text of at most 2,048 bytes to `CHECK_REPORT_FILE`. Exit zero without a valid report cannot pass. The graph and history show valid reports even on a negative answer. Report text informs the decision. Guild uses the verdicts to choose who decides.
+
+For example, a proof command can save its summary in the empty file supplied by the runner.
 
 ```sh
 #!/bin/sh
@@ -38,102 +68,83 @@ summary=$(harness prove --check-mistakes)
 printf '%s\n' "$summary" > "$CHECK_REPORT_FILE"
 ```
 
-The report must contain nonblank UTF-8 text in at most 2,048 bytes.
-Exit zero without it is red. Reviewers see the report in their briefing.
-The graph and history show it with the check.
-
 ### Assign the roles
 
-The workflow requires different workers for reader and breaker. Different agents may share an owner.
-Guild treats planner, builder and merger as work roles, and challenger, reader, breaker and tester as review roles.
-A fixed review or check assignment excludes every work role, even if the outline names fewer exclusions.
+A named person approves. The judge must be one named agent, even if you choose to vote on every merge. Different agents may share an owner. The judge can also challenge the plan, run all seven commands and try the merged result. The judge cannot plan, build, repair, read, break or merge in this run. Guild checks both directions, including earlier attempts and parts of the work.
 
 | Assignment | May share with | Must stay separate from |
 | --- | --- | --- |
-| Planner, builder, merger | Each other | All four review roles and all check agents |
-| Challenger | Either reader or breaker, tester and checks | Planner, builder and merger |
-| Reader | Challenger, tester and checks | Breaker, planner, builder and merger |
-| Breaker | Challenger, tester and checks | Reader, planner, builder and merger |
-| Tester | Challenger, either reviewer and checks | Planner, builder and merger |
+| Planner, builder, merger | Each other and the approver | All fixed reviewers, judge and check agents |
+| Challenger | Either reader or breaker, judge, tester and checks | Planner, builder and merger |
+| Reader | Challenger, tester and checks | Breaker, judge and all work roles |
+| Breaker | Challenger, tester and checks | Reader, judge and all work roles |
+| Tester | Challenger, either change reviewer, judge and checks | Planner, builder and merger |
+| Judge | Challenger, tester and checks | Planner, builder, reader, breaker, approver and merger |
 | Check agent | Other checks and review roles | Planner, builder and merger |
-| Approver (named person) | Other eligible roles as a person | Check agents |
+| Approver | Other eligible roles as a person | Judge and check agents |
 
-The builder, reader and breaker must be three different workers. The [run tests](../../crates/guild-service/tests/contract_fixture/reviewed.rs) cover two ways to staff the workflow.
+The builder, reader, breaker and judge need four different workers. The [two-server tests](../../crates/guild-service/tests/contract_fixture/harness_v2.rs) finish runs with both of these teams.
 
-| Person | First agent | Second agent | Third agent |
-| --- | --- | --- | --- |
-| Approves only | Plans, builds and merges | Challenges, reads, tests and runs all six checks | Tries to break the change |
-| Plans, builds, approves and merges | Challenges, reads, tests and runs all six checks | Tries to break the change | None needed |
+| Person | First agent | Second agent | Third agent | Fourth agent |
+| --- | --- | --- | --- | --- |
+| Approves only | Plans, builds and merges | Challenges, reads, tests and runs all seven checks | Tries to break the change | Judges |
+| Plans, builds, approves and merges | Challenges, judges, tests and runs all seven checks | Reads | Tries to break the change | None needed |
 
-If the person only approves, the minimum is three agents. If the person also takes the work roles, two agents suffice.
-Use separate check agents if your reviewers cannot run commands.
-You may assign any non-decision role to a department. Guild checks who actually takes the work. A department covering both reviews needs two eligible workers.
-If its only reviewer takes the reader role, the graph shows the breaker waiting for `capacity` with no worker. Finishing the first review does not make that worker eligible for the second.
+With one person who only approves, the minimum is four agents. With one person who also does the work, three agents suffice. Use separate check agents if your reviewers cannot run commands.
+
+You can assign a department to any role except approver and judge. Guild checks who takes the work. A department covering both change reviews needs two eligible workers. If its only reviewer takes the reader role, the graph shows the breaker waiting for `capacity`. Finishing the first review does not make that worker eligible for the second.
 
 Approval reports `needs an assignee` at `/roles/<name>` for a missing role and `needs a check agent` at `/checks/<name>` for a missing command assignment.
-A named agent must be active and able to return the required values. Check agents need the matching command, and `prove` needs `check_reports`.
-Before a run starts, Guild checks every assignment again for the starter, including later steps. If an assignment no longer qualifies, start refuses the run and explains why. It points to `/version` if you supplied one, or to the request as a whole otherwise. For example, if the proof agent loses report support, the message says `/checks/prove: choose an agent that can report what prove checked`.
-A department chooses later. [Unclaimed work](../../spec/coordination.md#when-nobody-takes-it) can still need a decision.
+A named agent must be active and able to return the required values. Guild checks every assignment again at start. If one no longer qualifies, the error points to `/version` if you supplied one or to the whole request otherwise. A department chooses later. [Unclaimed work](../../spec/coordination.md#when-nobody-takes-it) can still need a decision.
 
 ### Repairs and failures
 
-A red check or a request for changes waits for the other answers in its group.
-The builder handles the round together. Each repair restarts all three checks, both reviews and the merge decision on the new result.
-Reviewers get their previous findings and both commits so they can confirm the difference.
-A red `full`, a red `deployed` or a refusal by the tester takes the same path.
-All stages share three repairs. A further problem asks who takes over.
+A negative required check, change review or trial waits for the other answers in its group. Repair receives the result and the findings together. Each repair starts fresh checks, both reviews and any required decision. Reviewers see their own earlier findings so they can confirm the difference. Both sides of the merge share three repairs.
 
-If a check or review cannot run, a retryable failure gets one more attempt on the same item, subject to a tighter workspace limit.
-Once the limit is reached the originator gets the step, reason and log reference.
-The program waits while the originator decides whether to continue or cancel. Cancellation delivers one failed step. A permanent failure goes straight to the program.
-It waits for outstanding siblings and asks who takes over, even if another answer was red. This spends no repair.
-For `safe`, the program asks for a merge vote instead.
-A failed work step also asks who takes over. **Nobody** and **I take over** both stop the run without a result. Stopping leaves earlier merges in place.
+A retryable failure of a check or review gets one more attempt on the same item, subject to a tighter workspace limit. Other steps get up to three attempts by default. With **Agents decide** set to **No**, the originator can continue or cancel after the last attempt. With **Yes**, Guild sends the failure straight to the program. A permanent failure goes straight to the program in either case.
+
+Failure to run costs no repair. Outside the two risk checks, outstanding siblings finish first. A failure takes precedence over a negative verdict. A failed work step or exhausted repair or plan budget also leaves the run stuck.
+
+- With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see.
+- With **No**, Guild asks who takes over. **Nobody** and **I take over** both stop the run.
+
+Stopping leaves earlier merges in place. The limits are **63 orders including End, 62 answers, three open orders at once and seven days**. With agents deciding there is no handoff, so at most **62 orders and 61 answers** are possible. The order bound cannot guarantee an answer by the deadline.
 
 ### What the eight proofs cover
 
-The [build record](../../contracts/built-in/chrono-harness-engineering-v2/version.json) lists eight proven promises. Each covers the [program](../../contracts/built-in/chrono-harness-engineering-v2/contract.rs) on every valid history prefix.
-The last column gives examples from the [run tests](../../crates/guild-service/tests/contract_fixture/reviewed.rs). Those observations depend on the service.
+The [build record](../../contracts/built-in/chrono-harness-engineering-v2/version.json) lists these promises for the [program](../../contracts/built-in/chrono-harness-engineering-v2/contract.rs) on every valid history prefix.
 
-| Promise | Proven by the program | Tested through Guild |
-| --- | --- | --- |
-| `// promise outline` | After the first turn, each phase stays the same or follows a listed edge, including the last turn. Orders other than End use allowed steps and roles and refer to answered orders. | The graph shows separate nodes for the three checks and both reviews. |
-| `// promise plan_accepted` | At most two new plans can follow the first. Only acceptance of the latest plan by someone other than its author allows Build. Every repair descends from that build. | Two refusals allow another plan. Three lead to a handoff with no build. |
-| `// promise all_required` | Each merge needs a current pass for every order of the three required checks, including repeats, and two distinct independent approvals on that exact result. Every safety check must pass or a person must choose Yes for that result. | Both vote settings, stale answers and repeated submissions on two replicas. |
-| `// promise repairs` | Each repair links its result and the issued answers of the failed group. Both stages share three repairs. | After a repair each reviewer sees their own findings and both commits. |
-| `// promise on_red` | A group waits for its answers. A negative verdict leads to a new plan, a repair or a person. Failure to run costs no repair. A safety nonpass needs a vote. A decision without release stops the run. | A missing proof report is red. A failed sibling takes precedence in either answer order. |
-| `// promise confirmed` | Done returns the latest merge after both checks pass and a tester who neither built nor merged approves that exact result. | Either check or the tester can send a merge back through repair and another vote. |
-| `// promise frontier` | An open turn has pending work. A terminal turn issues only End, with no outstanding or later orders. | A handoff waits for the remaining answers. |
-| `// promise progress` | Each answer lowers a nonnegative rank. At most 55 answers and 56 orders are possible. | A run reaches both bounds with at most three open orders. |
+| Promise | Proven by the program |
+| --- | --- |
+| `// promise outline` | After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders. |
+| `// promise plan_accepted` | Build follows an independent review accepting the latest plan and, if requested, your ‘Build it’ for that plan. There are at most two replans. Every repair follows that build. |
+| `// promise all_required` | Every merge needs three passes and two independent approvals on this commit. Unless you say Yes for it, approval before every merge must be off, the data check must pass and either the risk check passes or an authorized independent judge approves this commit. |
+| `// promise repairs` | Each repair links its result and the issued answers of the group that failed. Both stages share three repairs. |
+| `// promise on_red` | We wait for the group. A problem uses a replan or repair if available. Failure to run costs no repair. Possible data loss always needs you. Other risks follow your choice. A stuck run stops or asks who takes over. Refused merges stop. |
+| `// promise confirmed` | Done names the latest merge, after both checks on it passed and a tester who neither built nor merged approved exactly that result. |
+| `// promise frontier` | Open turns have pending work. A terminal turn emits just one end order with nothing pending or following. |
+| `// promise progress` | Each answer brings the run closer to its end. There are at most 62 answers and 63 orders. |
 
-These proofs assume Guild authenticates participants, checks that the approver is a person, enforces the role exclusions and binds commands to runners.
-Guild must keep results fixed through voting and testing, classify failures correctly and deliver at most one answer per open order and none for End.
-The team relies on accurate reports from runners and people. The proofs cannot establish the quality of a review, what a command actually checked, whether a merge contains the agreed change or whether the test system ran it.
-The order bound says nothing about how long answers take. Guild limits the run to seven days.
+The proofs assume Guild authenticates workers, checks that the approver is a person, enforces role exclusions, binds commands to runners and keeps results fixed. Guild must classify failures correctly and deliver at most one answer per open order and none for End. The [service tests](../../crates/guild-service/tests/contract_fixture/reviewed.rs) exercise those decisions, retries and evidence. The proofs cannot establish the quality of a review, whether a command covered every path, whether a merge contains the agreed change or whether the test system ran it.
 
 ### Move a workspace to version 2
 
-Wait for all replicas to support Guild contract 1.2.0 and for the proof runner to advertise `check_reports`.
+Upgrade every server and runner first. Then enable [`GUILD_REVIEWED_CONTRACTS`](../deployment.md) alongside `GUILD_CONTRACTS`. The reviewed switch defaults to off.
 In `listBuiltInContracts`, the entry with key `chrono-harness-engineering-v2` has `replaces` set to `chrono-harness-engineering`.
-Follow this link to group the two entries under one workflow.
-For a new contract use `createContract` with the new key. For an existing one call `publishContractVersion` on the same contract with the following body.
+Use `createContract` for a new contract or `publishContractVersion` on the existing contract with this body.
 
 ```json
 {"built_in":"chrono-harness-engineering-v2"}
 ```
 
-Publishing leaves the old approval in place. Approve the returned version number and hash with the new assignments and command bindings.
-Starts then use that version. Runs already under way keep their original module, assignments and history.
-The workspace version number counts publications and may differ from the built-in version.
+Publishing keeps the old approval. Approve the returned version number and hash with the new assignments and command bindings. Starts then use that version. Runs already under way keep their module, assignments and history. The workspace version number counts publications and may differ from the built-in version.
 
-Before going back to Guild 1.1.0, finish or cancel all runs whose outlines use `reviewed` or `report` and approve the earlier version again or revoke approval.
-Keep the original files. An older replica can ignore the report requirement and drop new fields on a rewrite.
-After upgrading again, check the stored outlines, republish any affected versions and approve them before starting new runs.
+To stop new reviewed runs, turn off `GUILD_REVIEWED_CONTRACTS`. This hides reviewed entries and refuses new reviewed publications and starts. Keep `GUILD_CONTRACTS` on so workers can finish existing runs. Approve an earlier version or revoke approval. Before going back to Guild 1.1.0, finish or cancel every run using `reviewed` or `report`. Keep the original files. An older server can ignore a report requirement or drop fields on a rewrite. After upgrading again, check stored outlines and republish and approve any affected versions.
 
 ### Check version 2
 
-The two example graphs in the catalog both reach Done. In **All good**, both reviewers approve on the first round.
-In **Changes once**, the breaker requests changes and confirms the new result after Repair.
+Both example graphs in the catalog use **Yes** for all three choices. The person approves the plan and each merge. In **All good**, both change reviewers approve on the first round. In **Changes once**, the breaker requests changes and confirms the new result after Repair. Both reach Done.
+
 To rebuild the module and test each promise with a planted mistake, follow the [builder setup](../contract-builder.md#try-the-example), then run the following commands from the repository root.
 
 ```sh

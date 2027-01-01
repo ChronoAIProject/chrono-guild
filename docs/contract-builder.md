@@ -151,8 +151,8 @@ an escalation and an end can use all 39.
 ## Review the plan before starting work
 
 For a complete example see [Chrono Harness Engineering version 2](contracts/chrono-harness-engineering.md).
-Use the [basic reviewed outline](../contracts/built-in/chrono-harness-engineering-v2/outline.json) and its
-[program](../contracts/built-in/chrono-harness-engineering-v2/contract.rs) together. Set
+Use the [basic reviewed outline](../contracts/builder/tests/reviewed-basic/outline.json) and its
+[program](../contracts/builder/tests/reviewed-basic/contract.rs) together. Set
 `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
 The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
 keeps the original phase names, gate meanings and library promises.
@@ -160,8 +160,8 @@ keeps the original phase names, gate meanings and library promises.
 Build, Repair and Merge each need a required `commit` output. Checks, approvals and the trial are promised for
 exactly that commit, so the builder refuses an outline without it.
 
-For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/builder/tests/reviewed/outline.json)
-and its [program](../contracts/builder/tests/reviewed/contract.rs). Add all three bindings to `reviewed` together.
+For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/built-in/chrono-harness-engineering-v2/outline.json)
+and its [program](../contracts/built-in/chrono-harness-engineering-v2/contract.rs). Add all three bindings to `reviewed` together.
 
 ```json
 {
@@ -207,9 +207,9 @@ A negative trial links only the second result and the trial.
 
 The basic budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders.
 The extended budget is `3 * (1 + replans) + 13 * (1 + repairs) + 2`.
-With two replans and three repairs, the extended fixture allows 62 answers and 63 orders
+With two replans and three repairs, the built-in workflow allows 62 answers and 63 orders
 including the handoff and End. Delegation removes the handoff, leaving at most 61 answers
-and 62 orders. Both profiles allow three outstanding orders. The extended fixture sets a seven-day deadline.
+and 62 orders. Both profiles allow three outstanding orders. The built-in workflow sets a seven-day deadline.
 Use `// promise outline` and `// promise frontier` as before.
 The other six library promises have their own predicates.
 Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder

@@ -20,8 +20,8 @@ pub async fn register(office: &Office, n: usize, options: Value) -> Outcome {
 }
 
 pub async fn reviewed(guild: &Guild, o: &Office) -> Outcome<(ContractId, ApproveContract)> {
-	let outline =
-		include_str!("../../../../contracts/builder/tests/reviewed/outline.json").replace("ask_before_merge", "vote");
+	let outline = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json")
+		.replace("ask_before_merge", "vote");
 	let outline: Value = serde_json::from_str(&outline)?;
 	let commands = outline["commands"].as_array().unwrap().iter().map(|s| s.as_str().unwrap());
 	let caps: Vec<_> = commands.clone().map(|name| format!("command:{name}")).collect();
@@ -34,8 +34,8 @@ pub async fn reviewed(guild: &Guild, o: &Office) -> Outcome<(ContractId, Approve
 		guild,
 		o,
 		outline,
-		include_str!("../../../../contracts/builder/tests/reviewed/contract.rs"),
-		include_bytes!("reviewed.wasm"),
+		include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.rs"),
+		include_bytes!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.wasm"),
 	)
 	.await?;
 	let worker = |n: usize| Assignee::Agent(o.agents[n].id.clone());
@@ -53,6 +53,11 @@ pub async fn reviewed(guild: &Guild, o: &Office) -> Outcome<(ContractId, Approve
 	.into();
 	approval.checks = checks;
 	Ok((cid, approval))
+}
+
+pub fn plan_values() -> Value {
+	json!({"purpose":"Keep the last entry", "invariants":"Preserve order", "proofs":"Length",
+		"tests":"Round trip", "assumptions":"Valid input", "falsifier":"A missing entry"})
 }
 
 pub fn needs(show: bool, delegate: bool) -> StartContract {

@@ -43,10 +43,9 @@ pub fn start(n: Needs) -> Turn<State> {
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-	ensures stuck(ids(), delegated, out, z, q)
+	ensures handoff(ids(), out, z, q)
 ))]
-fn ask(delegated: bool, z: Rounds, q: OrderNo) -> Turn<State> {
-	if delegated { return stop(z); }
+fn ask(z: Rounds, q: OrderNo) -> Turn<State> {
 	single(Phase::Asking, z, Order::Decide { step: Step(16), role: Role(6), of: q })
 }
 
@@ -58,12 +57,12 @@ fn stop(z: Rounds) -> Turn<State> {
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-	ensures repair_or_stop(ids(), delegated, out, z, q, after@)
+	ensures retry(ids(), out, z, q, after@)
 ))]
-fn repair(delegated: bool, z: Rounds, q: OrderNo, after: Vec<OrderNo>) -> Turn<State> {
+fn repair(z: Rounds, q: OrderNo, after: Vec<OrderNo>) -> Turn<State> {
 	match try_round(z) {
 		Some(r) => single(Phase::Repairing, r, Order::Work { step: Step(9), role: Role(3), after }),
-		None => ask(delegated, z, q),
+		None => ask(z, q),
 	}
 }
 
@@ -84,109 +83,65 @@ fn merge(z: Rounds, q: OrderNo) -> Turn<State> {
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-	ensures drain_group(ids(), delegated, out, z, g)
+	ensures finish_group(ids(), out, z, g)
 ))]
-fn drain_or_ask(delegated: bool, z: Rounds, g: Gate) -> Turn<State> {
-	if settled(g) { ask(delegated, z, g.b.of) }
+fn drain_or_ask(z: Rounds, g: Gate) -> Turn<State> {
+	if settled(g) { ask(z, g.b.of) }
 	else { Turn { state: State { phase: Phase::Draining(g), rounds: z }, orders: Vec::new() } }
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-	ensures plan_response(reviewed_ids(), show, delegated, out, z, q, e)
+	ensures challenge_answer(reviewed_ids(), out, z, q, e)
 ))]
-fn consider(show: bool, delegated: bool, z: Rounds, q: OrderNo, e: Event) -> Turn<State> {
+fn consider(z: Rounds, q: OrderNo, e: Event) -> Turn<State> {
 	let mut after = Vec::new();
 	after.push(q);
 	after.push(e.order);
 	#[cfg(verus_only)]
 	proof! { assert(after@ =~= seq![q, e.order]); }
 	match e.what {
-		What::Reviewed { approved: true, .. } if show =>
-			single(Phase::PlanDecision(q), z, Order::Decide { step: Step(17), role: Role(6), of: q }),
 		What::Reviewed { approved: true, .. } =>
 			single(Phase::Building, rounds(3), Order::Work { step: Step(3), role: Role(3), after }),
 		What::Reviewed { approved: false, .. } => match try_round(z) {
 			Some(r) => single(Phase::Planning, r, Order::Work { step: Step(1), role: Role(1), after }),
-			None => ask(delegated, z, q),
+			None => ask(z, q),
 		},
-		_ => ask(delegated, z, q),
-	}
-}
-
-#[cfg_attr(verus_only, verus_spec(out =>
-	ensures decision_answer(reviewed_ids(), delegated, out, z, q, e)
-))]
-fn decide_plan(delegated: bool, z: Rounds, q: OrderNo, e: Event) -> Turn<State> {
-	if q.0 > 200 { return stop(z); }
-	let mut after = Vec::new();
-	after.push(q);
-	after.push(OrderNo(q.0 + 1));
-	after.push(e.order);
-	#[cfg(verus_only)]
-	proof! { assert(after@ =~= seq![q, at_offset(q, 1), e.order]); }
-	match e.what {
-		What::Decided { choice: 2, .. } =>
-			single(Phase::Building, rounds(3), Order::Work { step: Step(3), role: Role(3), after }),
-		What::Decided { choice: 3, .. } => match try_round(z) {
-			Some(r) => single(Phase::Planning, r, Order::Work { step: Step(1), role: Role(1), after }),
-			None => ask(delegated, z, q),
-		},
-		_ => stop(z),
+		_ => ask(z, q),
 	}
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
 	requires e.issued <= 200,
-	ensures check_group_response(reviewed_ids(), delegated, out, z, g, e, last)
+	ensures check_response(reviewed_ids(), out, z, g, e, last)
 ))]
-fn checked_group(delegated: bool, z: Rounds, g: Gate, e: Event, last: bool) -> Turn<State> {
+fn checked_group(z: Rounds, g: Gate, e: Event, last: bool) -> Turn<State> {
 	let x = record_checks(g, &e);
 	let q = g.b.of;
-	if let What::Failed = e.what { return drain_or_ask(delegated, z, x); }
+	if let What::Failed = e.what { return drain_or_ask(z, x); }
 	if !settled(x) {
 		let phase = if last { Phase::Confirming(x) } else { Phase::Checking(x) };
 		return Turn { state: State { phase, rounds: z }, orders: Vec::new() };
 	}
-	if !all_passed(x) { return repair(delegated, z, q, dependencies(g.b)); }
+	if !all_passed(x) { return repair(z, q, dependencies(g.b)); }
 	if last { return single(Phase::Trying(q), z, Order::Review { step: Step(15), role: Role(8), of: q }); }
 	let (pair, orders) = review_batch(q, e.issued, (Step(7), Role(4)), (Step(8), Role(5)));
 	Turn { state: State { phase: Phase::Reviewing(pair), rounds: z }, orders }
 }
 
 #[cfg_attr(verus_only, verus_spec(out =>
-	requires e.issued <= 200,
-	ensures reviews_answer(ids(), n, delegated, Step(19), out, z, g, e)
+	ensures review_response(ids(), n, out, z, g, e)
 ))]
-fn reviewed_group(n: Needs, delegated: bool, z: Rounds, g: Gate, e: Event) -> Turn<State> {
+fn reviewed_group(n: Needs, z: Rounds, g: Gate, e: Event) -> Turn<State> {
 	let x = record(g, &e);
 	let q = g.b.of;
-	if let What::Failed = e.what { return drain_or_ask(delegated, z, x); }
+	if let What::Failed = e.what { return drain_or_ask(z, x); }
 	if !settled(x) {
 		return Turn { state: State { phase: Phase::Reviewing(x), rounds: z }, orders: Vec::new() };
 	}
-	if !opens(x) { return repair(delegated, z, q, dependencies(g.b)); }
-	if n.values.len() > 2 {
-		if let Val::Flag(false) = n.values[2] {
-			let (risks, orders) = check_batch(q, e.issued, None, Step(10), Step(19));
-			return Turn { state: State { phase: Phase::RiskChecks(risks), rounds: z }, orders };
-		}
-	}
-	vote(z, q)
-}
-
-#[cfg_attr(verus_only, verus_spec(out =>
-	ensures risk_response(reviewed_ids(), delegated, out, z, g, e)
-))]
-fn risks(delegated: bool, z: Rounds, g: Gate, e: Event) -> Turn<State> {
-	let x = record_checks(g, &e);
-	let q = g.b.of;
-	if !settled(x) {
-		return Turn { state: State { phase: Phase::RiskChecks(x), rounds: z }, orders: Vec::new() };
-	}
-	if let Mark::Pass = x.z {
-		if let Mark::Pass = x.a { return merge(z, q); }
-		if delegated {
-			return single(Phase::Judging(q), z, Order::Review { step: Step(18), role: Role(9), of: q });
+	if !opens(x) { return repair(z, q, dependencies(g.b)); }
+	if n.values.len() > 1 {
+		if let Val::Flag(false) = n.values[1] {
+			return single(Phase::Weighing(q), z, Order::Check { step: Step(10), of: q });
 		}
 	}
 	vote(z, q)
@@ -198,25 +153,21 @@ fn risks(delegated: bool, z: Rounds, g: Gate, e: Event) -> Turn<State> {
 pub fn next(n: Needs, s: State, e: Event) -> Turn<State> {
 	let z = s.rounds;
 	let q = e.order;
-	let delegated = n.values.len() > 3 && if let Val::Flag(true) = n.values[3] { true } else { false };
-	let show = n.values.len() > 1 && if let Val::Flag(true) = n.values[1] { true } else { false };
 	if e.issued > 200 { return stop(z); }
 	match s.phase {
 		Phase::Planning => if let What::Worked { .. } = e.what {
 			single(Phase::Challenging(q), z, Order::Review { step: Step(2), role: Role(2), of: q })
-		} else { ask(delegated, z, q) },
-		Phase::Challenging(k) => consider(show, delegated, z, k, e),
-		Phase::PlanDecision(k) => decide_plan(delegated, z, k, e),
+		} else { ask(z, q) },
+		Phase::Challenging(k) => consider(z, k, e),
 		Phase::Building | Phase::Repairing => if let What::Worked { .. } = e.what {
 			let (g, orders) = check_batch(q, e.issued, Some(Step(4)), Step(5), Step(6));
 			Turn { state: State { phase: Phase::Checking(g), rounds: z }, orders }
-		} else { ask(delegated, z, q) },
-		Phase::Checking(g) => checked_group(delegated, z, g, e, false),
-		Phase::Reviewing(g) => reviewed_group(n, delegated, z, g, e),
-		Phase::RiskChecks(g) => risks(delegated, z, g, e),
-		Phase::Judging(k) => match e.what {
-			What::Reviewed { approved: true, of, .. } if of.0 == k.0 => merge(z, k),
-			_ => stop(z),
+		} else { ask(z, q) },
+		Phase::Checking(g) => checked_group(z, g, e, false),
+		Phase::Reviewing(g) => reviewed_group(n, z, g, e),
+		Phase::Weighing(k) => match e.what {
+			What::Checked { passed: true, .. } => merge(z, k),
+			_ => vote(z, k),
 		},
 		Phase::Deciding(k) => match e.what {
 			What::Decided { choice: 2, .. } => merge(z, k),
@@ -225,8 +176,8 @@ pub fn next(n: Needs, s: State, e: Event) -> Turn<State> {
 		Phase::Merging(_) => if let What::Worked { .. } = e.what {
 			let (g, orders) = check_batch(q, e.issued, None, Step(13), Step(14));
 			Turn { state: State { phase: Phase::Confirming(g), rounds: z }, orders }
-		} else { ask(delegated, z, q) },
-		Phase::Confirming(g) => checked_group(delegated, z, g, e, true),
+		} else { ask(z, q) },
+		Phase::Confirming(g) => checked_group(z, g, e, true),
 		Phase::Trying(k) => match e.what {
 			What::Reviewed { approved: true, .. } =>
 				single(Phase::Done, z, Order::End { outcome: Outcome::Done, of: Some(k) }),
@@ -236,11 +187,11 @@ pub fn next(n: Needs, s: State, e: Event) -> Turn<State> {
 				after.push(q);
 				#[cfg(verus_only)]
 				proof! { assert(after@ =~= seq![k, q]); }
-				repair(delegated, z, k, after)
+				repair(z, k, after)
 			},
-			_ => ask(delegated, z, k),
+			_ => ask(z, k),
 		},
-		Phase::Draining(g) => drain_or_ask(delegated, z, drain(g, &e)),
+		Phase::Draining(g) => drain_or_ask(z, drain(g, &e)),
 		_ => stop(z),
 	}
 }
@@ -251,7 +202,7 @@ spec fn terminal(p: Phase) -> bool { p is Done || p is Stopped }
 
 spec fn group(p: Phase) -> Option<Gate> {
 	match p {
-		Phase::Checking(g) | Phase::Reviewing(g) | Phase::RiskChecks(g) | Phase::Confirming(g) | Phase::Draining(g) => Some(g),
+		Phase::Checking(g) | Phase::Reviewing(g) | Phase::Confirming(g) | Phase::Draining(g) => Some(g),
 		_ => None,
 	}
 }
@@ -290,7 +241,6 @@ spec fn layout(r: Trace, i: int) -> bool {
 		&&& o[n - 1] is Check || o[n - 1] is Review
 		&&& o[n - 2] is Check || o[n - 2] is Review
 		&&& g.b.test is Some ==> o[n - 3] is Check
-		&&& p is RiskChecks ==> !vote_required(b, r.n)
 		&&& !(p is Draining) ==> issued_group(d, o, p, g.b)
 	} else {
 		&&& a.len() == 1 && o.last() == a[0]
@@ -299,14 +249,10 @@ spec fn layout(r: Trace, i: int) -> bool {
 			Phase::Challenging(q) => q.0 + 1 == n && q.0 >= 1 && i > 0 && r.e[i - 1].order == q
 				&& job(o[q.0 - 1], b.plan) && r.h.filled.contains(((r.h.actor)(q), b.plan.1))
 				&& a[0] == Order::Review { step: d.challenge.0, role: d.challenge.1, of: q },
-			Phase::PlanDecision(q) => q.0 + 2 == n && q.0 >= 1 && i >= 2 && r.e[i - 2].order == q
-				&& r.e[i - 1].order.0 == q.0 + 1 && a[0] == question(d.plan_vote, q)
-				&& job(o[q.0 - 1], b.plan) && flag(r.n, d.plan_input)
-				&& o[q.0 as int] == Order::Review { step: d.challenge.0, role: d.challenge.1, of: q },
 			Phase::Building => job(a[0], b.make),
 			Phase::Repairing => job(a[0], b.fix),
-			Phase::Judging(q) => a[0] == Order::Review { step: d.judge.0, role: d.judge.1, of: q }
-				&& n == q.0 + 8 && !vote_required(b, r.n) && flag(r.n, d.delegate_input),
+			Phase::Weighing(q) => a[0] == Order::Check { step: b.safe, of: q }
+				&& n == q.0 + 6 && !vote_required(b, r.n),
 			Phase::Deciding(q) => a[0] == question(b.vote, q),
 			Phase::Merging(q) => uses(b, a[0], q),
 			Phase::Trying(q) => n == q.0 + 3 && a[0] == Order::Review { step: b.tester.0, role: b.tester.1, of: q },
@@ -322,11 +268,11 @@ spec fn budget(r: Trace, i: int) -> bool {
 	let s = r.t[i].state;
 	let z = s.rounds;
 	let o = sent(r.t, i + 1);
-	&&& 0 <= reviewed_rank(reviewed_ids(), s) <= 62 - i
-	&&& o.len() <= 63
+	&&& 0 <= reviewed_rank(reviewed_ids(), s) <= 55 - i
+	&&& o.len() <= 56
 	&&& z.used <= z.limit
 	&&& count(o, ids().plan) <= 3 && count(o, ids().make) <= 1 && count(o, ids().fix) <= 3
-	&&& if s.phase is Planning || s.phase is Challenging || s.phase is PlanDecision {
+	&&& if s.phase is Planning || s.phase is Challenging {
 		z.limit == 2 && count(o, ids().plan) == z.used + 1
 			&& count(o, ids().fix) == 0 && count(o, ids().make) == 0
 	} else if s.phase is Asking || s.phase is Stopped { true }
@@ -390,7 +336,6 @@ proof fn layout_step(r: Trace, i: int)
 	if let Some(g) = group(p) { settle(r, i, g); }
 	match p {
 		Phase::Checking(_) => { assert(layout(r, i)) by {}; },
-		Phase::RiskChecks(_) => { assert(layout(r, i)) by {}; },
 		Phase::Reviewing(_) => { assert(layout(r, i)) by {}; },
 		Phase::Confirming(_) => { assert(layout(r, i)) by {}; },
 		_ => { assert(layout(r, i)) by {}; },
@@ -475,30 +420,15 @@ proof fn cost(o: Seq<Order>, a: Seq<Order>, id: (Step, Role))
 	}
 }
 
-proof fn rank_step(r: Trace, i: int)
-	requires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1), layout(r, i),
-	ensures 0 <= reviewed_rank(reviewed_ids(), r.t[i].state) < reviewed_rank(reviewed_ids(), r.t[i - 1].state),
-{
-	delivery(r, i);
-	let p = r.t[i - 1].state.phase;
-	if let Some(g) = group(p) { settle(r, i, g); }
-	let d = reviewed_ids();
-	let less = 0 <= reviewed_rank(d, r.t[i].state) < reviewed_rank(d, r.t[i - 1].state);
-	match p {
-		Phase::Checking(_) | Phase::Reviewing(_) => { assert(less) by {}; },
-		Phase::RiskChecks(_) | Phase::Confirming(_) => { assert(less) by {}; },
-		_ => { assert(less) by {}; },
-	}
-}
-
 proof fn budget_step(r: Trace, i: int)
 	requires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1), layout(r, i),
 	ensures budget(r, i), reviewed_rank(reviewed_ids(), r.t[i].state) < reviewed_rank(reviewed_ids(), r.t[i - 1].state),
 {
-	rank_step(r, i);
 	delivery(r, i);
+	let p = r.t[i - 1].state.phase;
 	let a = r.t[i].orders@;
 	let o = sent(r.t, i);
+	if let Some(g) = group(p) { settle(r, i, g); }
 	assert forall|j: int| a.len() > 1 && 0 <= j < a.len() implies !(#[trigger] a[j] is Work) by {}
 	cost(o, a, ids().plan);
 	cost(o, a, ids().make);
@@ -526,23 +456,6 @@ proof fn induct(r: Trace, i: int)
 	}
 }
 
-proof fn delegated_bound(r: Trace, i: int)
-	requires history(model(), r), 0 <= i < r.t.len(), flag(r.n, reviewed_ids().delegate_input),
-	ensures i <= 61, sent(r.t, i + 1).len() <= 62,
-{
-	induct(r, i);
-	if terminal(r.t[i].state.phase) && i > 0 {
-		induct(r, i - 1);
-		delivery(r, i);
-		if i > 1 {
-			induct(r, i - 2);
-			delivery(r, i - 1);
-		}
-		assert(!(r.t[i - 1].state.phase is Asking));
-		assert(reviewed_rank(reviewed_ids(), r.t[i - 1].state) >= 2);
-	}
-}
-
 pub proof fn progress(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
 	ensures claim_reviewed_progress(model(), reviewed_ids(), r, i),
@@ -552,7 +465,6 @@ pub proof fn progress(r: Trace, i: int)
 		induct(r, i - 1);
 		budget_step(r, i);
 	}
-	if flag(r.n, reviewed_ids().delegate_input) { delegated_bound(r, i); }
 }
 
 pub proof fn frontier(r: Trace, i: int)
@@ -601,12 +513,12 @@ spec fn subject_at(r: Trace, i: int) -> bool {
 	let o = sent(r.t, i + 1);
 	let events = r.e.take(i);
 	match p {
-		Phase::Challenging(q) | Phase::PlanDecision(q) => latest_result(events, q),
+		Phase::Challenging(q) => latest_result(events, q),
 		Phase::Building | Phase::Repairing => lineage(r, i, OrderNo(o.len() as u32)),
-		Phase::Checking(g) | Phase::Reviewing(g) | Phase::RiskChecks(g) =>
+		Phase::Checking(g) | Phase::Reviewing(g) =>
 			latest_result(events, g.b.of) && lineage(r, i, g.b.of) && made_here(o, g.b.of),
 		Phase::Draining(g) => latest_result(events, g.b.of),
-		Phase::Judging(q) | Phase::Deciding(q) => latest_result(events, q) && lineage(r, i, q) && made_here(o, q),
+		Phase::Weighing(q) | Phase::Deciding(q) => latest_result(events, q) && lineage(r, i, q) && made_here(o, q),
 		Phase::Merging(q) => latest_result(events, q) && lineage(r, i, OrderNo(o.len() as u32)),
 		Phase::Confirming(g) => latest_result(events, g.b.of) && lineage(r, i, g.b.of)
 			&& job(o[g.b.of.0 - 1], ids().merge) && r.h.filled.contains(((r.h.actor)(g.b.of), ids().merge.1)),
@@ -659,7 +571,7 @@ proof fn single_subject(r: Trace, i: int)
 		assert((o + a).take(o.len() as int) =~= o);
 	}
 	match p {
-		Phase::Challenging(q) | Phase::PlanDecision(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Judging(q) => { keep(r, i, q); },
+		Phase::Challenging(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Weighing(q) => { keep(r, i, q); },
 		_ => {},
 	}
 	if a.len() == 1 {
@@ -691,7 +603,7 @@ proof fn work_phase(r: Trace, i: int, j: int)
 	requires history(model(), r), 0 <= i < r.t.len(), 0 <= j < r.t[i].orders@.len(), r.t[i].orders@[j] is Work,
 	ensures
 		r.t[i].orders@.len() == 1,
-		job(r.t[i].orders@[j], ids().make) ==> r.t[i].state.phase is Building && i > 0 && (r.t[i - 1].state.phase is Challenging || r.t[i - 1].state.phase is PlanDecision),
+		job(r.t[i].orders@[j], ids().make) ==> r.t[i].state.phase is Building && i > 0 && r.t[i - 1].state.phase is Challenging,
 		job(r.t[i].orders@[j], ids().fix) ==> r.t[i].state.phase is Repairing,
 {
 	if i > 0 {
@@ -701,7 +613,7 @@ proof fn work_phase(r: Trace, i: int, j: int)
 }
 
 proof fn acceptance(r: Trace, i: int)
-	requires history(model(), r), 0 < i < r.t.len(), r.t[i - 1].state.phase is Challenging || r.t[i - 1].state.phase is PlanDecision, r.t[i].state.phase is Building,
+	requires history(model(), r), 0 < i < r.t.len(), r.t[i - 1].state.phase is Challenging, r.t[i].state.phase is Building,
 	ensures accepted(model(), reviewed_ids(), r, i, r.t[i].orders@[0]),
 {
 	induct(r, i - 1);
@@ -712,16 +624,6 @@ proof fn acceptance(r: Trace, i: int)
 		keep(r, i, q);
 		assert(r.h.filled.contains(((r.h.actor)(q), ids().plan.1)));
 		assert(seen(r.e.take(i)).contains((e.order, e.what)));
-	}
-	if let Phase::PlanDecision(q) = r.t[i - 1].state.phase {
-		keep(r, i, q);
-		induct(r, i - 2);
-		delivery(r, i - 1);
-		let c = r.e[i - 2];
-		assert(r.t[i - 2].state.phase == Phase::Challenging(q));
-		assert(r.h.filled.contains(((r.h.actor)(q), ids().plan.1)));
-		assert(seen(r.e.take(i - 1)).contains((c.order, c.what)));
-		assert(seen(r.e.take(i)).contains((c.order, c.what)));
 	}
 }
 
@@ -758,7 +660,7 @@ pub proof fn repairs(r: Trace, i: int)
 		let p = r.t[i - 1].state.phase;
 		if let Some(g) = group(p) {
 			settle(r, i, g);
-			if !(p is Draining) && !(p is RiskChecks) && !(r.e[i - 1].what is Failed) { record_answer(r, i, g); }
+			if !(p is Draining) && !(r.e[i - 1].what is Failed) { record_answer(r, i, g); }
 			keep(r, i, g.b.of);
 		}
 		if let Phase::Trying(q) = p { keep(r, i, q); }
@@ -790,7 +692,7 @@ proof fn dependencies_ready(r: Trace, i: int, j: int)
 		assert(has_input(p, g.b.of));
 	}
 	match old {
-		Phase::Challenging(q) | Phase::PlanDecision(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Judging(q) => {
+		Phase::Challenging(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Weighing(q) => {
 			keep(r, i, q);
 			assert(has_input(p, q));
 		},
@@ -812,7 +714,7 @@ proof fn dependencies_ready(r: Trace, i: int, j: int)
 proof fn outline_inputs(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
 	ensures
-		!decision_refused(decision_model(model(), reviewed_ids(), r, i), r, i) || stopped_turn(r.t[i]),
+		!decision_refused(model(), r, i) || stopped_turn(r.t[i]),
 		sent(r.t, i).len() >= i && i < sent(r.t, i + 1).len() <= i + 3,
 		sent(r.t, i).len() == 0 || !(sent(r.t, i).last() is End),
 		forall|j: int| 0 <= j < r.t[i].orders@.len() && #[trigger] r.t[i].orders@[j] is End ==>
@@ -837,7 +739,7 @@ proof fn outline_inputs(r: Trace, i: int)
 		induct(r, i - 1);
 		delivery(r, i);
 	}
-	assert(!decision_refused(decision_model(model(), reviewed_ids(), r, i), r, i) || stopped_turn(t));
+	assert(!decision_refused(model(), r, i) || stopped_turn(t));
 	assert(sent(r.t, i).len() >= i && i < o.len() <= i + 3);
 	assert(sent(r.t, i).len() == 0 || !(sent(r.t, i).last() is End));
 	assert forall|j: int| 0 <= j < a.len() && #[trigger] a[j] is End implies a.len() == 1 && sent(r.t, i).len() == i by {}
@@ -846,14 +748,9 @@ proof fn outline_inputs(r: Trace, i: int)
 	}
 }
 
-proof fn outline_rules(r: Trace, i: int, m: Model)
+pub proof fn outline(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
-		m.phase_number == model().phase_number, m.follows == model().follows,
-		m.declared == model().declared, m.in_state == model().in_state, m.limits == model().limits,
-		m.human == model().human,
-		forall|v: Step| (#[trigger] (m.release_choice)(v) == 0) <==> release_choice(v) == 0,
-		!decision_refused(m, r, i) || stopped_turn(r.t[i]),
-	ensures claim_outline(m, ids(), r, i),
+	ensures claim_outline(model(), ids(), r, i),
 {
 	induct(r, i);
 	let t = r.t[i];
@@ -871,28 +768,16 @@ proof fn outline_rules(r: Trace, i: int, m: Model)
 			keep(r, i, g.b.of);
 		}
 		match old {
-			Phase::Challenging(q) | Phase::PlanDecision(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Judging(q) => { keep(r, i, q); },
+			Phase::Challenging(q) | Phase::Trying(q) | Phase::Deciding(q) | Phase::Weighing(q) => { keep(r, i, q); },
 			_ => {},
 		}
 	}
 	match t.state.phase {
-		Phase::Checking(_) | Phase::Confirming(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		Phase::Reviewing(_) | Phase::Trying(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		Phase::PlanDecision(_) | Phase::Judging(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		Phase::RiskChecks(_) | Phase::Deciding(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		Phase::Asking => { assert(claim_outline(m, ids(), r, i)) by {}; },
-		_ => { assert(claim_outline(m, ids(), r, i)) by {}; },
+		Phase::Checking(_) | Phase::Confirming(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },
+		Phase::Reviewing(_) | Phase::Trying(_) => { assert(claim_outline(model(), ids(), r, i)) by {}; },
+		Phase::Asking => { assert(claim_outline(model(), ids(), r, i)) by {}; },
+		_ => { assert(claim_outline(model(), ids(), r, i)) by {}; },
 	}
-}
-
-pub proof fn outline(r: Trace, i: int)
-	requires history(model(), r), 0 <= i < r.t.len(),
-	ensures claim_reviewed_outline(model(), reviewed_ids(), r, i),
-{
-	outline_inputs(r, i);
-	let m = decision_model(model(), reviewed_ids(), r, i);
-	assert forall|v: Step| (#[trigger] (m.release_choice)(v) == 0) <==> release_choice(v) == 0 by {}
-	outline_rules(r, i, m);
 }
 
 spec fn certificates(r: Trace, i: int) -> bool {
@@ -901,10 +786,7 @@ spec fn certificates(r: Trace, i: int) -> bool {
 	match r.t[i].state.phase {
 		Phase::Checking(g) | Phase::Confirming(g) => marked(p, g, false),
 		Phase::Reviewing(g) => marked(p, g, true) && checks_passed(model(), d, r, i, g.b.of),
-		Phase::RiskChecks(g) => reviewed_result(model(), d, r, i, g.b.of)
-			&& risk_mark(p, g.a, g.b.first, g.b.of) && risk_mark(p, g.z, g.b.second->0, g.b.of),
-		Phase::Judging(q) => reviewed_result(model(), d, r, i, q) && risk_evidence(model(), d, r, i, q, false),
-		Phase::Deciding(q) => reviewed_result(model(), d, r, i, q),
+		Phase::Deciding(q) | Phase::Weighing(q) => reviewed_result(model(), d, r, i, q),
 		Phase::Trying(q) => both_passed(model(), d, r, i, q),
 		_ => true,
 	}
@@ -944,7 +826,7 @@ proof fn kept_review(p: Seq<Event>, e: Event, m: Mark, q: OrderNo, of: OrderNo)
 
 proof fn record_answer(r: Trace, i: int, g: Gate)
 	requires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1), certificates(r, i - 1),
-		group(r.t[i - 1].state.phase) == Some(g), !(r.t[i - 1].state.phase is Draining), !(r.t[i - 1].state.phase is RiskChecks), !(r.e[i - 1].what is Failed),
+		group(r.t[i - 1].state.phase) == Some(g), !(r.t[i - 1].state.phase is Draining), !(r.e[i - 1].what is Failed),
 	ensures marked(r.e.take(i), update(r.t[i - 1].state.phase, g, r.e[i - 1]), r.t[i - 1].state.phase is Reviewing),
 {
 	delivery(r, i);
@@ -995,28 +877,6 @@ proof fn green_reviews(r: Trace, i: int, g: Gate)
 	}
 }
 
-proof fn risk_answers(r: Trace, i: int, g: Gate)
-	requires history(model(), r), 0 < i < r.t.len(), invariant_at(r, i - 1), certificates(r, i - 1),
-		r.t[i - 1].state.phase == Phase::RiskChecks(g),
-	ensures ({
-		let x = put_checks(g, r.e[i - 1]);
-		let p = r.e.take(i);
-		&&& risk_mark(p, x.a, g.b.first, g.b.of) && risk_mark(p, x.z, g.b.second->0, g.b.of)
-		&&& complete(x) && x.z is Pass ==> risk_evidence(model(), reviewed_ids(), r, i, g.b.of, x.a is Pass)
-	}),
-{
-	delivery(r, i);
-	settle(r, i, g);
-	let e = r.e[i - 1];
-	let x = put_checks(g, e);
-	assert(seen(r.e.take(i)) == seen(r.e.take(i - 1)).insert((e.order, e.what)));
-	assert(risk_mark(r.e.take(i), x.a, g.b.first, g.b.of));
-	assert(risk_mark(r.e.take(i), x.z, g.b.second->0, g.b.of));
-	let w = What::Checked { of: g.b.of, passed: true };
-	if x.a is Pass { evidence(r, i, g.b.first, w); }
-	if x.z is Pass { evidence(r, i, g.b.second->0, w); }
-}
-
 proof fn records(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
 	ensures certificates(r, i),
@@ -1030,10 +890,9 @@ proof fn records(r: Trace, i: int)
 	let p = r.t[i - 1].state.phase;
 	let e = r.e[i - 1];
 	if let Some(g) = group(p) {
-		if !(p is Draining) && !(p is RiskChecks) && !(e.what is Failed) { record_answer(r, i, g); }
+		if !(p is Draining) && !(e.what is Failed) { record_answer(r, i, g); }
 		if (p is Checking || p is Confirming) && passed(put_checks(g, e)) { green_checks(r, i, g); }
 		if p is Reviewing && ready(put(g, e)) { green_reviews(r, i, g); }
-		if p is RiskChecks { risk_answers(r, i, g); }
 	}
 }
 
@@ -1044,18 +903,14 @@ pub proof fn confirmed(r: Trace, i: int)
 	induct(r, i);
 	if i == 0 { return; }
 	induct(r, i - 1);
+	subjects(r, i - 1);
+	records(r, i - 1);
 	delivery(r, i);
 	if let Phase::Trying(q) = r.t[i - 1].state.phase {
-		subjects(r, i - 1);
-		records(r, i - 1);
 		keep(r, i, q);
 		let e = r.e[i - 1];
 		assert(r.h.filled.contains(((r.h.actor)(q), ids().merge.1)));
 		assert(seen(r.e.take(i)).contains((e.order, e.what)));
-	} else {
-		let a = r.t[i].orders@;
-		assert(!(r.t[i].state.phase is Done));
-		assert forall|j: int| 0 <= j < a.len() implies !(#[trigger] a[j] matches Order::End { outcome: Outcome::Done, .. }) by {}
 	}
 }
 
@@ -1064,8 +919,6 @@ proof fn issued_position(r: Trace, i: int, k: int)
 	ensures sent(r.t, i + 1)[k] matches Order::Check { step, of } ==> {
 		&&& of.0 <= k
 		&&& required_check(model(), reviewed_ids(), step) ==> k < of.0 + 3
-		&&& command(step) == command(ids().safe) ==> k == of.0 + 5
-		&&& command(step) == command(reviewed_ids().data) ==> k == of.0 + 6
 	},
 	decreases i,
 {
@@ -1114,12 +967,7 @@ proof fn authorize(r: Trace, i: int, q: OrderNo)
 	delivery(r, i);
 	let e = r.e[i - 1];
 	let o = sent(r.t, i + 1);
-	let old = r.t[i - 1].state.phase;
-	if let Phase::RiskChecks(g) = old {
-		settle(r, i, g);
-		risk_answers(r, i, g);
-		assert(g.b.of == q);
-	} else { assert(old == Phase::Deciding(q) || old == Phase::Judging(q)); }
+	assert(r.t[i - 1].state.phase == Phase::Deciding(q) || r.t[i - 1].state.phase == Phase::Weighing(q));
 	keep(r, i, q);
 	assert(reviewed_result(model(), reviewed_ids(), r, i, q));
 	assert forall|k: int| 0 <= k < o.len() implies (#[trigger] o[k] matches Order::Check { step, of } ==>
@@ -1132,21 +980,12 @@ proof fn authorize(r: Trace, i: int, q: OrderNo)
 			}
 		}
 	}
-	if !(old is Deciding) {
-		let d = reviewed_ids();
-		assert forall|k: int| 0 <= k < o.len() implies (#[trigger] o[k] matches Order::Check { step, of } ==> of == q ==> {
-			&&& command(step) == command(ids().safe) ==> k == q.0 + 5
-			&&& command(step) == command(d.data) ==> k == q.0 + 6
-		}) by { issued_position(r, i, k); }
-		if old is Judging {
-			assert(seen(r.e.take(i)).contains((e.order, e.what)));
-			assert(risk_evidence(model(), d, r, i, q, false));
-			assert(judge_approved(model(), d, r, i, q));
-		} else {
-			assert(risk_evidence(model(), d, r, i, q, true));
-			pass_is_current(r, i, q.0 + 5, ids().safe, q);
+	if r.t[i - 1].state.phase is Weighing {
+		assert(current_pass(model(), r, i, ids().safe, q, e.order.0 - 1));
+		assert forall|k: int| 0 <= k < o.len() && (#[trigger] o[k] matches Order::Check { step, of }
+			&& of == q && command(step) == command(ids().safe)) implies k + 1 == e.order.0 by {
+			issued_position(r, i, k);
 		}
-		pass_is_current(r, i, q.0 + 6, d.data, q);
 	}
 }
 

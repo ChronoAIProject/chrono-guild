@@ -390,12 +390,11 @@ fn parallel_gate_and_confirmation_in_the_engine() {
 	assert_eq!((r.events.len(), r.last()), (38, 39));
 }
 
-const REVIEWED_JSON: &str = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json");
+const REVIEWED_JSON: &str = include_str!("../../../../contracts/builder/tests/reviewed-basic/outline.json");
 
 #[test]
 fn reviewed_bindings_follow_positions_and_keep_old_names_available() {
-	let json =
-		REVIEWED_JSON.replace("[4, 5, 6]", "[5,6,4]").replace("Yes", "Proceed").replace("ask_before_merge", "ask");
+	let json = REVIEWED_JSON.replace("[4,5,6]", "[5,6,4]").replace("Yes", "Proceed").replace("ask_before_merge", "ask");
 	let o = outline::parse(&json).unwrap();
 	let mut claims = profile_promises("// promise all_required", true).unwrap();
 	let fields = outline::ids_at(&json, &o, &mut claims).unwrap();
@@ -418,13 +417,13 @@ fn reviewed_bindings_follow_positions_and_keep_old_names_available() {
 
 #[test]
 fn reviewed_checks_cannot_assign_a_role() {
-	reviewed_error(r#""run": "test""#, r#""run": "test","role":"builder""#, "check step 4 cannot have a role");
+	reviewed_error(r#""run":"test""#, r#""run":"test","role":"builder""#, "check step 4 cannot have a role");
 }
 
 #[test]
 fn reviewed_steps_cannot_review_their_own_role() {
 	for (from, to) in [("challenger", "planner"), ("reader", "builder"), ("breaker", "reader"), ("tester", "merger")] {
-		reviewed_error(&format!(r#""role": "{from}""#), &format!(r#""role":"{to}""#), "a role of its own");
+		reviewed_error(&format!(r#""role":"{from}""#), &format!(r#""role":"{to}""#), "a role of its own");
 	}
 }
 
@@ -448,26 +447,25 @@ fn reviewed_error(before: &str, after: &str, expected: &str) {
 
 #[test]
 fn reviewed_errors_name_the_missing_part_and_its_line() {
-	let json = REVIEWED_JSON.replacen(r#""type": "commit""#, r#""type": "text""#, 1);
-	let err = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
-	assert_eq!(err.file, "outline.json");
-	assert!(err.text.contains("Build must give"), "{err:?}");
-	assert!(json.lines().nth(err.line as usize - 1).unwrap().contains(r#""name": "Build""#));
-
 	for (before, after, expected) in [
-		("[4, 5, 6]", "[4,5]", "Checking needs 3"),
-		("[7, 8]", "[7,7]", "distinct Review"),
-		(r#""run": "rules""#, r#""run": "prove""#, "distinct command"),
-		(r#", "run": "rules""#, "", "listed command"),
-		(r#""run": "full""#, r#""run": "missing""#, "listed command"),
-		(r#""vote_input": "ask_before_merge""#, r#""vote_input": "none""#, "required yes_no"),
-		(r#""never": ["planner"]"#, r#""never":[]"#, "list planner"),
-		(r#""never": ["builder"]"#, r#""never":[]"#, "list builder"),
-		(r#""never": ["builder", "reader"]"#, r#""never": ["builder"]"#, "list reader"),
-		(r#""never": ["builder", "merger"]"#, r#""never": ["builder"]"#, "list merger"),
-		(r#""steps": 56"#, r#""steps":55"#, "56 steps"),
-		(r#""at_once": 3"#, r#""at_once":2"#, "3 orders"),
-		(r#""replans": 2"#, r#""replan":2"#, "unknown field"),
+		("[4,5,6]", "[4,5]", "Checking needs 3"),
+		("[7,8]", "[7,7]", "distinct Review"),
+		(
+			r#""role":"builder","gives":[{"name":"commit","type":"commit","required":true}]"#,
+			r#""role":"builder""#,
+			"Build must give",
+		),
+		(r#""run":"rules""#, r#""run":"prove""#, "distinct command"),
+		(r#","run":"rules""#, "", "listed command"),
+		(r#""run":"full""#, r#""run":"missing""#, "listed command"),
+		(r#""vote_input":"ask_before_merge""#, r#""vote_input":"none""#, "required yes_no"),
+		(r#""never":["planner"]"#, r#""never":[]"#, "list planner"),
+		(r#""never":["builder"]"#, r#""never":[]"#, "list builder"),
+		(r#""never":["builder","reader"]"#, r#""never":["builder"]"#, "list reader"),
+		(r#""never":["builder","merger"]"#, r#""never":["builder"]"#, "list merger"),
+		(r#""steps":56"#, r#""steps":55"#, "56 steps"),
+		(r#""at_once":3"#, r#""at_once":2"#, "3 orders"),
+		(r#""replans":2"#, r#""replan":2"#, "unknown field"),
 	] {
 		reviewed_error(before, after, expected);
 	}
@@ -477,28 +475,7 @@ fn reviewed_errors_name_the_missing_part_and_its_line() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn reviewed_groups_drain_and_share_the_repair_budget() {
 	use Reply::*;
-	let rust = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.rs");
-	let dir = source_dir(REVIEWED_JSON, rust);
-	let (v, wasm) = built(build(dir.path()).unwrap());
-	assert_eq!(v.examples.len(), 2);
-	for example in &v.examples {
-		let nodes = &example.graph.nodes;
-		let verdicts = nodes
-			.iter()
-			.filter(|n| n.kind == NodeKind::Review)
-			.map(|n| (n.step.unwrap(), n.outcome.unwrap()))
-			.collect::<Vec<_>>();
-		use NodeOutcome::{Approved, Changes};
-		match example.example {
-			ExampleKind::AllGood => assert_eq!(verdicts, [(2, Approved), (7, Approved), (8, Approved), (15, Approved)]),
-			ExampleKind::ChangesOnce => assert_eq!(
-				verdicts,
-				[(2, Approved), (7, Approved), (8, Changes), (7, Approved), (8, Approved), (15, Approved)]
-			),
-			_ => panic!(),
-		}
-		assert_eq!(nodes.last().unwrap().outcome, Some(NodeOutcome::Done));
-	}
+	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed-basic")).unwrap());
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven && p.text.chars().count() <= 300));
 	assert!(v.promises.iter().all(|p| !p.text.contains('{')));
 	assert_eq!(digest(&wasm), "2a36209f286307f05bc22b515f693890110fdf791c2a8ab5f266db1099aaad41");
@@ -628,7 +605,7 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 	r.stop(No);
 }
 
-const DECISIONS: &str = include_str!("../../../../contracts/builder/tests/reviewed/outline.json");
+const DECISIONS: &str = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json");
 
 #[test]
 fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
@@ -644,11 +621,11 @@ fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 		("agents_decide", "goal", "required yes_no"),
 		("Plan again", "Build it", "different"),
 		("Plan again", "Missing", "option"),
-		(r#","delegate_input":"agents_decide""#, "", "together"),
-		(r#""steps":63"#, r#""steps":62"#, "63 steps"),
-		(r#""reader","breaker","merger""#, r#""reader","breaker""#, "list merger"),
-		(r#""run":"keeps_data""#, r#""run":"safe""#, "distinct command"),
-		(r#""role":"judge""#, r#""role":"approver""#, "agent"),
+		(r#", "delegate_input": "agents_decide""#, "", "together"),
+		(r#""steps": 63"#, r#""steps":62"#, "63 steps"),
+		(r#""reader", "breaker", "merger""#, r#""reader","breaker""#, "list merger"),
+		(r#""run": "keeps_data""#, r#""run":"safe""#, "distinct command"),
+		(r#""role": "judge""#, r#""role":"approver""#, "agent"),
 	] {
 		let json = DECISIONS.replacen(from, to, 1);
 		let problem = outline::parse(&json).and_then(|o| outline::ids_at(&json, &o, &mut [])).unwrap_err();
@@ -660,9 +637,32 @@ fn reviewed_decisions_bind_distinct_flags_and_a_return_choice() {
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn reviewed_plan_and_risk_decisions() {
 	use Reply::*;
-	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed")).unwrap());
-	assert!(wasm == include_bytes!("../../../guild-service/tests/contract_fixture/reviewed.wasm").as_slice());
+	let rust = include_str!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.rs");
+	let dir = source_dir(DECISIONS, rust);
+	let (v, wasm) = built(build(dir.path()).unwrap());
+	assert!(
+		wasm == include_bytes!("../../../../contracts/built-in/chrono-harness-engineering-v2/contract.wasm").as_slice()
+	);
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven));
+	assert_eq!(v.examples.len(), 2);
+	for example in &v.examples {
+		let nodes = &example.graph.nodes;
+		let verdicts = nodes
+			.iter()
+			.filter(|n| n.kind == NodeKind::Review)
+			.map(|n| (n.step.unwrap(), n.outcome.unwrap()))
+			.collect::<Vec<_>>();
+		use NodeOutcome::{Approved, Changes};
+		match example.example {
+			ExampleKind::AllGood => assert_eq!(verdicts, [(2, Approved), (7, Approved), (8, Approved), (15, Approved)]),
+			ExampleKind::ChangesOnce => assert_eq!(
+				verdicts,
+				[(2, Approved), (7, Approved), (8, Changes), (7, Approved), (8, Approved), (15, Approved)]
+			),
+			_ => panic!(),
+		}
+		assert_eq!(nodes.last().unwrap().outcome, Some(NodeOutcome::Done));
+	}
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("62 answers and 63 orders.")));
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
