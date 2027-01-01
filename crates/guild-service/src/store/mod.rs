@@ -805,6 +805,14 @@ mod tests {
 		let mut tx = store.begin().await.unwrap();
 		let latest = tx.project::<Note, Rank>(&Query::default().newest(2), &["rank"]).await.unwrap();
 		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [2, 3]);
+		tx.delete::<Note>("c");
+		tx.put(&note("b", 4)).await.unwrap();
+		tx.put(&note("d", 5)).await.unwrap();
+		let latest = tx.project::<Note, Rank>(&Query::default().newest(2), &["rank"]).await.unwrap();
+		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [4, 5]);
+		let small = Query::default().at_most("rank", 3).newest(2);
+		let latest = tx.project::<Note, Rank>(&small, &["rank"]).await.unwrap();
+		assert_eq!(latest.into_iter().map(|r| r.rank).collect::<Vec<_>>(), [1]);
 	}
 
 	#[tokio::test]

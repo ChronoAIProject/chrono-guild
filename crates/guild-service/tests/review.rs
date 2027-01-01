@@ -210,6 +210,230 @@ async fn a_department_check_names_the_holder_then_the_submitting_agent_or_assign
 	guild.clean().await
 }
 
+mod checking_work {
+	use super::*;
+	use guild_client::contract::{
+		org::{Lifecycle, UpdateDepartment},
+		runtime::{PutConnection, Scope},
+	};
+
+	async fn memory() -> Outcome<Guild> {
+		Guild::with(1, vec![("GUILD_MONGODB_URL", String::new()), ("GUILD_VALKEY_URL", String::new())]).await
+	}
+
+	async fn before_checks(guild: &Guild, check: &WorkItem) -> Outcome {
+		let items = guild.data().await?.collection::<Document>("work_items");
+		let key = doc! { "_id": format!("{}/{}", check.workspace_id, check.id) };
+		let old = doc! { "$set": { "i.v": 5_i64 }, "$unset": { "i.checks": "" } };
+		assert_eq!(items.update_one(key, old).await?.modified_count, 1);
+		Ok(())
+	}
+
+	async fn claim_check(guild: &Guild, old: bool) -> Outcome {
+		let office = open(guild, 2).await?;
+		let (id, person) = (&office.workspace.id, &office.person);
+		let worker = agent(&office, 1);
+		let wanted = json!({"name":"Review", "leader":worker, "routing":"open"});
+		let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
+		let item = create(&office, person, |task| {
+			task.participants = vec![Participant::Agent(office.agents[1].id.clone())];
+		})
+		.await?;
+		let (_, held) = hold(&office, 0, &item).await?;
+		hand_in(&office, 0, &held).await?;
+		let check = create(&office, person, |task| {
+			task.assignee = Some(team.id.into());
+			task.checks_id = Some(item.id.clone());
+			task.blocked_by = vec![item.id.clone()];
+		})
+		.await?;
+		if old {
+			before_checks(guild, &check).await?;
+		}
+		let key = random();
+		let claim_again = async || -> Outcome<_> {
+			let run = office.worker(1).claim_work_item(id, &check.id, &claim(None), &key).await?;
+			assert_eq!(run.work_item.status, Status::Working);
+			assert_eq!(run.related[0].work_item_id, item.id);
+			Ok(run.related[0].reviews.clone())
+		};
+		let first = claim_again().await?;
+		let repeat = claim_again().await?;
+		let after = read(&office, &item).await?.reviews.unwrap();
+		assert_eq!(after.len(), 1);
+		assert_eq!(after[0].work_item_id, Some(check.id));
+		assert_eq!(after[0].status, Some(Status::Working));
+		assert_eq!(after[0].reviewer, to(&worker).assignee);
+		assert_eq!(first, repeat);
+		assert_eq!(first, (!old).then_some(after));
+		Ok(())
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn claim_and_repeat_show_the_holder_in_memory() -> Outcome {
+		claim_check(&memory().await?, false).await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn claim_and_repeat_show_the_holder() -> Outcome {
+		let guild = Guild::start(2).await?;
+		claim_check(&guild, false).await?;
+		guild.clean().await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn claim_of_the_last_old_check_leaves_reviews_unknown() -> Outcome {
+		let guild = Guild::start(1).await?;
+		claim_check(&guild, true).await?;
+		guild.clean().await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn first_child_sees_the_open_review_of_an_old_parent() -> Outcome {
+		let guild = Guild::start(1).await?;
+		let office = open(&guild, 2).await?;
+		let item = office.assign(0).await?;
+		let parent = check(&office, &item, 1).await?;
+		before_checks(&guild, &parent).await?;
+		let task = CreateWorkItem { parent_id: Some(parent.id.clone()), checks_id: Some(item.id), ..office.task(1) };
+		let key = random();
+		let create = async || office.person.create_work_item(&office.workspace.id, &task, &key).await;
+		let first = create().await?.notes;
+		assert_eq!(first, create().await?.notes);
+		assert_eq!(first.len(), 1);
+		assert_eq!(first[0].code, NoteCode::ReviewOpen);
+		assert_eq!(first[0].review.as_ref().unwrap().work_item_id, Some(parent.id));
+		guild.clean().await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn reassignment_after_changes_names_the_new_reviewer() -> Outcome {
+		let guild = Guild::start(1).await?;
+		let office = open(&guild, 4).await?;
+		let (id, person) = (&office.workspace.id, &office.person);
+		let item = office.assign(3).await?;
+		let check = create(&office, person, |task| {
+			task.checks_id = Some(item.id.clone());
+			task.review = by(&agent(&office, 1));
+		})
+		.await?;
+		let (_, held) = hold(&office, 0, &check).await?;
+		hand_in(&office, 0, &held).await?;
+		let ask = asked(&office, &check).await?;
+		let change = verdict(Verdict::RequestChanges, "Check again");
+		office.worker(1).answer_ask(id, &ask.id, &change, &random()).await?;
+		let worker = agent(&office, 2);
+		let next = to(&worker);
+		person.assign_work_item(id, &check.id, &next, &random()).await?;
+		let review = async || -> Outcome<_> { Ok(read(&office, &item).await?.reviews.unwrap().remove(0)) };
+		let queued = review().await?;
+		let task = CreateWorkItem { blocked_by: vec![item.id.clone()], ..office.task(2) };
+		let note = person.create_work_item(id, &task, &random()).await?.notes.remove(0);
+		assert_eq!(note.code, NoteCode::ReviewOpen);
+		assert!(note.detail.contains(office.agents[2].id.as_str()));
+		assert_eq!(note.review.as_ref(), Some(&queued));
+		assert_eq!(queued.status, Some(Status::Queued));
+		assert_eq!(queued.reviewer, next.assignee);
+		let role = "Proofreader";
+		let wanted = json!({"name":"Review", "leader":worker, "routing":"open",
+			"roles":[{"name":role, "members":[worker]}]});
+		let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
+		let assignee = Some(Assignee::Department { id: team.id, role: Some(role.into()) });
+		let next = Assign { assignee, note: String::new() };
+		person.assign_work_item(id, &check.id, &next, &random()).await?;
+		assert_eq!(review().await?.reviewer, next.assignee);
+		guild.clean().await
+	}
+
+	async fn note_for_participant(guild: &Guild) -> Outcome {
+		let office = open(guild, 5).await?;
+		let item = office.assign(0).await?;
+		let first = check(&office, &item, 1).await?;
+		for n in 0..20 {
+			let holder = 2 + n % 3;
+			let task = CreateWorkItem {
+				checks_id: Some(item.id.clone()),
+				participants: vec![Participant::Agent(office.agents[1].id.clone())],
+				..office.task(holder)
+			};
+			let active = office.person.create_work_item(&office.workspace.id, &task, &random()).await?;
+			hold(&office, holder, &active).await?;
+		}
+		let made = check(&office, &item, 1).await?;
+		assert_eq!(made.notes.len(), 1);
+		assert_eq!(made.notes[0].code, NoteCode::ReviewOpen);
+		assert_eq!(made.notes[0].review.as_ref().unwrap().work_item_id, Some(first.id));
+		Ok(())
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn other_holders_do_not_use_the_note_limit_in_memory() -> Outcome {
+		note_for_participant(&memory().await?).await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn other_holders_do_not_use_the_note_limit() -> Outcome {
+		let guild = Guild::start(1).await?;
+		note_for_participant(&guild).await?;
+		guild.clean().await
+	}
+
+	#[tokio::test(flavor = "multi_thread")]
+	async fn reviews_and_the_work_tree_show_the_same_checks() -> Outcome {
+		let guild = memory().await?;
+		let office = open(&guild, 4).await?;
+		let (id, person) = (&office.workspace.id, &office.person);
+		person.put_member(id, "other", &PutMember::new("Other", Role::Member)).await?;
+		let owner = client(&guild.url, "dev-person-other");
+		let wanted = json!({"name":"Other", "delivery":{"type":"stream"}});
+		let runtime = owner.create_runtime(&serde_json::from_value(wanted)?, &random()).await?.runtime.id;
+		let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform]);
+		person.put_connection(id, &runtime, &scopes).await?;
+		let wanted = json!({"name":"Worker", "owner":{"type":"person","id":"other"}, "access":"workspace"});
+		let other = owner.put_agent(id, &runtime, "other", &serde_json::from_value(wanted)?).await?;
+		let wanted = json!({"name":"Review", "leader":agent(&office, 1), "routing":"open"});
+		let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
+		let participants = vec![Participant::Agent(office.agents[1].id.clone()), Participant::Agent(other.id.clone())];
+		let parent = CreateWorkItem { participants: participants.clone(), ..office.task(2) };
+		let parent = person.create_work_item(id, &parent, &random()).await?;
+		let item = create(&office, person, |task| {
+			task.participants = participants;
+			task.participants.push(Participant::Agent(office.agents[2].id.clone()));
+		})
+		.await?;
+		for participants in [vec![], vec![Participant::Department(team.id.clone())]] {
+			let task = CreateWorkItem {
+				parent_id: Some(parent.id.clone()),
+				checks_id: Some(item.id.clone()),
+				participants,
+				..office.task(3)
+			};
+			person.create_work_item(id, &task, &random()).await?;
+		}
+		hold(&office, 2, &parent).await?;
+		for active in [true, false] {
+			if !active {
+				let archive = UpdateDepartment { state: Some(Lifecycle::Archived), ..Default::default() };
+				person.update_department(id, &team.id, team.revision, &archive, &random()).await?;
+			}
+			for (caller, count) in [
+				(person, 2),
+				(&office.worker(1), usize::from(active)),
+				(&office.worker(2), 2),
+				(&office.runtime.as_runtime(&office.runtime_id), 2),
+				(&owner.as_agent(&other.id), 0),
+			] {
+				let tree = caller.get_work_tree(id, &parent.key, &PageQuery::default()).await?;
+				let checks = tree.items.into_iter().filter_map(|i| i.parent_id.map(|_| i.id)).collect::<Vec<_>>();
+				assert_eq!(checks.len(), count);
+				let reviews = caller.get_work_item(id, &item.key).await?.reviews.unwrap();
+				assert_eq!(reviews.into_iter().filter_map(|r| r.work_item_id).collect::<Vec<_>>(), checks);
+			}
+		}
+		Ok(())
+	}
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_new_check_does_not_replace_the_twentieth_earlier_one_in_the_note() -> Outcome {
 	let guild = Guild::start(1).await?;
