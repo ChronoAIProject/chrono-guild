@@ -239,6 +239,10 @@ async fn reviews_are_unknown_until_the_workspace_has_rebuilt_its_asks() -> Outco
 			.then_some(()))
 	})
 	.await?;
+	until("the parent is on offer again", 20, async || {
+		Ok(read(&office, &parent).await?.holds.is_empty().then_some(()))
+	})
+	.await?;
 	let (after, _) = hold(&office, 2, &parent).await?;
 	let rebuilt = notes().await?;
 	assert_eq!(rebuilt, during);

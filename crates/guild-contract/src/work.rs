@@ -286,8 +286,9 @@ pub struct WorkItem<I = Value> {
 	/// them with `listComments`. Where it is absent, it means "not counted here" and never zero.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub comment_count: Option<u64>,
-	/// The newest 20 open or answered reviews, oldest first. Only in `getWorkItem` when the caller can read
-	/// the asks. An empty list means no reviews. An absent field says nothing about them.
+	/// Up to 20 recent open or answered reviews, oldest first. Only in `getWorkItem`. An empty list means
+	/// no reviews. Guild omits the field if the caller cannot read the asks or the workspace still has
+	/// older asks to rebuild. In briefings a shared read can also leave out rounds or whole lists.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,
@@ -744,8 +745,10 @@ pub struct RelatedResult {
 	pub key: String,
 	pub title: String,
 	pub status: Status,
-	/// As in `getWorkItem`, the newest 20 open or answered reviews, oldest first. Absent when the caller
-	/// cannot read the asks. Only an empty list means no reviews.
+	/// Up to 20 recent open or answered reviews per item, oldest first. All items share one read, so a list
+	/// may show only the newest rounds. Guild omits the field if the caller cannot read the asks, if the
+	/// read reaches its count or byte limit without finding a review for this item, or if the workspace
+	/// still has older asks to rebuild. Only an empty list means no reviews.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,

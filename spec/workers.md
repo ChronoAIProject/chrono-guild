@@ -401,7 +401,9 @@ When your agent [splits work](coordination.md#split-work), call `createWorkItem`
 
 Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
 
-Guild reads the latest 20 open or answered reviews for one item. A briefing shares a limit of 20 times the number of visible items, up to 200, and shows at most 20 per item. Rounds stay in order even if the clocks disagree. When the read reaches its limit, Guild omits `reviews` for items it found no reviews for. Only an empty list means no reviews.
+Guild shows up to 20 recent open or answered reviews per item, oldest first. Rounds stay in order even if the clocks disagree. A briefing shares one read of 20 times the number of visible items, up to 200. It can show only the newest rounds for an item. If the read reaches its count or byte limit, Guild omits `reviews` for each item for which it found nothing.
+
+Only an empty list means no reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask in the workspace still needs its search fields rebuilt. During the rebuild, `createWorkItem` can still find an open review by item and recipient in a limited read of open asks.
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 

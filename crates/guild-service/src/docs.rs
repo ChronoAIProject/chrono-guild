@@ -56,7 +56,7 @@ pub const ITEMS_VERSION: i64 = 5;
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
-pub const ASKS_VERSION: i64 = 3;
+pub const ASKS_VERSION: i64 = 4;
 pub const EVENTS_VERSION: i64 = 2;
 /// An event that says not yet what it is about.
 pub const EVENTS_WITHOUT_FILTERS: i64 = 1;
@@ -786,6 +786,10 @@ pub struct GuidanceDoc {
 	pub line: Option<WorkItemId>,
 }
 
+pub fn open_review_key(item: &WorkItemId) -> String {
+	format!("open/{item}")
+}
+
 impl AskDoc {
 	/// The work item. A question to the coordinator is filed under the workspace.
 	pub fn place(&self) -> &str {
@@ -1468,6 +1472,10 @@ docs! {
 		"item" => [d.place()],
 		"review" => match (&d.ask.body, d.ask.state) {
 			(AskBody::Review { .. }, AskState::Open | AskState::Answered) => d.ask.work_item_id.as_ref().map(WorkItemId::as_str),
+			_ => None,
+		},
+		"review" => match (&d.ask.body, d.ask.state) {
+			(AskBody::Review { .. }, AskState::Open) => d.ask.work_item_id.as_ref().map(open_review_key),
 			_ => None,
 		},
 		"state" => [word(d.ask.state)],

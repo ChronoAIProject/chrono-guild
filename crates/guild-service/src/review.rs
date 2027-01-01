@@ -6,7 +6,7 @@ use guild_contract::{ask::*, common::*, error::ErrorCode, ids::*, lifecycle::*, 
 
 use crate::{
 	boxed::boxed,
-	cx::{Cx, Who},
+	cx::{Cx, ENOUGH_BYTES, Who},
 	docs::*,
 	fault::{Fault, refuse},
 	leaders::is_up,
@@ -77,10 +77,28 @@ impl Cx<'_> {
 			return Ok(reviews);
 		}
 		let limit = (reviews.len() * REVIEWS_PER_ITEM).min(200);
-		let mut query = Query::default().one_of("review", reviews.keys().map(WorkItemId::as_str)).newest(limit);
-		if let Some(who) = open_to {
-			query = query.is("open_to", party_id(who));
-		}
+		let asks = if let Some(who) = open_to {
+			let query = Query::default().one_of("review", reviews.keys().map(open_review_key)).limit(reviews.len());
+			let mut open = self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?;
+			// Each item in review has one open ask. An older writer can leave it without the search key.
+			if open.docs.len() < reviews.len() && open.bytes < ENOUGH_BYTES {
+				let indexed: BTreeSet<_> = open.docs.iter().filter_map(|d| d.ask.work_item_id.as_ref()).collect();
+				let missing = reviews.keys().filter(|id| !indexed.contains(id)).map(WorkItemId::as_str);
+				let old = Query::default().one_of("item", missing).is("open_to", party_id(who)).newest(limit);
+				let fallback = self.tx.find_part::<AskDoc>(old, ENOUGH_BYTES - open.bytes).await?;
+				open.docs.extend(fallback.docs);
+			}
+			open.docs.retain(|doc| &doc.ask.to == who);
+			open
+		} else {
+			let old = Query::default().before(INDEX_VERSION, ASKS_VERSION).starting(self.workspace_id().as_str());
+			if !self.tx.keys_of::<AskDoc>(old.limit(1)).await?.is_empty() {
+				return Ok(BTreeMap::new());
+			}
+			// Ask ids follow workspace order even when replica clocks disagree.
+			let query = Query::default().one_of("review", reviews.keys().map(WorkItemId::as_str)).newest(limit);
+			self.tx.find_part::<AskDoc>(query, ENOUGH_BYTES).await?
+		};
 		let review = |AskDoc { ask, .. }: AskDoc| {
 			let AskBody::Review { run_id, round } = ask.body else { return None };
 			let verdict = match (ask.state, ask.answer) {
@@ -103,10 +121,8 @@ impl Cx<'_> {
 			};
 			Some((ask.work_item_id?, review))
 		};
-		// Ask ids follow workspace order even when replica clocks disagree.
-		let asks = self.tx.find::<AskDoc>(query).await?;
-		let full = asks.len() == limit;
-		for (id, review) in asks.into_iter().filter_map(review) {
+		let full = asks.next.is_some() || asks.docs.len() == limit;
+		for (id, review) in asks.docs.into_iter().filter_map(review) {
 			reviews.entry(id).or_default().push(review);
 		}
 		reviews.retain(|_, list| {
