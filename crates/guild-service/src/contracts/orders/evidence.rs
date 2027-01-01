@@ -14,7 +14,8 @@ pub(super) struct Notes {
 	pub run_id: Option<RunId>,
 	pub findings: Vec<Finding>,
 	pub earlier: Vec<String>,
-	pub plan: Option<(String, String)>,
+	/// Its text, its key and where a worker finds it.
+	pub plan: Option<(String, String, String)>,
 	show_reviews: bool,
 	decisions: Vec<String>,
 }
@@ -23,6 +24,7 @@ pub(super) struct Finding {
 	pub line: String,
 	pub text: String,
 	pub key: String,
+	pub source: String,
 	pub green: bool,
 	pub reported: bool,
 }
@@ -33,8 +35,8 @@ impl Notes {
 			details.push_str("\n\n");
 			details.push_str(decision);
 		}
-		if let Some((key, text)) = &self.plan {
-			details.push_str(&format!("\n\nAccepted plan ({key}):{}", goal::shorten(text, 2000, key)));
+		if let Some((text, key, source)) = &self.plan {
+			details.push_str(&format!("\n\nAccepted plan ({key}):{}", goal::shorten(text, 2000, source)));
 		}
 		if !self.findings.is_empty() {
 			details.push_str("\n\nWhat was found about it:");
@@ -47,7 +49,7 @@ impl Notes {
 				details.push_str(&finding.text);
 			} else if (!finding.green || self.show_reviews) && !finding.text.is_empty() {
 				details.push_str("\nFindings:");
-				details.push_str(&goal::shorten(&finding.text, 500, &finding.key));
+				details.push_str(&goal::shorten(&finding.text, 500, &finding.source));
 			}
 		}
 	}
@@ -98,7 +100,7 @@ fn finding(
 	} else {
 		String::new()
 	};
-	Ok(Finding { line, text, key, green, reported })
+	Ok(Finding { line, text, key, source: goal::source(item), green, reported })
 }
 
 fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &NodeSubject) -> Result<String, Fault> {
@@ -283,7 +285,7 @@ impl ContractRunDoc {
 		{
 			let plan = cx.item(&self.steps[i].item).await?;
 			if let Some(result) = completed(&plan.item) {
-				notes.plan = Some((plan.item.key.clone(), goal::quote(&result.summary)));
+				notes.plan = Some((goal::quote(&result.summary), plan.item.key.clone(), goal::source(&plan.item)));
 			}
 		}
 		let answers = self.answers_about(&orders, events.iter(), subject, next.kind, stage)?;
@@ -538,7 +540,8 @@ impl Cx<'_> {
 		self.tx.load::<ItemDoc>(keys).await?;
 		let mut references = vec![];
 		for i in in_goal {
-			references.push(self.item(&doc.steps[i].item).await?.item.key.clone());
+			let prior = &self.item(&doc.steps[i].item).await?.item;
+			references.push((prior.key.clone(), goal::source(prior)));
 		}
 		let parties: Vec<_> = answers.iter().filter_map(|e| doc.steps[e.order.0 as usize - 1].by.clone()).collect();
 		let names = names(self, &parties).await?;
@@ -558,14 +561,22 @@ impl Cx<'_> {
 			let step = step_of(outline, &orders[i])?;
 			let mut found = finding(step, &event.what, &prior.item, by, saved.run_id.as_ref())?;
 			if link.kind == StepKind::Review && step.kind == StepKind::Review {
-				found.line.insert_str(0, "\nConfirm the difference from the earlier review without starting again.\n");
+				// A new plan replaces the earlier one. A repair changes the same work.
+				let scope = if super::super::in_phase(outline, step, "Challenging") {
+					"\nThis was found about an earlier plan. Yours is a new plan, so check all of it.\n"
+				} else {
+					"\nConfirm the difference from the earlier review without starting again.\n"
+				};
+				found.line.insert_str(0, scope);
 				if let Some(commit) = saved.subject.as_ref().and_then(|s| s.commit.as_deref()) {
 					found.line.push_str(&format!(" Previous commit {commit}."));
 				}
 			}
-			fields.push(goal::finding_field(found));
+			let source = std::mem::take(&mut found.source);
+			fields.push(goal::finding_field(found, source));
 		}
-		goal::supplement(&mut item.goal, &item.key, fields, references);
+		let own = goal::source(item);
+		goal::supplement(&mut item.goal, &own, fields, references);
 		Ok(())
 	}
 }

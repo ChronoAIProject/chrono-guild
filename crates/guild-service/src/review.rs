@@ -34,6 +34,8 @@ pub(crate) struct StepWorkers {
 	parts: BTreeMap<String, Party>,
 	assigned: BTreeMap<WorkItemId, Party>,
 	pub holder: Option<Party>,
+	/// Everyone who reviews or has reviewed one of its parts on request.
+	pub reviewers: BTreeMap<String, Party>,
 	busy: BTreeSet<String>,
 }
 
@@ -409,7 +411,26 @@ impl Cx<'_> {
 					group.ran(who, step != &id);
 				}
 			}
-			let agents = workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder));
+			let parts = above.iter().filter(|(id, (step, _))| *id != step).map(|(id, _)| id.as_str());
+			let parts = parts.collect::<Vec<_>>();
+			if !parts.is_empty() {
+				let asks = Query::default().one_of("item", parts);
+				let reviewer = |doc: AskDoc| {
+					let ask = doc.ask;
+					let who = match (&ask.body, ask.state) {
+						(AskBody::Review { .. }, AskState::Open) => ask.to,
+						(AskBody::Review { .. }, AskState::Answered) => ask.answered_by?,
+						_ => return None,
+					};
+					Some((ask.work_item_id?, who))
+				};
+				for (id, who) in self.tx.sift(asks, reviewer).await? {
+					let group = workers.entry(above[&id].0.clone()).or_default();
+					group.reviewers.insert(party_id(&who).to_owned(), who);
+				}
+			}
+			let agents =
+				workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder).chain(g.reviewers.values()));
 			let keys = agents
 				.filter_map(|p| match p {
 					Party::Agent(id) => Some(within(&self.workspace_id(), id)),

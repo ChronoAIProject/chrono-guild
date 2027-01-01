@@ -427,7 +427,7 @@ async fn a_refused_plan_and_its_challenge_stay_in_the_next_briefing() -> Outcome
 	let goal = &briefing.work_item.goal;
 	assert!(goal.chars().count() <= 16_000);
 	for (item, beginning, full) in [(&plan, "First proposal", text), (&items[2], "Explain the last part", challenge)] {
-		assert!(goal.contains(beginning) && goal.contains(&format!("… (see {})", item.key)));
+		assert!(goal.contains(beginning) && goal.contains(&format!("… (see {}, {})", item.key, item.id)));
 		let prior = briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
 		assert!(json!(prior.result).to_string().contains(&full));
 	}

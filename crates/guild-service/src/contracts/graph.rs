@@ -208,7 +208,8 @@ fn evidence(
 			(if *passed { NodeOutcome::Passed } else { NodeOutcome::Failed }, check)
 		}
 		What::Reviewed { approved, .. } => {
-			let text = values["findings"].as_str().unwrap_or(&result?.summary);
+			let findings = values["findings"].as_str().filter(|text| !text.trim().is_empty());
+			let text = findings.unwrap_or(&result?.summary);
 			let mut chars = text.chars();
 			let findings = chars.by_ref().take(500).collect();
 			let cut = chars.next().is_some();

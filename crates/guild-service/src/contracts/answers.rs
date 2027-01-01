@@ -184,6 +184,7 @@ impl ContractRunDoc {
 			if let Some(group) = group {
 				if rule.is_some() && outline.reviewed.as_ref().is_some_and(|p| p.delegate_input.is_some()) {
 					rules.reviewers.extend(group.busy());
+					others.extend(group.reviewers.values().map(|worker| (worker.clone(), by_owner)));
 				}
 				others.extend(group.assigned_and_parts().map(|worker| (worker.clone(), by_owner)));
 			}

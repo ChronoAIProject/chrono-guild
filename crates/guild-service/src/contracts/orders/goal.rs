@@ -124,11 +124,17 @@ pub(super) fn compose(
 	goal
 }
 
-pub(super) fn shorten(text: &str, limit: usize, key: &str) -> String {
+/// Where a worker finds the full text. People know an item by its key. A
+/// worker's tools can ask for the id.
+pub(super) fn source(item: &crate::docs::StoredItem) -> String {
+	format!("{}, {}", item.key, item.id)
+}
+
+pub(super) fn shorten(text: &str, limit: usize, source: &str) -> String {
 	if text.chars().nth(limit).is_none() {
 		return text.to_owned();
 	}
-	let more = format!("… (see {key})");
+	let more = format!("… (see {source})");
 	let mut result: String = text.chars().take(limit.saturating_sub(more.chars().count())).collect();
 	result.push_str(&more);
 	result
@@ -176,42 +182,44 @@ fn trim(fields: &mut [Field], excess: &mut usize, longest: bool) {
 	}
 }
 
-pub(super) fn finding_field(f: super::evidence::Finding) -> Field {
+pub(super) fn finding_field(f: super::evidence::Finding, source: String) -> Field {
 	let mut label = format!("\n{}", f.line);
 	if !f.text.is_empty() {
 		label.push_str(if f.reported { "\nReport:" } else { "\nFindings:" });
 	}
-	Field::new(label, f.text, f.key)
+	Field::new(label, f.text, source)
 }
 
 pub(super) fn result_fields(item: &crate::docs::StoredItem, heading: &str, fields: &mut Vec<Field>) {
 	let Some(result) = super::completed(item) else { return };
-	let key = &item.key;
-	fields.push(Field::new(format!("\n\n{heading} ({key}):"), quote(&result.summary), key));
+	let source = source(item);
+	fields.push(Field::new(format!("\n\n{heading} ({}):", item.key), quote(&result.summary), &source));
 	if let Some(values) = result.output.as_ref().and_then(|o| o.get("values")) {
 		for expected in &item.expected_values {
 			let name = &expected.name;
 			if let Some(v) = values.get(name) {
-				fields.push(Field::new(format!("\n{name}:"), value(v), key));
+				fields.push(Field::new(format!("\n{name}:"), value(v), &source));
 			}
 		}
 	}
 }
 
-pub(super) fn supplement(goal: &mut String, key: &str, mut fields: Vec<Field>, in_goal: Vec<String>) {
+/// `own` names the order itself. `in_goal` holds the key and the source of
+/// each result that the stored goal already names.
+pub(super) fn supplement(goal: &mut String, own: &str, mut fields: Vec<Field>, in_goal: Vec<(String, String)>) {
 	let size = fields.iter().map(Field::size).sum::<usize>();
 	let mut excess = (size + goal.chars().count()).saturating_sub(MAX);
 	trim(&mut fields, &mut excess, true);
 	if excess > 0 {
-		*goal = shorten(goal, goal.chars().count().saturating_sub(excess).max(1024), key);
+		*goal = shorten(goal, goal.chars().count().saturating_sub(excess).max(1024), own);
 	}
 	// Shortening the stored goal can also remove links to checks and reviews.
 	let mut sources = std::collections::BTreeSet::new();
 	let mut omitted = 0;
 	let mut length = goal.chars().count() + fields.iter().map(Field::size).sum::<usize>();
 	let note = 'fit: loop {
-		for source in &in_goal {
-			if !goal.contains(&format!("({source})")) && sources.insert(source.clone()) {
+		for (key, source) in &in_goal {
+			if !goal.contains(&format!("({key})")) && sources.insert(source.clone()) {
 				length += source.len() + 2;
 				omitted += 1;
 			}
@@ -225,7 +233,7 @@ pub(super) fn supplement(goal: &mut String, key: &str, mut fields: Vec<Field>, i
 			let Some(field) = fields.pop() else {
 				// At most 200 orders can contribute keys, even if no field fits.
 				let cut = length + note.len() - MAX;
-				*goal = shorten(goal, goal.chars().count() - cut, key);
+				*goal = shorten(goal, goal.chars().count() - cut, own);
 				length -= cut;
 				break;
 			};
@@ -243,7 +251,7 @@ pub(super) fn supplement(goal: &mut String, key: &str, mut fields: Vec<Field>, i
 	}
 	if !sources.is_empty() {
 		goal.push_str(&note);
-		goal.push_str(&sources.into_iter().collect::<Vec<_>>().join(", "));
+		goal.push_str(&sources.into_iter().collect::<Vec<_>>().join("; "));
 		goal.push('.');
 	}
 }
@@ -318,7 +326,7 @@ pub(super) fn question(
 	} else {
 		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
-	if let Some((key, plan)) = notes.plan {
+	if let Some((plan, key, _)) = notes.plan {
 		result.push(Field::new(format!("\n\nAccepted plan ({key}):"), plan, key));
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
@@ -340,7 +348,11 @@ pub(super) fn question(
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");
 	}
-	let mut findings: Vec<_> = notes.findings.into_iter().map(finding_field).collect();
+	let mut findings = vec![];
+	for mut finding in notes.findings {
+		let key = std::mem::take(&mut finding.key);
+		findings.push(finding_field(finding, key));
+	}
 	let mut earlier = String::new();
 	for keys in &notes.earlier {
 		earlier.push_str(&format!("\nEarlier round: see {keys}."));
@@ -392,19 +404,22 @@ mod tests {
 
 	#[test]
 	fn a_repair_with_many_results_names_every_source_within_the_limit() {
+		let source = |n| format!("TS-{n}, wrk_{n:026}");
 		let mut goal = format!("Repair the findings. {}\n- Check (TS-181) passed.", "一".repeat(3000));
 		let fields = (1..=180)
 			.map(|n| {
-				finding_field(Finding {
+				let finding = Finding {
 					line: format!("- Review (TS-{n}), by \"reviewer\": not approved."),
 					key: format!("TS-{n}"),
+					source: source(n),
 					text: "一".repeat(500),
 					green: false,
 					reported: false,
-				})
+				};
+				finding_field(finding, source(n))
 			})
 			.collect();
-		supplement(&mut goal, "TS-190", fields, vec!["TS-181".into()]);
+		supplement(&mut goal, &source(190), fields, vec![("TS-181".into(), source(181))]);
 		let length = goal.chars().count();
 		assert!(length <= MAX, "repair goal has {length} characters");
 		let shown = goal.matches("not approved.").count();
@@ -412,7 +427,7 @@ mod tests {
 		let last = goal.lines().last().unwrap();
 		assert!(last.contains(&format!("{} fields omitted", 181 - shown)), "{last}");
 		for n in shown + 1..=181 {
-			assert!(last.contains(&format!("TS-{n}")), "{last}");
+			assert!(last.contains(&source(n)), "{last}");
 		}
 	}
 
@@ -465,6 +480,7 @@ mod tests {
 			notes.findings.push(Finding {
 				line: verdict(n),
 				key: format!("TS-{n}"),
+				source: String::new(),
 				text: "f".repeat(20_000),
 				green: false,
 				reported: false,
@@ -489,6 +505,7 @@ mod tests {
 			notes.findings.push(Finding {
 				line: verdict(n),
 				key: format!("TS-{n}"),
+				source: String::new(),
 				text: "f".repeat(80),
 				green: false,
 				reported: false,
