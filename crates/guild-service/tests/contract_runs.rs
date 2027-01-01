@@ -289,6 +289,13 @@ async fn two_replicas_serialize_answers_and_replay_each_once() -> Outcome {
 	assert_eq!(item.result, Some(draft().result));
 	let entries = office.person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
 	assert_eq!(entries.len(), 11);
+	for node in &graph.nodes[1..=3] {
+		let event = entries
+			.iter()
+			.find(|entry| entry.kind == ChainKind::Event && entry.body.as_ref().unwrap()["order"] == node.number)
+			.unwrap();
+		assert_eq!(event.evidence, node.evidence);
+	}
 	assert!(entries.windows(2).all(|w| w[1].prev == w[0].hash));
 	let review = entries.iter().filter_map(|e| e.body.as_ref()).find(|body| body.get("order") == Some(&json!(3)));
 	let review = review.unwrap();
@@ -354,6 +361,41 @@ async fn a_failed_step_or_negative_review_can_lead_to_another_attempt() -> Outco
 		assert_eq!(office.person.get_contract_run(id, &root.id).await?.state, ContractRunState::Stopped);
 		follows(&office, &root.id).await?;
 	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_plan_and_its_challenge_stay_in_the_next_briefing() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let mut spec = steps();
+	spec["states"][0]["phase"] = json!("Planning");
+	let cid = approve(&guild, &office, spec).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
+	let plan = children(&office, &root.id).await?.remove(0);
+	let mut proposal = draft();
+	let text = "First proposal ".repeat(1400);
+	proposal.result.output.as_mut().unwrap()["values"]["note"] = json!(text);
+	person.submit_run(&take(person, &plan).await?, &proposal, &random()).await?;
+	let items = children(&office, &root.id).await?;
+	let (checker, reviewer) = (office.worker(0), office.worker(1));
+	checker.submit_run(&take(&checker, &items[1]).await?, &report(), &random()).await?;
+	let challenge = "Explain the last part ".repeat(1000);
+	let no = submit(json!({"approved":false,"commit":"a".repeat(40),"findings":challenge}));
+	reviewer.submit_run(&take(&reviewer, &items[2]).await?, &no, &random()).await?;
+	let revision = children(&office, &root.id).await?.remove(3);
+	let briefing = person.claim_work_item(id, &revision.id, &claim(None), &random()).await?;
+	let goal = &briefing.work_item.goal;
+	assert!(goal.chars().count() <= 16_000);
+	for (item, beginning, full) in [(&plan, "First proposal", text), (&items[2], "Explain the last part", challenge)] {
+		assert!(goal.contains(beginning) && goal.contains(&format!("… (see {})", item.key)));
+		let prior = briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+		assert!(json!(prior.result).to_string().contains(&full));
+	}
+	let history = person.list_contract_history(id, &root.id, &PageQuery::default()).await?;
+	assert!(history.items.iter().any(|e| matches!(&e.evidence, Some(Evidence::Review {
+		approved:false, findings, cut:true, ..
+	}) if findings.starts_with("Explain the last part"))));
 	guild.clean().await
 }
 
@@ -1072,6 +1114,8 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 			assert_eq!(work.input.as_ref().unwrap()["needs"]["topic"], "Opening hours");
 			let writing = writer.claim_work_item(id, &work.id, &claim(None), &random()).await?;
 			if round > 0 {
+				assert!(writing.work_item.goal.contains(&format!("Draft {}", round - 1)));
+				assert!(writing.work_item.goal.contains("Give the closing time"));
 				assert!(writing.related.iter().any(|item| {
 					let output = item.result.as_ref().and_then(|result| result.output.as_ref());
 					output.is_some_and(|v| v["values"]["findings"] == "Give the closing time")
@@ -1084,6 +1128,10 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 			assert_eq!(review.checks_id.as_ref(), Some(&work.id));
 			assert_eq!(review.step.as_ref().unwrap().step, Some(2));
 			let reading = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+			if round > 0 {
+				assert!(reading.work_item.goal.contains("Give the closing time"));
+				assert!(reading.work_item.goal.contains("not approved"));
+			}
 			let prior = reading.related.iter().find(|item| item.work_item_id == work.id).unwrap();
 			assert_eq!(prior.result.as_ref(), Some(&draft.result));
 			let held = Held::from(&reading);

@@ -1,7 +1,9 @@
 //! The facts behind one result. Verdicts and choices come from accepted events,
 //! in answer order. The corresponding items supply display text only.
 
-use guild_contract::common::Timestamp;
+use std::collections::BTreeMap;
+
+use guild_contract::{common::Timestamp, ids::RunId};
 use guild_contract_kit::kit::{Event, What};
 
 use super::{super::turn, *};
@@ -9,6 +11,7 @@ use super::{super::turn, *};
 #[derive(Default)]
 pub(super) struct Notes {
 	pub author: Option<String>,
+	pub run_id: Option<RunId>,
 	pub findings: Vec<Finding>,
 	pub earlier: Vec<String>,
 	decisions: Vec<String>,
@@ -19,6 +22,7 @@ pub(super) struct Finding {
 	pub text: String,
 	pub key: String,
 	pub green: bool,
+	pub reported: bool,
 }
 
 impl Notes {
@@ -33,7 +37,10 @@ impl Notes {
 		for finding in &self.findings {
 			details.push('\n');
 			details.push_str(&finding.line);
-			if !finding.green && !finding.text.is_empty() {
+			if finding.reported {
+				details.push_str("\nReport:");
+				details.push_str(&finding.text);
+			} else if !finding.green && !finding.text.is_empty() {
 				details.push_str("\nFindings:");
 				details.push_str(&goal::shorten(&finding.text, 500, &finding.key));
 			}
@@ -41,7 +48,13 @@ impl Notes {
 	}
 }
 
-fn finding(step: &StepOutline, what: &What, item: &StoredItem, by: Option<&str>) -> Result<Finding, Fault> {
+fn finding(
+	step: &StepOutline,
+	what: &What,
+	item: &StoredItem,
+	by: Option<&str>,
+	run_id: Option<&RunId>,
+) -> Result<Finding, Fault> {
 	let (verdict, green) = match what {
 		What::Checked { passed, .. } => (if *passed { "passed" } else { "did not pass" }, *passed),
 		What::Reviewed { approved, .. } => (if *approved { "approved" } else { "not approved" }, *approved),
@@ -53,9 +66,13 @@ fn finding(step: &StepOutline, what: &What, item: &StoredItem, by: Option<&str>)
 	let by = by.map_or_else(|| "no worker reported".into(), |name| format!("by {name}"));
 	let key = item.key.clone();
 	let mut line = format!("- {} ({key}), {by}: {verdict}.", step.name);
+	let mut reported = false;
 	let text = if item.status == Status::Failed
 		&& let Some(why) = &item.failure
 	{
+		if let Some(id) = run_id {
+			line.push_str(&format!(" See the log for run {id}."));
+		}
 		goal::quote(&why.message)
 	} else if let Some(result) = completed(item) {
 		let values = result.output.as_ref().and_then(|o| o.get("values"));
@@ -69,12 +86,17 @@ fn finding(step: &StepOutline, what: &What, item: &StoredItem, by: Option<&str>)
 				line.push_str(&format!(" Exit code {exit}."));
 			}
 		}
+		let report = values.filter(|_| step.kind == StepKind::Check).and_then(report).filter(|s| !s.trim().is_empty());
+		reported = report.is_some();
+		if step.report && !reported {
+			line.push_str(" No nonblank report.");
+		}
 		let findings = values.and_then(|v| v["findings"].as_str()).filter(|s| !s.is_empty());
-		goal::quote(findings.unwrap_or(&result.summary))
+		goal::quote(report.or(findings).unwrap_or(&result.summary))
 	} else {
 		String::new()
 	};
-	Ok(Finding { line, text, key, green })
+	Ok(Finding { line, text, key, green, reported })
 }
 
 fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &NodeSubject) -> Result<String, Fault> {
@@ -104,6 +126,41 @@ fn completed_without_a_verdict(orders: &[Order], events: &[Event]) -> BTreeSet<u
 		}
 	}
 	skip
+}
+
+async fn names<'a>(cx: &mut Cx<'_>, parties: &'a [Party]) -> Result<BTreeMap<&'a str, String>, Fault> {
+	let people = cx.people_and_agents(parties).await?;
+	let mut names = BTreeMap::new();
+	for party in parties {
+		let name = match party {
+			Party::Agent(id) => cx.agent(id).await?.agent.name,
+			Party::Member(id) => people.get(id).map_or_else(|| id.to_string(), |m| m.display_name.clone()),
+		};
+		// Keep even a legacy display name on a single quoted line.
+		names.insert(party_id(party), format!("{name:?}"));
+	}
+	Ok(names)
+}
+
+fn ancestors(orders: &[Order], target: usize) -> Result<BTreeMap<usize, BTreeSet<usize>>, Fault> {
+	let mut rounds = BTreeMap::<usize, BTreeSet<usize>>::new();
+	let mut pending = BTreeSet::from([target]);
+	while let Some(i) = pending.pop_last() {
+		let Some(Order::Work { after, .. }) = orders.get(i) else { continue };
+		for q in after {
+			let j = q.0.checked_sub(1).ok_or_else(invalid)? as usize;
+			let work = match orders[..i].get(j).ok_or_else(invalid)? {
+				Order::Work { .. } => j,
+				Order::Check { of, .. } | Order::Review { of, .. } | Order::Decide { of, .. } => {
+					of.0.checked_sub(1).filter(|&n| (n as usize) < j).ok_or_else(invalid)? as usize
+				}
+				Order::End { .. } => return Err(invalid()),
+			};
+			pending.insert(work);
+			rounds.entry(work).or_default().extend([work, j]);
+		}
+	}
+	Ok(rounds)
 }
 
 impl ContractRunDoc {
@@ -151,18 +208,10 @@ impl ContractRunDoc {
 		if !question && answers.is_empty() {
 			return Ok(notes);
 		}
-		let people = cx.people_and_agents(&parties).await?;
-		let mut names = std::collections::BTreeMap::new();
-		for party in &parties {
-			let name = match party {
-				Party::Agent(id) => cx.agent(id).await?.agent.name,
-				Party::Member(id) => people.get(id).map_or_else(|| id.to_string(), |m| m.display_name.clone()),
-			};
-			// Keep even a legacy display name on a single quoted line.
-			names.insert(party_id(party), format!("{name:?}"));
-		}
+		let names = names(cx, &parties).await?;
 		let name = |s: &OrderedStep| s.by.as_ref().and_then(|by| names.get(party_id(by))).cloned();
 		notes.author = name(original);
+		notes.run_id.clone_from(&original.run_id);
 		let keys =
 			answers.iter().filter(|(s, _, _)| s.ask.is_none()).map(|(s, _, _)| within(&self.workspace_id, &s.item));
 		cx.tx.load::<ItemDoc>(keys.collect::<Vec<_>>()).await?;
@@ -180,7 +229,7 @@ impl ContractRunDoc {
 				{
 					safety = step.run.as_deref();
 				}
-				notes.findings.push(finding(step, what, &item.item, by.as_deref())?);
+				notes.findings.push(finding(step, what, &item.item, by.as_deref(), saved.run_id.as_ref())?);
 			}
 		}
 		if work
@@ -211,23 +260,7 @@ impl ContractRunDoc {
 		events: &[Event],
 		target: usize,
 	) -> Result<Vec<String>, Fault> {
-		let mut rounds = std::collections::BTreeMap::<usize, BTreeSet<usize>>::new();
-		let mut pending = BTreeSet::from([target]);
-		while let Some(i) = pending.pop_last() {
-			let Some(Order::Work { after, .. }) = orders.get(i) else { continue };
-			for q in after {
-				let j = q.0.checked_sub(1).ok_or_else(invalid)? as usize;
-				let work = match orders[..i].get(j).ok_or_else(invalid)? {
-					Order::Work { .. } => j,
-					Order::Check { of, .. } | Order::Review { of, .. } | Order::Decide { of, .. } => {
-						of.0.checked_sub(1).filter(|&n| (n as usize) < j).ok_or_else(invalid)? as usize
-					}
-					Order::End { .. } => return Err(invalid()),
-				};
-				pending.insert(work);
-				rounds.entry(work).or_default().extend([work, j]);
-			}
-		}
+		let mut rounds = ancestors(orders, target)?;
 		let skip = completed_without_a_verdict(orders, events);
 		rounds.retain(|&i, _| !skip.contains(&(i as u32 + 1)));
 		let items = rounds.values().flatten().map(|&i| within(&self.workspace_id, &self.steps[i].item));
@@ -241,6 +274,96 @@ impl ContractRunDoc {
 			earlier.push(keys.join(", "));
 		}
 		Ok(earlier)
+	}
+}
+
+impl Cx<'_> {
+	// A department chooses the reviewer at claim. A check issued in the
+	// same turn may also have answered since the review was ordered.
+	pub(crate) async fn brief_step(&mut self, item: &mut StoredItem, holder: &Party) -> Result<(), Fault> {
+		let link = item.step.as_ref().ok_or_else(invalid)?;
+		if !matches!(link.kind, StepKind::Review | StepKind::Work) {
+			return Ok(());
+		}
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		let (orders, events) = turn::prefix(&doc).ok_or_else(invalid)?;
+		let index = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		let mut results = BTreeMap::new();
+		let mut answers = vec![];
+		match orders.get(index).ok_or_else(invalid)? {
+			Order::Review { step, of, .. } => {
+				let target = of.0 as usize - 1;
+				results.insert(target, "Result under review");
+				let earlier = ancestors(&orders, target)?;
+				if let Some(&plan) = earlier.keys().rev().find(|&&i| {
+					phase(outline, doc.steps[i].phase) == Some("Planning")
+						&& !events.iter().any(
+							|e| matches!(e.what, What::Reviewed { of, approved: false, .. } if of.0 as usize == i + 1),
+						)
+				}) {
+					results.insert(plan, "Plan");
+				}
+				// The goal already carries checks answered before this order.
+				answers.extend(events.iter().filter(|event| {
+					event.issued >= link.number
+						&& matches!(&orders[event.order.0 as usize - 1], Order::Check { of: q, .. } if q == of)
+				}));
+				let reviews = events.iter().filter(|event| {
+					matches!(event.what, What::Reviewed { of: q, .. } if earlier.contains_key(&(q.0 as usize - 1)))
+						&& matches!(&orders[event.order.0 as usize - 1], Order::Review { step: old, .. } if old == step)
+				});
+				// Events are in answer order. A tie goes to the last review.
+				answers.extend(
+					reviews.max_by_key(|event| doc.steps[event.order.0 as usize - 1].by.as_ref() == Some(holder)),
+				);
+			}
+			Order::Work { after, .. } => {
+				for event in &events {
+					if !after.contains(&event.order) {
+						continue;
+					}
+					let i = event.order.0 as usize - 1;
+					if let Order::Review { of, .. } | Order::Check { of, .. } = &orders[i] {
+						results.insert(of.0 as usize - 1, "Earlier result");
+						answers.push(event);
+					}
+				}
+			}
+			_ => return Err(invalid()),
+		}
+		if results.is_empty() {
+			return Ok(());
+		}
+		let indices = results.keys().copied().chain(answers.iter().map(|e| e.order.0 as usize - 1));
+		let keys = indices.map(|i| within(&doc.workspace_id, &doc.steps[i].item)).collect::<Vec<_>>();
+		self.tx.load::<ItemDoc>(keys).await?;
+		let parties: Vec<_> = answers.iter().filter_map(|e| doc.steps[e.order.0 as usize - 1].by.clone()).collect();
+		let names = names(self, &parties).await?;
+		let mut fields = vec![];
+		for (i, label) in results {
+			let prior = self.item(&doc.steps[i].item).await?;
+			goal::result_fields(&prior.item, label, &mut fields);
+		}
+		for event in answers {
+			let i = event.order.0 as usize - 1;
+			let saved = &doc.steps[i];
+			let prior = self.item(&saved.item).await?;
+			let by = saved.by.as_ref().and_then(|p| names.get(party_id(p))).map(String::as_str);
+			let step = step_of(outline, &orders[i])?;
+			let mut found = finding(step, &event.what, &prior.item, by, saved.run_id.as_ref())?;
+			if link.kind == StepKind::Review && step.kind == StepKind::Review {
+				found.line.insert_str(0, "\nConfirm the difference from the earlier review without starting again.\n");
+				if let Some(commit) = saved.subject.as_ref().and_then(|s| s.commit.as_deref()) {
+					found.line.push_str(&format!(" Previous commit {commit}."));
+				}
+			}
+			fields.push(goal::finding_field(found));
+		}
+		goal::supplement(item, fields);
+		Ok(())
 	}
 }
 

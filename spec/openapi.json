@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -27441,6 +27441,10 @@
             "maxLength": 56,
             "pattern": "^[A-Za-z0-9_.-]+$"
           },
+          "report": {
+            "type": "boolean",
+            "description": "Only for a check. Passing also requires a nonblank report from the command."
+          },
           "options": {
             "type": "array",
             "items": {
@@ -28124,6 +28128,14 @@
                 "description": "The full id of the commit that the command ended on. Absent if it ran outside a repository.",
                 "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
               },
+              "report": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
+                "x-max-bytes": 2048
+              },
               "passed": {
                 "type": "boolean"
               },
@@ -28785,6 +28797,17 @@
             ],
             "additionalProperties": true,
             "description": "Always an object. Absent only after erasure."
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current evidence for a visible child. Outside the hashed body and absent after erasure."
           },
           "erased": {
             "type": "boolean"

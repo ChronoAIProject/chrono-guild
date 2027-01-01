@@ -71,7 +71,7 @@ pub enum Said {
 pub struct Own(PathBuf);
 
 impl Own {
-	fn new(known: &state::Folder, tag: &str) -> Result<Self, Failure> {
+	pub(crate) fn new(known: &state::Folder, tag: &str) -> Result<Self, Failure> {
 		let own = Self(known.start(tag));
 		state::private(&own.temporary())?;
 		Ok(own)
@@ -82,7 +82,7 @@ impl Own {
 	}
 
 	/// Everyone on this machine can read the arguments of a program, so what is private goes through a file.
-	fn put(&self, name: &str, text: &str) -> Result<PathBuf, Failure> {
+	pub(crate) fn put(&self, name: &str, text: &str) -> Result<PathBuf, Failure> {
 		let path = self.0.join(name);
 		fs::File::options().write(true).create_new(true).mode(0o600).open(&path)?.write_all(text.as_bytes())?;
 		Ok(path)

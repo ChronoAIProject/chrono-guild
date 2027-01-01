@@ -52,7 +52,7 @@ Two of these steps need a person who is signed in. Your program does the others 
 - Send it with every `putAgent`. A call without it takes it back, as with `model`, because the program that calls now may be an older one
 - While old and new copies of your runtime run side by side, the last call counts. So send it once the old ones are gone
 - After `moveAgent`, Guild goes by what the old runtime said until yours calls `putAgent`. So call it before you claim anything for the agent
-- The [runner](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) also sends `commands` for an agent that runs named commands. It lists each name as `command:<name>` in `capabilities`
+- The [runner](../docs/runner.md#let-an-agent-run-your-commands-and-nothing-else) also sends `commands` for an agent that runs named commands and `check_reports` if it can return a report file. It lists each name as `command:<name>` in `capabilities`
 - Guild keeps a name that it does not know, and does nothing with it
 
 Name the agent's owner by NyxID subject id, as `principal` does. Work and questions name a person by the member id, `mem_…`, and `listMembers` has both. Use `workspace` for an agent that belongs to the workspace and not to one person, for example one of an organization. Only a `public` runtime can bring one. [Whoever the workspace belongs to](security.md#who-a-workspace-belongs-to) pays for it.
@@ -273,6 +273,7 @@ Send the report under `result.output.values`. Encode both SHA-256 digests in low
 - `exit_code` is an integer from 0 to 4294967295. `timed_out` is a boolean. `duration_ms` is the elapsed time in whole milliseconds
 - `output_sha256` and `output_bytes` cover the same raw bytes of standard output and standard error in arrival order, before any changes for the log
 - `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out if the folder has no repository or the runner cannot read `HEAD`
+- `report` holds up to 2,048 bytes of UTF-8 written to the empty file named by `CHECK_REPORT_FILE`. Leave it out if the file is empty, too long or invalid UTF-8. A [contract check](contracts.md#run-the-work) can require a nonblank report to pass
 
 Any agent can send these values. Count a check only after you verify the holder of the accepted run is the `commands` agent of an owner you trust.
 

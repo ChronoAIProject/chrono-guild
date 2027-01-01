@@ -1,10 +1,17 @@
 use std::{
-	collections::BTreeMap, fs::File, io, os::unix::process::ExitStatusExt, path::Path, process::Stdio, time::Duration,
+	collections::BTreeMap,
+	fs::File,
+	io,
+	os::unix::{fs::FileExt, process::ExitStatusExt},
+	path::Path,
+	process::Stdio,
+	time::Duration,
 };
 
 use guild_client::{
 	contract::{
 		confirmation::body_digest,
+		contracts::MAX_CHECK_REPORT_BYTES,
 		values::{ExpectedValue, ValueType, commit_id, wrong_values_for_agent},
 		work::*,
 	},
@@ -25,12 +32,22 @@ use super::{End, LONGEST_TEXT, MOST_LINES, Sent, Working, over, stop};
 use crate::{
 	guild::random,
 	process::{COMMAND_TAG, Mark},
-	program::without_guild,
+	program::{Own, without_guild},
 	settings::{Checkout, Failure, command_name},
 	worktree::{FetchFailed, Worktree, WrongFolder},
 };
 
 const READ_SIZE: usize = 16 * 1024;
+
+fn read_report(file: &File) -> Option<String> {
+	let size = usize::try_from(file.metadata().ok()?.len()).ok()?;
+	if !(1..=MAX_CHECK_REPORT_BYTES).contains(&size) {
+		return None;
+	}
+	let mut bytes = vec![0; size];
+	file.read_exact_at(&mut bytes, 0).ok()?;
+	String::from_utf8(bytes).ok()
+}
 
 struct Check {
 	name: String,
@@ -93,6 +110,7 @@ impl Check {
 			"exit_code" | "duration_ms" | "output_bytes" => {
 				matches!(value.kind, ValueType::Number | ValueType::Unknown(_))
 			}
+			"report" => matches!(value.kind, ValueType::Text | ValueType::Unknown(_)),
 			"timed_out" => matches!(value.kind, ValueType::Boolean | ValueType::Unknown(_)),
 			"commit" if can_checkout => match value.kind {
 				ValueType::Text | ValueType::Commit | ValueType::Unknown(_) => true,
@@ -224,6 +242,10 @@ impl Working<'_> {
 
 		let tag = random();
 		let mut process = check.process(&command.run, target.as_deref(), &machine.settings.path, &tree.path, &tag);
+		let own = Own::new(&machine.folder, &tag)?;
+		let path = own.put("report", "")?;
+		let report = File::open(&path)?;
+		process.env("CHECK_REPORT_FILE", path);
 		let (write, read) = pipe::pipe()?;
 		let write = write.into_blocking_fd()?;
 		process.stdout(write.try_clone()?).stderr(write);
@@ -295,6 +317,10 @@ impl Working<'_> {
 			Ok(result) => result?,
 		};
 		let ((status, duration), drained) = result;
+		if let Some(text) = read_report(&report) {
+			output["values"]["report"] = text.into();
+		}
+		drop(own);
 		let commit = tree.head(copy.as_ref()).await.unwrap_or_else(|_| {
 			self.queue(LogKind::Notice, "The runner could not read HEAD after the command ended.".into(), None);
 			None

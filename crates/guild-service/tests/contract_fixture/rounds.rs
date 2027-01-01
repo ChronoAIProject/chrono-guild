@@ -269,12 +269,18 @@ async fn version_one_reviews_follow_the_reviewer_across_repairs() -> Outcome {
 		let items = children(&o, &root).await?;
 		let [check, reviews @ ..] = &items[items.len() - 3..] else { panic!() };
 		let worker = o.worker(0);
-		worker.submit_run(&take(&worker, check).await?, &checked("test", commit, 0), &random()).await?;
+		let mut report = checked("test", commit, 0);
+		let marker = if commit == &first { "First check" } else { "Second check" };
+		report.result.output.as_mut().unwrap()["values"]["report"] = json!(marker);
+		worker.submit_run(&take(&worker, check).await?, &report, &random()).await?;
 		for (review, n) in reviews.iter().zip(reviewers) {
 			let reviewer = o.worker(n);
 			let briefing = reviewer.claim_work_item(id, &review.id, &claim(None), &random()).await?;
 			let goal = &briefing.work_item.goal;
+			assert!(goal.contains(marker));
 			if commit == &second {
+				assert!(!goal.contains("First check"));
+				assert!(goal.contains(if n == 1 { "not approved." } else { ": approved." }));
 				assert!(goal.contains(&first) && goal.contains(&second), "{goal}");
 				assert!(goal.contains(&format!("Finding {n}")) && !goal.contains(&format!("Finding {}", 3 - n)));
 				assert!(goal.contains("Keep the headings") && goal.contains("Confirm the difference"));
@@ -301,6 +307,7 @@ async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outco
 	let worker = o.worker(0);
 	worker.submit_run(&take(&worker, &check).await?, &checked("test", &commit, 0), &random()).await?;
 
+	// Restore the original entries and their approval together. The test workspace has fresh member ids.
 	let entries: Vec<ChainEntry> = serde_json::from_str(include_str!("version-one.json"))?;
 	for entry in &entries {
 		let key = format!("{id}/{root}/{:020}", entry.number);

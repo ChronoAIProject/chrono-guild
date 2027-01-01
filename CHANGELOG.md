@@ -4,6 +4,15 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 **You can go back** names the oldest version that can run on a database after this one did. We try it with every check of the conformance kit. The newer version runs them on MongoDB, the older one reads all of it and passes its own checks, and then the newer one runs again. Programs that use something new get an error from the older version.
 
+## 1.2.0
+
+This version is not out yet.
+
+- **Check reports.** Set `report` to true on a check to require a nonblank command report as well as a successful exit. The runner advertises `check_reports` and passes an empty file in `CHECK_REPORT_FILE`. Guild shows the report even on a failed check.
+- **Evidence for every contract run, including version 1.** A review briefing shows the result, its plan and checks, and the reviewer's previous findings after a revision. A repair gets the answers that led to it. Failure questions point to the run log. History entries show the same evidence as the graph for visible work, checks and reviews. Erasure removes the text. The program and the history hashes stay the same.
+
+**You can go back** to `1.1.0` after you finish or cancel all runs of versions that use `report`. A `1.1.0` replica refuses the field in a new source outline but ignores it in a stored outline. It can pass a check without a report. Wait for every replica to support reports before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one.
+
 ## 1.1.0
 
 This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of event of `1.0.0`. With contracts it has 136 operations and 30 kinds of event.

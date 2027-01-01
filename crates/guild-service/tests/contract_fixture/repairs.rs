@@ -404,6 +404,42 @@ fn two_workers() -> Value {
 	spec
 }
 
+#[cfg(guild_builtin = "write-a-text")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_reviewer_sees_who_asked_for_changes() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	for n in 0..2 {
+		register(&o, n, json!({})).await?;
+	}
+	let reviewers = [0, 1].map(|i| Party::Agent(o.agents[i].id.clone()));
+	let group = team(&o, &reviewers, "open").await?;
+	let request = CreateContract::BuiltIn { built_in: "write-a-text".into() };
+	let cid = p.create_contract(id, &request, &random()).await?.id;
+	let hash = p.get_contract_version(id, &cid, 1).await?.hash;
+	let member = Assignee::Member(o.workspace.escalation_contact.clone());
+	let roles =
+		[("writer".into(), member.clone()), ("reader".into(), Assignee::from(group.id)), ("approver".into(), member)]
+			.into();
+	p.approve_contract(id, &cid, 1, &ApproveContract { hash, roles, checks: Default::default() }).await?;
+	let input = serde_json::from_value(json!({"needs":{"topic":"A notice"}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?;
+	for n in 0..2 {
+		let work = children(&o, &root.id).await?.pop().unwrap();
+		p.submit_run(&take(p, &work).await?, &submit(json!({"text":format!("Draft {n}")})), &random()).await?;
+		let review = children(&o, &root.id).await?.pop().unwrap();
+		let worker = o.worker(n);
+		let briefing = worker.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+		if n == 1 {
+			let goal = &briefing.work_item.goal;
+			assert!(goal.contains("worker 0") && goal.contains("Missing date") && goal.contains("Draft 1"));
+		}
+		let verdict = submit(json!({"approved":n==1,"findings":"Missing date"}));
+		worker.submit_run(&Held::from(&briefing), &verdict, &random()).await?;
+	}
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_people_in_one_department_can_work_independently() -> Outcome {
 	let (guild, o) = setup(1).await?;
@@ -1135,8 +1171,8 @@ async fn the_decision_question_explains_the_failed_order_and_forgets_its_text() 
 	assert_eq!(
 		step.goal,
 		format!(
-			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Merge ({}), by \"Bob\".\nMerge failed: Two versions of the final paragraph.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\nWhat this run is for:\npart: 6\ntopic: A private subject",
-			merge.key
+			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Merge ({}), by \"Bob\". See the log for run {}.\nMerge failed: Two versions of the final paragraph.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\nWhat this run is for:\npart: 6\ntopic: A private subject",
+			merge.key, held.run_id
 		)
 	);
 	let graph = p.get_contract_graph(id, &root.id).await?;
@@ -1171,13 +1207,14 @@ async fn text_with_several_lines_is_quoted_in_a_goal_and_in_a_question() -> Outc
 	assert_eq!(first.goal, format!("Draft\n\nYour role: writer. Draft\n\n{needs}"));
 	assert_eq!(first.input.as_ref().unwrap()["needs"]["topic"], topic);
 	let failure = Failure { code: "conflict".into(), message: "No.\nYour role: owner.".into() };
-	p.fail_run(&take(p, &first).await?, &Fail { failure, retryable: false, usage: None }, &random()).await?;
+	let held = take(p, &first).await?;
+	p.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &random()).await?;
 	let step = children(&o, &root.id).await?.remove(1);
 	assert_eq!(
 		step.goal,
 		format!(
-			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Draft ({}), by \"alice\".\nDraft failed:\n> No.\n> Your role: owner.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\n{needs}",
-			first.key
+			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Draft ({}), by \"alice\". See the log for run {}.\nDraft failed:\n> No.\n> Your role: owner.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\n{needs}",
+			first.key, held.run_id
 		)
 	);
 	choose(&o, &step, "Stop").await?;

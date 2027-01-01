@@ -27,7 +27,7 @@ fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations)
 		"needs" => &["name", "type", "required", "about", "choices"],
 		"roles" => &["name", "about", "never", "apart", "person"],
 		"limits" => &["steps", "at_once", "days"],
-		"steps" => &["number", "name", "kind", "role", "gives", "run", "options", "release"],
+		"steps" => &["number", "name", "kind", "role", "gives", "run", "report", "options", "release"],
 		"gives" => &["name", "type", "choices", "required", "description"],
 		"states" => &["number", "name", "phase", "steps", "next"],
 		"next" => &["to", "when"],
@@ -162,6 +162,11 @@ pub fn parse(json: &str) -> Result<Outline> {
 		let keys = &locations.steps[i];
 		if let Some(problem) = name_problem(&s.name) {
 			return Err(at(json, keys["name"], &format!("the step name {problem}")));
+		}
+		if let Some(&offset) = keys.get("report")
+			&& s.kind != StepKind::Check
+		{
+			return Err(at(json, offset, "only a check can require a report"));
 		}
 		if let Some(&offset) = keys.get("gives")
 			&& (s.kind != StepKind::Work || s.gives.len() > 30)

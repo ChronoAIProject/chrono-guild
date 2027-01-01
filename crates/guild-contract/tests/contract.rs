@@ -247,6 +247,7 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
+	version["outline"]["steps"][0]["report"] = json!(true);
 	version["outline"]["states"][0]["phase"] = json!("Building");
 	version["contract_id"] = json!(CONTRACT);
 	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
@@ -448,6 +449,9 @@ fn a_run_links_its_steps_evidence_and_history() {
 	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
 	entry.as_object_mut().unwrap().remove("erased");
+	entry["kind"] = json!("event");
+	entry["evidence"] = evidence;
+	entry["evidence"]["report"] = json!("Ran two cases");
 	entry["body"] = json!({"action":"again"});
 	wire::<ChainEntry>(entry.clone());
 	for body in [json!([1]), json!("text"), json!(1)] {

@@ -12,10 +12,10 @@ use program_engine::{BlockingPool, Engine, Export, Limits, Run};
 use serde_json::json;
 use std::sync::LazyLock;
 
-use super::turn;
+use super::{graph, turn};
 use crate::{
 	boxed::boxed,
-	cx::{Cx, Reply, Who},
+	cx::{Cx, Pages, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse, unavailable},
 	store::Query,
@@ -70,21 +70,29 @@ pub(super) fn invalid() -> Fault {
 	refuse(ErrorCode::InvalidState, "This contract version cannot run.")
 }
 
-pub(super) async fn read(cx: &mut Cx<'_>) -> Result<ContractRunDoc, Fault> {
-	let who = cx.enter().await?;
-	let doc = cx.readable_item(&who).await?;
+pub(super) async fn read(cx: &mut Cx<'_>, who: &Who) -> Result<ContractRunDoc, Fault> {
+	let doc = cx.readable_item(who).await?;
 	cx.tx.get(&within(&cx.workspace_id(), &doc.item.id)).await?.ok_or_else(not_found)
 }
 
 pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	Reply::json(200, &read(cx).await?.run)
+	let who = cx.enter().await?;
+	Reply::json(200, &read(cx, &who).await?.run)
 }
 
 pub async fn list(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
-	let run = read(cx).await?.run;
+	let who = cx.enter().await?;
+	let doc = read(cx, &who).await?;
 	let page: PageQuery = cx.query()?;
-	let all = Query::default().is("workspace", cx.workspace_id().as_str()).is("root", run.work_item_id.as_str());
-	cx.page(all, page.limit, page.cursor, |doc: ContractEntryDoc| Some(doc.entry)).await
+	let all = Query::default().is("workspace", cx.workspace_id().as_str()).is("root", doc.run.work_item_id.as_str());
+	let mut entries = Pages::<ContractEntryDoc, _>::new(all, page.limit, page.cursor)?;
+	while let Some(record) = entries.next(cx).await? {
+		entries.add(record.entry);
+	}
+	if !doc.erased {
+		graph::history_evidence(cx, &who, &doc, &mut entries.items).await?;
+	}
+	entries.reply(cx)
 }
 
 pub struct Start {

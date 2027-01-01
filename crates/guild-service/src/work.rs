@@ -1538,7 +1538,16 @@ impl Cx<'_> {
 			(doc.item.returns, limits.max_returns, StopReason::Returns)
 		};
 		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
-			return self.stop(doc, Cause::LimitReached, reason, note).await;
+			let mut detail = note;
+			if cause == Cause::RetryableFailure
+				&& let Some(step) = &doc.item.step
+				&& let Some(id) = &doc.item.run_id
+				&& let Some(failure) = &self.run(id).await?.run.failure
+			{
+				let reason = crate::contracts::quote(&failure.message);
+				detail = Some(format!("{} could not run. See the log for run {id}.\nReason:{reason}", step.name));
+			}
+			return self.stop(doc, Cause::LimitReached, reason, detail).await;
 		}
 		let delay = if counts { retry_delay_seconds(doc.item.attempts) } else { RETURN_DELAY_SECONDS };
 		doc.ready_ms = self.now_ms() + delay * 1000;
@@ -2476,10 +2485,15 @@ async fn briefing(
 	peers.retain(|peer| peer.item.id != doc.item.id);
 	let peers = peers.into_iter().map(|d| d.item.bare());
 	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
+	let continuation = doc.continuations.get(party_id(&run.holder)).cloned();
+	let mut work_item = cx.shown(who, doc).await?;
+	if work_item.step.is_some() {
+		boxed(|| cx.brief_step(&mut work_item, &run.holder)).await?;
+	}
 	Ok(Briefing {
-		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
+		continuation,
 		run,
-		work_item: cx.shown(who, doc).await?,
+		work_item,
 		department,
 		inherited_resources,
 		skills,

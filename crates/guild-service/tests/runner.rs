@@ -330,8 +330,10 @@ impl Setup {
 		until("the agent takes checks", 20, async || {
 			let agent =
 				office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
-			Ok((agent.supports == [EXPECTED_VALUES, "commands"] && agent.takes_work && agent.model.is_none())
-				.then_some(()))
+			Ok((agent.supports == [EXPECTED_VALUES, "commands", "check_reports"]
+				&& agent.takes_work
+				&& agent.model.is_none())
+			.then_some(()))
 		})
 		.await
 	}
