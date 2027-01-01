@@ -287,7 +287,7 @@ pub(super) fn question(
 	// Many short input names alone can fill a page. Point to the root for
 	// the remaining inputs without cutting the result or any verdict line.
 	let mut omitted = String::new();
-	if excess > 0 {
+	if excess > 0 && !inputs.is_empty() {
 		omitted = format!("\n… (see {root}, input.needs)");
 		excess += omitted.chars().count();
 		while excess > 0
@@ -330,7 +330,7 @@ mod tests {
 		}
 		let commit = "a".repeat(64);
 		values["commit"] = json!(commit);
-		let outline: Outline = serde_json::from_value(json!({
+		let mut outline: Outline = serde_json::from_value(json!({
 			"name":"Edit","roles":[],"needs":needs,"commands":[],"states":[],
 			"limits":{"steps":40,"at_once":4,"days":7},
 			"steps":[{"name":"Write","kind":"work","number":1,"gives":fields},
@@ -369,5 +369,24 @@ mod tests {
 		}
 		assert_eq!(page.matches("Earlier round:").count(), 3);
 		assert!(page.contains("What this run is for:") && page.contains("… (see TS-1, input.needs)"));
+
+		// Even without inputs a large number of verdicts can exceed the target.
+		outline.needs.clear();
+		outline.limits.steps = 200;
+		let mut notes = Notes::default();
+		for n in 4..124 {
+			notes.findings.push(Finding {
+				line: verdict(n),
+				key: format!("TS-{n}"),
+				text: "f".repeat(80),
+				green: false,
+			});
+		}
+		let empty = json!({"needs":{}});
+		let page = question(&outline, &outline.steps[1], &item, &subject, notes, rounds, ("TS-1", &empty)).unwrap();
+		assert!(page.chars().count() > MAX);
+		assert_eq!(page.matches("did not pass. Exit code 1.").count(), 120);
+		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
+		assert!(!page.contains("input.needs"));
 	}
 }

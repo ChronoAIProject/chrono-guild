@@ -203,12 +203,22 @@ async fn extra_names_objects_and_lists_are_counted_without_displacing_the_result
 async fn across_merge(repairs: usize) -> Outcome {
 	let (guild, o, cid, _) = engineering().await?;
 	let root = planned(&o, &cid, true, "Test it").await?;
-	let mut earlier = vec![];
 	for i in 0..=repairs {
-		let work = inspected(&o, &root, json!({}), &i.to_string().repeat(40), i == repairs, false).await?;
-		earlier.push(work.key);
+		inspected(&o, &root, json!({}), &i.to_string().repeat(40), i == repairs, false).await?;
 	}
-	let vote = latest(&o, &root).await?;
+	let mut items = children(&o, &root).await?;
+	let vote = items.pop().unwrap();
+	// After the plan, each repair uses the work, check and both reviews.
+	// The merge takes just the approved work as its dependency.
+	let (batches, rest) = items[1..].as_chunks::<4>();
+	assert!(rest.is_empty());
+	let (approved, prior) = batches.split_last().unwrap();
+	assert_eq!(prior.len(), repairs);
+	let mut earlier = vec![];
+	for [work, check, first, second] in prior {
+		earlier.push(format!("{}, {}, {}, {}", work.key, check.key, first.key, second.key));
+	}
+	earlier.push(approved[0].key.clone());
 	choose(&o, &vote, "Yes").await?;
 	let merge = latest(&o, &root).await?;
 	let commit = "e".repeat(40);
@@ -217,14 +227,13 @@ async fn across_merge(repairs: usize) -> Outcome {
 	let worker = o.worker(0);
 	worker.submit_run(&take(&worker, &deployed).await?, &checked("deployed", &commit, 1), &random()).await?;
 	if repairs < 3 {
-		earlier.push(merge.key);
+		earlier.push(format!("{}, {}", merge.key, deployed.key));
 		inspected(&o, &root, json!({}), &"f".repeat(40), false, false).await?;
 	}
 	let stop = latest(&o, &root).await?;
-	let mut lines = stop.goal.lines().filter(|l| l.starts_with("Earlier round:"));
-	for key in earlier.iter().rev() {
-		assert!(lines.next().is_some_and(|line| line.contains(key)), "missing {key} in {}", stop.goal);
-	}
+	let lines: Vec<_> = stop.goal.lines().filter(|l| l.starts_with("Earlier round:")).collect();
+	let expected: Vec<_> = earlier.iter().rev().map(|keys| format!("Earlier round: see {keys}.")).collect();
+	assert_eq!(lines, expected);
 	assert!(stop.goal.contains("All 3 repairs have been used"));
 	choose(&o, &stop, "Nobody").await?;
 	follows(&o, &root).await?;

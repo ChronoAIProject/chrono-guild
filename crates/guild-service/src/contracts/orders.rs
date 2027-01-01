@@ -75,7 +75,6 @@ fn completed(item: &StoredItem) -> Option<&Submission> {
 // A new result may name another branch or keep the branch it received.
 fn describe(
 	details: &mut String,
-	priority: &mut String,
 	input: &mut Value,
 	target: &ItemDoc,
 	subject: &NodeSubject,
@@ -106,9 +105,6 @@ fn describe(
 		let returned = values.and_then(|v| v["branch"].as_str());
 		let branch = returned.or_else(|| source["branch"].as_str()).or_else(|| source["needs"]["branch"].as_str());
 		input["commit"] = json!(commit);
-		if !priority.is_empty() {
-			priority.insert_str(0, &format!("\n\nCommit {commit}"));
-		}
 		if let Some(branch) = branch {
 			input["branch"] = json!(branch);
 			let from_needs = input["branch"] == input["needs"]["branch"];
@@ -130,9 +126,6 @@ fn describe(
 					details.push_str(&format!("\n\nBranch (see the result of order {}, {name})", subject.of));
 				}
 			}
-		}
-		if kind != StepKind::Decide && priority.is_empty() {
-			details.push_str(&format!("\n\nCommit {commit}"));
 		}
 	}
 	if matches!(kind, StepKind::Check | StepKind::Review)
@@ -347,11 +340,8 @@ impl ContractRunDoc {
 			} else {
 				boxed(|| self.evidence_for(cx, outline, &subject, step, &input["needs"])).await?
 			};
-			if step.kind != StepKind::Decide {
-				notes.for_worker(&mut priority);
-			}
 			if pinned {
-				describe(&mut details, &mut priority, &mut input, &target, &subject, step.kind)?;
+				describe(&mut details, &mut input, &target, &subject, step.kind)?;
 			}
 			if step.kind == StepKind::Decide {
 				wanted.goal = goal::question(
@@ -363,6 +353,11 @@ impl ContractRunDoc {
 					turn.rounds,
 					(&root.item.key, &input),
 				)?;
+			} else {
+				if let Some(commit) = &subject.commit {
+					priority.push_str(&format!("\n\nCommit {commit}"));
+				}
+				notes.for_worker(&mut priority);
 			}
 			pinned.then_some(subject)
 		} else {

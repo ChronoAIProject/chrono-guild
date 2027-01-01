@@ -1403,7 +1403,9 @@ async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 			if step > 2 {
 				assert_eq!(item.input.as_ref().unwrap()["commit"], commit);
 				assert_eq!(item.input.as_ref().unwrap()["branch"], branch);
-				assert!(item.goal.contains(&commit) && item.goal.contains(branch));
+				assert!(item.goal.contains(branch));
+				let pinned = item.goal.find(&format!("\nCommit {commit}")).unwrap();
+				assert!(pinned < item.goal.find("What this run is for:").unwrap(), "step {step}");
 			}
 			let (worker, answer) = match step {
 				1 => (person.clone(), submit(json!({}))),

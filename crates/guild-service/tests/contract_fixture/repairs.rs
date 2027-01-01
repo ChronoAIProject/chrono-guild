@@ -1085,7 +1085,7 @@ async fn the_goal_identifies_each_review_and_what_to_repair_and_approve() -> Out
 		assert_eq!(
 			review.goal,
 			format!(
-				"Review the change\n\nYour role: reader. Review\n\nThis turn has 2 orders of this step. Yours is the {position}.\n\n{needs}\n\nAbout the result of order 1, Build.\n\nBranch \"one\"\n\nCommit {}\n\nlink: https://example.org/a",
+				"Review the change\n\nYour role: reader. Review\n\nThis turn has 2 orders of this step. Yours is the {position}.\n\nCommit {}\n\n{needs}\n\nAbout the result of order 1, Build.\n\nBranch \"one\"\n\nlink: https://example.org/a",
 				"a".repeat(40)
 			)
 		);
@@ -1097,7 +1097,7 @@ async fn the_goal_identifies_each_review_and_what_to_repair_and_approve() -> Out
 	assert_eq!(
 		repair.goal,
 		format!(
-			"Repair\n\nYour role: writer. Draft\n\n{needs}\n\nBuilds on order 1, Build: completed.\nBuilds on order 2, Review the change: completed.\nBuilds on order 3, Review the change: completed.\n\nBranch \"one\"\n\nCommit {}",
+			"Repair\n\nYour role: writer. Draft\n\nCommit {}\n\n{needs}\n\nBuilds on order 1, Build: completed.\nBuilds on order 2, Review the change: completed.\nBuilds on order 3, Review the change: completed.\n\nBranch \"one\"",
 			"a".repeat(40)
 		)
 	);

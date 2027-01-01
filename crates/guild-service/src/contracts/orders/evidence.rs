@@ -2,7 +2,7 @@
 //! in answer order. The corresponding items supply display text only.
 
 use guild_contract::common::Timestamp;
-use guild_contract_kit::kit::What;
+use guild_contract_kit::kit::{Event, What};
 
 use super::{super::turn, *};
 
@@ -91,6 +91,19 @@ fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &
 
 fn phase(outline: &Outline, number: u32) -> Option<&str> {
 	outline.states.iter().find(|s| s.number == number)?.library_phase()
+}
+
+// A merge can depend on the work alone, even when a separate order
+// checked or approved it. Look at all orders before skipping a result.
+fn completed_without_a_verdict(orders: &[Order], events: &[Event]) -> BTreeSet<u32> {
+	let mut skip: BTreeSet<_> =
+		events.iter().filter(|e| matches!(e.what, What::Worked { .. })).map(|e| e.order.0).collect();
+	for order in orders {
+		if let Order::Check { of, .. } | Order::Review { of, .. } | Order::Decide { of, .. } = order {
+			skip.remove(&of.0);
+		}
+	}
+	skip
 }
 
 impl ContractRunDoc {
@@ -184,14 +197,20 @@ impl ContractRunDoc {
 			));
 		}
 		if question && next.release.is_none() {
-			notes.earlier = self.earlier_rounds(cx, &orders, target).await?;
+			notes.earlier = self.earlier_rounds(cx, &orders, &events, target).await?;
 		}
 		Ok(notes)
 	}
 
 	// Follow the dependencies across a merge as well as a repair. Each
 	// earlier work result and the orders used with it form one round.
-	async fn earlier_rounds(&self, cx: &mut Cx<'_>, orders: &[Order], target: usize) -> Result<Vec<String>, Fault> {
+	async fn earlier_rounds(
+		&self,
+		cx: &mut Cx<'_>,
+		orders: &[Order],
+		events: &[Event],
+		target: usize,
+	) -> Result<Vec<String>, Fault> {
 		let mut rounds = std::collections::BTreeMap::<usize, BTreeSet<usize>>::new();
 		let mut pending = BTreeSet::from([target]);
 		while let Some(i) = pending.pop_last() {
@@ -209,6 +228,8 @@ impl ContractRunDoc {
 				rounds.entry(work).or_default().extend([work, j]);
 			}
 		}
+		let skip = completed_without_a_verdict(orders, events);
+		rounds.retain(|&i, _| !skip.contains(&(i as u32 + 1)));
 		let items = rounds.values().flatten().map(|&i| within(&self.workspace_id, &self.steps[i].item));
 		cx.tx.load::<ItemDoc>(items.collect::<Vec<_>>()).await?;
 		let mut earlier = vec![];
@@ -220,5 +241,23 @@ impl ContractRunDoc {
 			earlier.push(keys.join(", "));
 		}
 		Ok(earlier)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use guild_contract_kit::kit::{Role, Step};
+
+	#[test]
+	fn a_failed_build_stays_in_the_rounds_even_without_checks() {
+		let work = |n| Order::Work { step: Step(n), role: Role(1), after: vec![] };
+		let orders = [work(1), work(2), work(3), Order::Decide { step: Step(4), role: Role(2), of: OrderNo(3) }];
+		let events = [
+			Event { order: OrderNo(1), issued: 1, what: What::Worked { values: vec![] } },
+			Event { order: OrderNo(2), issued: 2, what: What::Failed },
+			Event { order: OrderNo(3), issued: 3, what: What::Worked { values: vec![] } },
+		];
+		assert_eq!(completed_without_a_verdict(&orders, &events), BTreeSet::from([1]));
 	}
 }
