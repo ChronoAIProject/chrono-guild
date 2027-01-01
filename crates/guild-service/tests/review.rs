@@ -287,7 +287,7 @@ async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> O
 		assert_eq!(notes[0]["review"], review);
 		let detail = notes[0]["detail"].as_str().unwrap();
 		assert!(detail.contains(&item.key) && detail.contains(office.agents[1].id.as_str()));
-		assert!(detail.contains(&ask.created_at.0.to_string()));
+		assert!(detail.contains(&format!("The review began at {}", ask.created_at.0)));
 	}
 	office.worker(1).answer_ask(id, &ask.id, &verdict(Verdict::Approve, ""), &random()).await?;
 	assert_eq!(person.create_work_item(id, &check, &key).await?, first);
@@ -310,6 +310,78 @@ async fn a_create_warns_only_the_current_reviewer_and_repeats_the_warning() -> O
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_older_ask_appears_in_reviews_after_the_rebuild() -> Outcome {
+	let mut guild = Guild::start(1).await?;
+	let office = open(&guild, 2).await?;
+	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
+	let (_, held) = hold(&office, 0, &item).await?;
+	hand_in(&office, 0, &held).await?;
+	let ask = asked(&office, &item).await?;
+	guild.replicas[0].kill().await;
+	let asks = guild.data().await?.collection::<Document>("asks");
+	let key = format!("{}/{}", item.workspace_id, ask.id);
+	let old = doc! { "$set": { "i.v": 2_i64 }, "$unset": { "i.review": "" } };
+	assert_eq!(asks.update_one(doc! { "_id": &key }, old).await?.matched_count, 1);
+	guild.add().await?;
+	until("the review is indexed", 30, async || {
+		Ok(asks.find_one(doc! { "_id": &key, "i.v": 3_i64, "i.review": item.id.as_str() }).await?)
+	})
+	.await?;
+	let reviews = read(&office, &item).await?.reviews.unwrap();
+	assert_eq!(reviews.len(), 1);
+	assert_eq!(reviews[0].ask_id, Some(ask.id));
+	guild.clean().await
+}
+
+async fn request_changes(office: &Office, item: &WorkItem, rounds: u32) -> Outcome {
+	let changes = verdict(Verdict::RequestChanges, "Shorter");
+	for round in 1..=rounds {
+		let (_, held) = hold(office, 0, item).await?;
+		hand_in(office, 0, &held).await?;
+		let ask = asked(office, item).await?;
+		office.worker(1).answer_ask(&office.workspace.id, &ask.id, &changes, &random()).await?;
+		if round % 10 == 0 {
+			let stop = asked(office, item).await?;
+			let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+			let more = AnswerAsk { answer, usage: None };
+			office.person.answer_ask(&office.workspace.id, &stop.id, &more, &random()).await?;
+		}
+	}
+	let (_, held) = hold(office, 0, item).await?;
+	hand_in(office, 0, &held).await?;
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_briefing_does_not_rule_out_reviews_beyond_the_limit() -> Outcome {
+	let guild = Guild::start(1).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let ceilings = Limits { max_revisions: Some(10), ..Default::default() };
+	let limits = WorkspaceLimits { ceilings, period_seconds: None };
+	let office = Office::limited(callers, Delivery::Stream, 3, 9, limits).await?;
+	let parent = office.assign(2).await?;
+	let child = async || {
+		create(&office, &office.person, |task| {
+			task.parent_id = Some(parent.id.clone());
+			task.review = by(&agent(&office, 1));
+		})
+		.await
+	};
+	let earlier = child().await?;
+	let recent = child().await?;
+	request_changes(&office, &earlier, 0).await?;
+	request_changes(&office, &recent, 40).await?;
+	let (briefing, _) = hold(&office, 2, &parent).await?;
+	let related = |item: &WorkItem| briefing.related.iter().find(|r| r.work_item_id == item.id).unwrap();
+	assert!(related(&earlier).reviews.is_none());
+	let reviews = related(&recent).reviews.as_ref().unwrap();
+	assert_eq!(reviews.len(), 20);
+	assert_eq!(reviews[0].round, Some(22));
+	assert_eq!(reviews[19].round, Some(41));
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_last_twenty_reviews_stay_in_order() -> Outcome {
 	let guild = Guild::start(2).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
@@ -317,21 +389,11 @@ async fn the_last_twenty_reviews_stay_in_order() -> Outcome {
 	let limits = WorkspaceLimits { ceilings, period_seconds: None };
 	let office = Office::limited(callers, Delivery::Stream, 2, 9, limits).await?;
 	let item = create(&office, &office.person, |task| task.review = by(&agent(&office, 1))).await?;
-	let changes = verdict(Verdict::RequestChanges, "Shorter");
-	for round in 1..=20 {
-		let (_, held) = hold(&office, 0, &item).await?;
-		hand_in(&office, 0, &held).await?;
-		let ask = asked(&office, &item).await?;
-		office.worker(1).answer_ask(&office.workspace.id, &ask.id, &changes, &random()).await?;
-		if round % 10 == 0 {
-			let stop = asked(&office, &item).await?;
-			let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
-			let more = AnswerAsk { answer, usage: None };
-			office.person.answer_ask(&office.workspace.id, &stop.id, &more, &random()).await?;
-		}
-	}
-	let (_, held) = hold(&office, 0, &item).await?;
-	hand_in(&office, 0, &held).await?;
+	request_changes(&office, &item, 20).await?;
+	let last = asked(&office, &item).await?;
+	let key = format!("{}/{}", item.workspace_id, last.id);
+	let earlier = item.created_at.0 - std::time::Duration::from_secs(5);
+	guild.edit("asks", &key, |doc| doc["ask"]["created_at"] = earlier.to_string().into()).await?;
 	let history = to_value(read(&office, &item).await?)?;
 	assert_eq!(history["reviews"][0]["round"], 2);
 	assert_eq!(history["reviews"].as_array().unwrap().len(), 20);

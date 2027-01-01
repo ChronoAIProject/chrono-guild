@@ -919,6 +919,13 @@ fn a_value_that_can_grow_reads_as_unknown() {
 	}
 }
 
+#[test]
+fn a_step_outside_the_approval_refuses_the_agent() {
+	let reason = StartObstacle::NotApprovedForStep;
+	assert_eq!(json!(reason), "not_approved_for_step");
+	assert!(reason.refuses());
+}
+
 /// v1 can allow more later, and never less.
 #[test]
 fn everything_that_a_caller_sends_has_a_highest_size() {

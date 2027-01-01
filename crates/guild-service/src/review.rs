@@ -64,24 +64,32 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 	}
 }
 
+const REVIEWS_PER_ITEM: usize = 20;
+
 impl Cx<'_> {
+	/// Each source has its own limit. Fewer than 20 reviews can show because Guild
+	/// checks which work items the caller may see after it applies the limit.
 	pub async fn reviews<'a>(
 		&mut self,
 		who: &Who,
 		items: impl IntoIterator<Item = &'a WorkItemId>,
-		open_to: Option<&Party>,
+		open_to: Option<(&Party, bool)>,
 	) -> Result<BTreeMap<WorkItemId, Vec<ItemReview>>, Fault> {
 		let mut reviews: BTreeMap<_, Vec<_>> = items.into_iter().map(|id| (id.clone(), vec![])).collect();
 		if reviews.is_empty() {
 			return Ok(reviews);
 		}
+		let limit = (reviews.len() * REVIEWS_PER_ITEM).min(200);
 		let ids = || reviews.keys().map(WorkItemId::as_str);
-		let mut asks = Query::default().one_of("item", ids());
-		let mut checks = Query::default().one_of("checks", ids());
-		if let Some(reviewer) = open_to {
+		let mut asks = Query::default().one_of("review", ids()).newest(limit);
+		let mut checks = Query::default().one_of("checks", ids()).newest(limit);
+		let include_asks = if let Some((reviewer, in_review)) = open_to {
 			asks = asks.is("open_to", party_id(reviewer));
 			checks = checks.is("open", 1).is("assignee", party_id(reviewer));
-		}
+			in_review
+		} else {
+			true
+		};
 		let review = |AskDoc { ask, .. }: AskDoc| {
 			let AskBody::Review { run_id, round } = ask.body else { return None };
 			let verdict = match (ask.state, ask.answer) {
@@ -104,44 +112,54 @@ impl Cx<'_> {
 			};
 			Some((ask.work_item_id?, review))
 		};
-		for (id, review) in self.tx.sift(asks, review).await? {
+		let asks = if include_asks { self.tx.find::<AskDoc>(asks).await? } else { vec![] };
+		let checks = self.tx.find::<ItemDoc>(checks).await?;
+		let full = asks.len() == limit || checks.len() == limit;
+		for (id, review) in asks.into_iter().filter_map(review) {
 			reviews.entry(id).or_default().push(review);
 		}
-		let checks = self
-			.tx
-			.sift(checks, |doc: ItemDoc| {
-				let item = doc.item.bare();
-				Some((item.checks_id?, item.id, item.assignee, item.created_at, item.status, item.closed_at))
-			})
-			.await?;
-		let visible = self.visible_among(who, checks.iter().map(|(_, id, ..)| id.clone()).collect()).await?;
-		for (checked, id, reviewer, since, status, ended_at) in checks {
-			if visible.contains(&id) {
-				reviews.entry(checked).or_default().push(ItemReview {
+		let visible = self.visible_among(who, checks.iter().map(|doc| doc.item.id.clone()).collect()).await?;
+		for check in checks {
+			let item = check.item.bare();
+			let Some(checked) = item.checks_id else { continue };
+			if !visible.contains(&item.id) {
+				continue;
+			}
+			let list = reviews.entry(checked).or_default();
+			// Insert checks by start time without reordering asks when replica clocks disagree.
+			let at = list.iter().position(|r| r.since > item.created_at).unwrap_or(list.len());
+			list.insert(
+				at,
+				ItemReview {
 					kind: ReviewKind::WorkItem,
 					ask_id: None,
-					work_item_id: Some(id),
-					reviewer,
-					since,
+					work_item_id: Some(item.id),
+					reviewer: item.assignee,
+					since: item.created_at,
 					run_id: None,
 					round: None,
-					open: !status.is_terminal(),
+					open: !item.status.is_terminal(),
 					verdict: None,
-					status: Some(status),
-					ended_at,
-				});
-			}
+					status: Some(item.status),
+					ended_at: item.closed_at,
+				},
+			);
 		}
-		if open_to.is_none() {
-			for list in reviews.values_mut() {
-				list.sort_by_key(|review| review.since);
-				list.drain(..list.len().saturating_sub(20));
+		reviews.retain(|_, list| {
+			if open_to.is_none() {
+				list.drain(..list.len().saturating_sub(REVIEWS_PER_ITEM));
 			}
-		}
+			!full || !list.is_empty()
+		});
 		Ok(reviews)
 	}
 
-	pub async fn review_notes(&mut self, caller: &Who, item: &StoredItem) -> Result<Vec<Note>, Fault> {
+	pub async fn review_notes(
+		&mut self,
+		caller: &Who,
+		item: &StoredItem,
+		targets: &BTreeMap<WorkItemId, (String, Status)>,
+	) -> Result<Vec<Note>, Fault> {
 		let mut notes = vec![];
 		let reviewer = match &item.review {
 			ReviewPolicy::Reviewer { reviewer } => Some(party_id(reviewer)),
@@ -156,15 +174,14 @@ impl Cx<'_> {
 			notes.push(Note { code: NoteCode::ReviewByItself, detail, work_item_id: None, review: None });
 		}
 		let Some(who) = item.assignee.as_ref().and_then(named) else { return Ok(notes) };
-		let items = item.checks_id.iter().chain(&item.blocked_by);
-		for (id, reviews) in self.reviews(caller, items, Some(&who)).await? {
+		let in_review = targets.values().any(|(_, status)| *status == Status::InReview);
+		for (id, reviews) in self.reviews(caller, targets.keys(), Some((&who, in_review))).await? {
 			let others = reviews.into_iter().filter(|r| r.work_item_id.as_ref() != Some(&item.id));
 			let Some(review) = others.max_by_key(|r| (r.kind == ReviewKind::Ask, r.since)) else { continue };
-			let reviewed = self.item(&id).await?;
 			let detail = format!(
-				"{} has been reviewing {} since {}, and Guild created {} anyway.",
+				"{} has the open review of {}. The review began at {}. Guild created {} anyway.",
 				party_id(&who),
-				reviewed.item.key,
+				targets[&id].0,
 				review.since.0,
 				item.key
 			);
@@ -589,7 +606,7 @@ impl Cx<'_> {
 				let most = self.limits(&doc.item).await?.max_revisions;
 				let allowed = 1 + passes(doc, StopReason::Revisions);
 				if most.is_some_and(|most| doc.item.revisions_requested >= most.saturating_mul(allowed))
-					&& (!doc.must_keep_holder() || self.holder_can_return(doc).await?)
+					&& (!doc.must_keep_holder() || boxed(|| self.holder_can_return(doc)).await?)
 				{
 					self.stop(doc, Cause::LimitReached, StopReason::Revisions, None).await?;
 				} else {

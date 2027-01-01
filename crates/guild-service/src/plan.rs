@@ -4,6 +4,7 @@ use guild_contract::{ask::StopReason, common::*, error::ErrorCode, ids::*, lifec
 
 use crate::{
 	app::fits,
+	boxed::boxed,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -110,7 +111,7 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			RunState::Paused => doc.paused_run.as_ref() == Some(&run.id) && doc.has_continuation(),
 			_ => false,
 		};
-		if !resumable || !cx.holder_can_return(&doc).await? {
+		if !resumable || !boxed(|| cx.holder_can_return(&doc)).await? {
 			return Err(cannot().is(doc.item.status));
 		}
 	}
@@ -196,7 +197,7 @@ pub async fn decline_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			"Answer the contract question or close the work item to cancel it.",
 		));
 	}
-	cx.send_back(&mut doc, Back { declined_reason: Some(wanted.reason), unclaimed: false }).await?;
+	boxed(|| cx.send_back(&mut doc, Back { declined_reason: Some(wanted.reason), unclaimed: false })).await?;
 	cx.item_reply(200, &who, &doc.item.id).await
 }
 

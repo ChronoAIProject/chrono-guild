@@ -4,8 +4,7 @@ With `write-a-text`, a writer prepares a draft, a reader checks it and a person
 decides whether to approve that version.
 
 **Availability.** This build includes the [files and examples](../../contracts/built-in/write-a-text/).
-With `GUILD_CONTRACTS=true`, the server can [store contracts](../../spec/contracts.md).
-Its built-in catalog is still empty and the run calls return `404 not_found`.
+With `GUILD_CONTRACTS=true`, the server can [run this contract](../../spec/contracts.md#run-the-work).
 
 ## Before you start
 
@@ -33,6 +32,12 @@ open after seven days, it ends as **Failed** without a result.
 4. **Approve the text.** Once the reader approves, the approver sees that same
    version. **Approve** returns it as the result. **Stop** ends the run without
    a result. The approver cannot ask for changes or reverse a refusal in this run.
+
+The approval question shows who wrote the draft, the summary and the draft itself,
+then the reader's verdict and findings, then the inputs. Each line of a multiline
+quotation begins with `>`. To fit 16,000 characters Guild shortens the inputs first,
+then findings, then the end of the draft. Follow the item key beside a cut to read
+the full text before you decide.
 
 If the third review asks for changes or fails, the approver gets **Ask what to do**.
 Both **Stop** and **I continue by hand** end the run without a result. The answer

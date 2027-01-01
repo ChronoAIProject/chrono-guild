@@ -548,6 +548,8 @@ pub enum StartObstacle {
 	Giver,
 	/// Its `access` leaves out the originator of the work.
 	Originator,
+	/// The contract's approval does not include this agent for the step. Parts of the step can have other workers.
+	NotApprovedForStep,
 	/// It is named to review the work or something above it.
 	Reviewer,
 	/// It worked on what this work checks, by `checks_id`, or has a part of that. A new part of the work checks

@@ -77,6 +77,7 @@ fn rule(outline: &Outline, s: &StepOutline) -> Option<StepRule> {
 
 pub(super) struct Checked {
 	pub phase: u32,
+	pub rounds: Rounds,
 	pub state: Vec<u8>,
 	pub orders: Vec<u8>,
 	pub new: Vec<Order>,
@@ -90,7 +91,7 @@ pub(super) fn checked(
 	bytes: &[u8],
 ) -> Option<Checked> {
 	let turn = wire::decode_turn(bytes)?;
-	let (phase, _, _) = decode_state(&turn.state)?;
+	let (phase, rounds, _) = decode_state(&turn.state)?;
 	let here = outline.states.iter().find(|s| s.number == phase)?;
 	if let Some(old) = previous
 		&& old != phase
@@ -129,7 +130,7 @@ pub(super) fn checked(
 	}
 	let state = wire::encode_state_frame(&turn.state)?;
 	let orders = wire::encode_orders(&turn.orders)?;
-	Some(Checked { phase, state, orders, new: turn.orders })
+	Some(Checked { phase, rounds, state, orders, new: turn.orders })
 }
 
 pub(super) fn prefix(doc: &crate::docs::ContractRunDoc) -> Option<(Vec<Order>, Vec<Event>)> {
