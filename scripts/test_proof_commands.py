@@ -14,12 +14,13 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = Path("crates/guild-contract-kit/proof-controls.json")
+RULES = Path("crates/guild-rules/proof-controls.json")
 GATE = """#!/usr/bin/env python3
 import json, os, shutil, signal, sys
 from pathlib import Path
 
 if "READY" in os.environ:
-    Path(os.environ["READY"]).touch()
+    (Path(os.environ["READY"]) / str(os.getpgrp())).touch()
     signal.pause()
 if "proof-controls" in sys.argv:
     root = Path(sys.argv[sys.argv.index("--root") + 1])
@@ -37,10 +38,15 @@ print(json.dumps({"status": "passed", "results": results}))
 
 class ProofGuide(unittest.TestCase):
     def test_ci_commands(self):
-        for path in ("AGENTS.md", "docs/proofs.md"):
-            text = (ROOT / path).read_text()
-            for job, command in (("lint", "rules"), ("proofs", "prove")):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        for job, command in (("lint", "rules"), ("proofs", "prove")):
+            with self.subTest(job=job):
+                section = re.search(rf"^  {job}:\n(?:    .*\n|\n)*", workflow, re.M)
+                self.assertIsNotNone(section)
+                self.assertIn(f"      - run: scripts/{command}", section[0].splitlines())
+            for path in ("AGENTS.md", "docs/proofs.md"):
                 with self.subTest(path=path, job=job):
+                    text = (ROOT / path).read_text()
                     self.assertRegex(text, rf"`{job}`[^.]*`scripts/{command}`")
 
     def test_programs(self):
@@ -51,6 +57,12 @@ class ProofGuide(unittest.TestCase):
             "openchrono cc ld ar spec contract-builder"
         )
         self.assertEqual([name for name in programs.split() if f"`{name}`" not in guide], [])
+
+    def test_signal_guide(self):
+        guide = (ROOT / "docs/proofs.md").read_text()
+        for word in ("SIGHUP", "129", "SIGINT", "130", "SIGTERM", "143", "SIGKILL", "sessions"):
+            with self.subTest(word=word):
+                self.assertIn(word, guide)
 
 
 class ProofCommands(unittest.TestCase):
@@ -86,7 +98,7 @@ fi""")
             path = Path("crates") / crate
             shutil.copytree(ROOT / path, self.root / path)
             controls = json.loads((ROOT / path / KIT.name).read_text())["proof_controls"]
-            names = []
+            names = ["state::mark_word"] if crate == "guild-contract-kit" else []
             for control in controls:
                 module = Path(control["source"]).stem
                 names.append(("" if module == "lib" else module + "::") + control["function"])
@@ -136,14 +148,31 @@ fi""")
         self.assertIn(",opens,", done.stdout)
         self.assertIn("tree=clean", done.stdout)
 
-    def refuse(self, **changes):
+    def test_executable_controls(self):
         config = json.loads((ROOT / KIT).read_text())
+        controls = config["proof_controls"]
+        controls.append(dict(controls[0], id="mark_word", source="src/state.rs", function="mark_word",
+                             find="Mark::Pass => 2,\n", replace="Mark::Pass => 1,\n"))
+        (self.root / KIT).write_text(json.dumps(config))
+        state = self.root / KIT.parent / "src/state.rs"
+        state.write_text(state.read_text().replace("Mark::Pass => 2,\n", "/* /* // */ } */ Mark::Pass => 2,\n"))
+        done = self.command("prove")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(done.stdout, r"rejected=20:.*?,mark_word\n")
+
+    def refuse(self, path=KIT, **changes):
+        config = json.loads((ROOT / path).read_text())
         control = config["proof_controls"][0]
         control.update(changes)
-        (self.root / KIT).write_text(json.dumps(config))
+        if "find" in changes:
+            source = self.root / path.parent / control["source"]
+            self.assertEqual(source.read_text().count(control["find"]), 1)
+        (self.root / path).write_text(json.dumps(config))
+        (self.bin / "started").unlink(missing_ok=True)
         done = self.command("prove")
+        shutil.copyfile(ROOT / path, self.root / path)
         self.assertEqual(done.returncode, 1, done.stderr)
-        self.assertIn(control["id"], done.stderr)
+        self.assertIn(f"control {control['id']}:", done.stderr)
         self.assertFalse((self.bin / "started").exists())
         self.assertNotIn("status=passed", done.stdout)
 
@@ -168,11 +197,12 @@ fi""")
             ("validate", "decreases excluded.len() - i", "decreases i"),
             ("kit", "spec fn ready", "spec fn other"),
             ("kit", "proof fn gate_law", "proof fn other"),
+            ("kit", "g.a != g.z", "g.a == g.z"),
+            ("kit", "assert(backs(g, es))", "assert(false)"),
             ("validate", "assert(all[i - 1] == *o)", "assert(false)"),
         ):
             with self.subTest(find=find):
                 source = f"src/{module}.rs"
-                self.assertEqual((ROOT / KIT.parent / source).read_text().count(find), 1)
                 function = "opens" if module == "kit" else "identifies"
                 self.refuse(source=source, function=function, find=find, replace=replace)
         for addition in ("#[cfg(verus_only)] proof! { assert(false); }",
@@ -180,6 +210,71 @@ fi""")
                          "#[cfg(verus_only)]\nverus! { proof fn other() {} }"):
             with self.subTest(addition=addition):
                 self.refuse(replace="=> false,\n" + addition)
+
+    def test_promise_stays_on_its_function(self):
+        roles = (ROOT / RULES.parent / "src/roles.rs").read_text()
+        start = roles.index("#[cfg_attr(verus_only, verus_spec(level =>")
+        promise = roles[start:roles.index("))]", start) + 3]
+        header = "pub fn level(role: Role) -> u8 {"
+        for find, replace in (
+            (promise, "/*" + promise + "*/"),
+            (promise, "#[cfg(any())]\n" + promise),
+            (header, "pub fn copy(role: Role) -> u8 { 0 }\n" + header),
+            ("pub fn level(", "const Z: u8 = 0;\npub fn level("),
+            ("level == rank(role)", "level != rank(role)"),
+        ):
+            with self.subTest(replace=replace):
+                self.refuse(RULES, source="src/roles.rs", function="can_work", find=find, replace=replace)
+        self.refuse(replace="=> x.0 != y.0, #[verus_spec(ensures false)]")
+
+    def test_control_tokens_and_delimiters(self):
+        for token in ("#", "//", "/*", "*/", '"', "fn", "macro_rules", "{", "}", "(", ")", "[", "]"):
+            with self.subTest(token=token):
+                self.refuse(replace="=> x.0 == y.0, " + token)
+        for name in ("proof", "verus"):
+            with self.subTest(name=name):
+                self.refuse(source="src/state.rs", function="optional_order", find="if n == 0 { None }",
+                            replace="if n == 0 " + name + "! { None }")
+
+    def test_no_change_or_ambiguous_match(self):
+        self.refuse(replace="=> x.0 != y.0,")
+        path = self.root / KIT.parent / "src/kit.rs"
+        path.write_text(path.read_text() + "\n// => x.0 != y.0,\n")
+        self.refuse()
+
+    def test_only_one_body(self):
+        for source, find, replace in (
+            ("lib", "pub mod roles;", "pub mod other;"),
+            ("lib", "pub use meters::", "pub use other::"),
+            ("lib", "may_claim(queued: bool", "may_claim(offered: bool"),
+            ("lib", "queued && offered\n}\n", "offered\n}\n"),
+            ("roles", "level >= rank(Role::Member) <==>", "level >= rank(Role::Viewer) <==>"),
+        ):
+            with self.subTest(find=find):
+                self.refuse(RULES, source=f"src/{source}.rs", function="can_work" if source == "roles" else "may_claim",
+                            find=find, replace=replace)
+        kit = (ROOT / KIT.parent / "src/kit.rs").read_text()
+        span = kit[kit.index("=> x.0 != y.0,"):kit.index("Rounds { used: 0, limit }") + len("Rounds")]
+        self.refuse(find=span, replace=span.replace("!=", "=="))
+
+    def test_comments_and_spaced_attributes(self):
+        path = self.root / KIT.parent / "src/kit.rs"
+        path.write_text(path.read_text().replace("=> x.0 != y.0,", """=> x.0 != y.0,
+            // line comment
+            /* outer /* } // */ still inside */
+            # [ cfg_attr ( verus_only, verus_spec(ensures untouched) ) ]
+            # [ verus_spec ( ensures bare_promise ) ]
+            # [ cfg ( verus_only ) ] proof ! { assert(unchanged); }"""))
+        for find in ("line comment", "still inside", "untouched", "bare_promise", "unchanged"):
+            with self.subTest(find=find):
+                self.refuse(find=find, replace="changed")
+
+    def test_edit_cannot_hide_a_proof_across_its_boundary(self):
+        path = self.root / KIT.parent / "src/kit.rs"
+        path.write_text(path.read_text().replace("pub fn opens(g: Gate) -> bool {", """pub fn opens(g: Gate) -> bool {
+            let _ = 8/123; #[cfg(verus_only)] proof! { assert(true); } // */
+            ;"""))
+        self.refuse(find="123;", replace="*123;")
 
     def test_expected_diagnostic(self):
         self.refuse(expect_output="precondition not satisfied")
@@ -208,6 +303,38 @@ fi""")
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertNotIn("status=passed", done.stdout)
 
+    def test_ignored_signals(self):
+        for sig in ("HUP", "INT"):
+            with self.subTest(sig=sig):
+                self.tool("rustc", f'kill -{sig} "$PROVER"')
+                done = subprocess.run(["sh", "-c", f'trap "" {sig}; export PROVER=$$; exec scripts/prove'],
+                                      cwd=self.root, env=self.env, capture_output=True, text=True, timeout=20)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("check=prove status=passed", done.stdout)
+
+    def test_verify_term(self):
+        self.tool("curl", 'kill -TERM "$PPID"')
+        for shell in ("/bin/sh", shutil.which("dash")):
+            if shell:
+                with self.subTest(shell=shell):
+                    done = subprocess.run([shell, "scripts/verify.sh"], cwd=self.root, env=self.env, timeout=10)
+                    self.assertEqual(list((self.root / "target").iterdir()), [])
+                    self.assertEqual(done.returncode, 1)
+
+    def test_aborted_signal_test(self):
+        with self.assertRaises(AssertionError):
+            self.interrupt("rules", signal.SIGKILL, False)
+        group = int(next((self.bin / "ready").iterdir()).name)
+        until = time.monotonic() + 2
+        try:
+            while time.monotonic() < until:
+                os.killpg(group, 0)
+                time.sleep(0.02)
+        except ProcessLookupError:
+            return
+        os.killpg(group, signal.SIGKILL)
+        self.fail("the stand-in survived a failed signal test")
+
     def test_signals(self):
         verify = self.scripts / "verify.sh"
         for name, shell in (("rules", None), ("prove", "/bin/sh"), ("prove", shutil.which("dash"))):
@@ -215,14 +342,16 @@ fi""")
                 if not shell:
                     continue
                 verify.write_text(re.sub(r"^#!.*", f"#!{shell}", verify.read_text()))
-            for sig in (signal.SIGTERM, signal.SIGHUP):
+            for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
                 for group in (False, True):
                     with self.subTest(name=name, shell=shell, sig=sig, group=group):
                         self.interrupt(name, sig, group)
 
     def interrupt(self, name, sig, group):
         ready = self.bin / "ready"
-        ready.unlink(missing_ok=True)
+        if ready.exists():
+            shutil.rmtree(ready)
+        ready.mkdir()
         target = self.root / "target"
         if target.exists():
             shutil.rmtree(target)
@@ -230,11 +359,11 @@ fi""")
                               env={**self.env, "READY": str(ready)}, stdout=subprocess.PIPE, text=True) as child:
             try:
                 until = time.monotonic() + 10
-                while not ready.exists() and child.poll() is None and time.monotonic() < until:
+                while not any(ready.iterdir()) and child.poll() is None and time.monotonic() < until:
                     time.sleep(0.02)
-                self.assertTrue(ready.exists())
+                self.assertTrue(any(ready.iterdir()))
                 (os.killpg if group else os.kill)(child.pid, sig)
-                self.assertNotEqual(child.wait(timeout=5), 0)
+                self.assertEqual(child.wait(timeout=5), 128 + sig)
                 self.assertEqual([p.name for p in target.iterdir()], [])
                 self.assertNotIn("status=passed", child.communicate(timeout=5)[0])
             finally:
