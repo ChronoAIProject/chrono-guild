@@ -153,22 +153,26 @@ an escalation and an end can use all 39.
 Use the [reviewed outline](../contracts/builder/tests/reviewed/outline.json) and its
 [program](../contracts/builder/tests/reviewed/contract.rs) together. Set
 `"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
-The input name must refer to a required yes/no input. Omitting the object keeps
-the original phase names, gate meanings and library promises.
+The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
+keeps the original phase names, gate meanings and library promises.
 
 Import `use crate::reviewed::*;`. The builder binds the [reviewed blocks](../crates/guild-contract-kit/src/reviewed.rs)
 by phase, kind and position in the state's step list. Give each step its own number
-and each check a different command. The two review roles must use the same
+and each check a different command. Omit `role` on checks. The two review roles must use the same
 `apart` rule, so the contract compares two actors or two owners.
 
 | Phase | What to issue and what to keep |
 | --- | --- |
 | Planning and Challenging | Start with a plan. The challenger excludes the planner. A refusal can order another plan. A new plan and the first build both cite the plan and its review. |
 | Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
-| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. A true vote input sends two distinct approvals to Deciding. A false input sends them to Weighing. |
+| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to Weighing. |
 | Weighing and Deciding | A safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
 | Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
 | Draining and Asking | When a check or review cannot run, wait for outstanding siblings without issuing orders. Ask a person to take over. Every handoff answer stops the run. |
+
+Every order for a required command on the result must have a current passing answer
+before a merge, including repeats under another step name and orders in the merge turn.
+A release vote can override a safety failure only.
 
 Use `check_batch()` with an extra step for three checks and without it for two.
 Use `review_batch()` for the pair. Each constructor numbers slots from the event's
@@ -183,7 +187,7 @@ and End. Use `// promise outline` and `// promise frontier` as before.
 The other six library promises have their own predicates.
 Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder
 inserts the release label into `// promise all_required` and the limits into
-`// promise repairs` and `// promise progress`.
+`// promise plan_accepted`, `// promise repairs` and `// promise progress`.
 The [proof checks](proofs.md#check-that-the-proof-fails) cover both loops.
 
 ## Make a promise

@@ -914,17 +914,21 @@ pub proof fn confirmed(r: Trace, i: int)
 	}
 }
 
-proof fn no_forward_check(r: Trace, i: int, k: int)
+proof fn issued_position(r: Trace, i: int, k: int)
 	requires history(model(), r), 0 <= i < r.t.len(), 0 <= k < sent(r.t, i + 1).len(),
-	ensures sent(r.t, i + 1)[k] matches Order::Check { of, .. } ==> of.0 <= k,
+	ensures sent(r.t, i + 1)[k] matches Order::Check { step, of } ==> {
+		&&& of.0 <= k
+		&&& required_check(model(), reviewed_ids(), step) ==> k < of.0 + 3
+	},
 	decreases i,
 {
 	if i > 0 {
 		if k < sent(r.t, i).len() {
-			no_forward_check(r, i - 1, k);
+			issued_position(r, i - 1, k);
 			assert(sent(r.t, i + 1)[k] == sent(r.t, i)[k]);
 		} else {
 			induct(r, i - 1);
+			layout_step(r, i);
 			delivery(r, i);
 			every_edge(model(), r, i - 1);
 			let o = sent(r.t, i);
@@ -934,6 +938,22 @@ proof fn no_forward_check(r: Trace, i: int, k: int)
 	} else {
 		assert(sent(r.t, 0).len() == 0);
 		assert(sent(r.t, 1) =~= r.t[0].orders@);
+	}
+}
+
+proof fn pass_is_current(r: Trace, i: int, k: int, step: Step, q: OrderNo)
+	requires history(model(), r), 0 <= i < r.t.len(), 0 <= k < 200,
+		checked_result(model(), r.h, r.e.take(i), step, OrderNo((k + 1) as u32), q),
+	ensures current_pass(model(), r, i, step, q, k),
+{
+	let p = r.e.take(i);
+	let w = What::Checked { of: q, passed: true };
+	let order = OrderNo((k + 1) as u32);
+	seen_iff(p, order, w);
+	let j = choose|j: int| 0 <= j < p.len() && (#[trigger] p[j]).order == order && p[j].what == w;
+	assert(r.e[j] == p[j]);
+	assert forall|n: int| j < n < i implies (#[trigger] r.e[n]).order != order by {
+		once(model(), r, j, n);
 	}
 }
 
@@ -950,10 +970,21 @@ proof fn authorize(r: Trace, i: int, q: OrderNo)
 	assert(r.t[i - 1].state.phase == Phase::Deciding(q) || r.t[i - 1].state.phase == Phase::Weighing(q));
 	keep(r, i, q);
 	assert(reviewed_result(model(), reviewed_ids(), r, i, q));
+	assert forall|k: int| 0 <= k < o.len() implies (#[trigger] o[k] matches Order::Check { step, of } ==>
+		(of == q && required_check(model(), reviewed_ids(), step) ==> current_pass(model(), r, i, step, q, k))) by {
+		issued_position(r, i, k);
+		if let Order::Check { step, of } = o[k] {
+			if of == q && required_check(model(), reviewed_ids(), step) {
+				assert(k == q.0 || k == q.0 + 1 || k == q.0 + 2);
+				pass_is_current(r, i, k, step, q);
+			}
+		}
+	}
 	if r.t[i - 1].state.phase is Weighing {
+		assert(current_pass(model(), r, i, ids().safe, q, e.order.0 - 1));
 		assert forall|k: int| 0 <= k < o.len() && (#[trigger] o[k] matches Order::Check { step, of }
 			&& of == q && command(step) == command(ids().safe)) implies k + 1 == e.order.0 by {
-			no_forward_check(r, i, k);
+			issued_position(r, i, k);
 		}
 	}
 }

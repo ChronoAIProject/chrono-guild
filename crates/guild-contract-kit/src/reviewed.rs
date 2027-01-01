@@ -348,7 +348,7 @@ pub open spec fn accepted(m: Model, d: ReviewedIds, r: Trace, i: int, w: Order) 
 	&&& w matches Order::Work { after, .. } && after@ == seq![s, e.order]
 }
 
-// promise plan_accepted Build follows the acceptance of the latest plan by a reviewer who did not write it. Every repair descends from that build.
+// promise plan_accepted The run allows at most {replans} after the first plan. Build follows the acceptance of the latest plan by a reviewer who did not write it. Every repair descends from that build.
 pub open spec fn claim_reviewed_plan_accepted(m: Model, d: ReviewedIds, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	let o = sent(r.t, i);
@@ -389,15 +389,29 @@ pub open spec fn reviewed_result(m: Model, d: ReviewedIds, r: Trace, i: int, q: 
 	&&& who(m, r.h, a.1, (r.h.actor)(x)) != who(m, r.h, z.1, (r.h.actor)(y))
 	&&& (m.excludes)(a.1, d.base.make.1) && (m.excludes)(a.1, d.base.fix.1)
 	&&& (m.excludes)(z.1, d.base.make.1) && (m.excludes)(z.1, d.base.fix.1)
+	&&& (m.excludes)(z.1, a.1)
+}
+
+pub open spec fn current_pass(m: Model, r: Trace, i: int, step: Step, q: OrderNo, k: int) -> bool {
+	exists|j: int| 0 <= j < i && (#[trigger] r.e[j]).order.0 == k + 1 && passed_on(m, r.h, step, q, r.e[j])
+		&& forall|n: int| j < n < i && (#[trigger] r.e[n]).order.0 == k + 1 ==> passed_on(m, r.h, step, q, r.e[n])
+}
+
+pub open spec fn required_check(m: Model, d: ReviewedIds, step: Step) -> bool {
+	let c = (m.command)(step);
+	c == (m.command)(d.checks[0]) || c == (m.command)(d.checks[1]) || c == (m.command)(d.checks[2])
 }
 
 pub open spec fn permission(m: Model, d: ReviewedIds, r: Trace, i: int, q: OrderNo) -> bool {
 	let o = sent(r.t, i);
+	let all = sent(r.t, i + 1);
 	let e = r.e[i - 1];
 	let b = d.base;
 	&&& i > 0 && e.order.0 == o.len() && 1 <= q.0 < o.len()
 	&&& job(o[q.0 - 1], b.make) || job(o[q.0 - 1], b.fix)
 	&&& latest_work(r.e.take(i), q) && reviewed_result(m, d, r, i, q)
+	&&& forall|k: int| 0 <= k < all.len() ==> (#[trigger] all[k] matches Order::Check { step, of } ==>
+		(of == q && required_check(m, d, step) ==> current_pass(m, r, i, step, q, k)))
 	&&& if o.last() == question(b.vote, q) {
 		&&& b.yes != 0 && b.yes == (m.release_choice)(b.vote.0)
 		&&& e.what matches What::Decided { choice, .. } && choice == b.yes
@@ -405,13 +419,13 @@ pub open spec fn permission(m: Model, d: ReviewedIds, r: Trace, i: int, q: Order
 	} else {
 		&&& !vote_required(b, r.n)
 		&&& o.last() == Order::Check { step: b.safe, of: q } && passed_on(m, r.h, b.safe, q, e)
-		&&& forall|k: int| 0 <= k < sent(r.t, i + 1).len()
-			&& (#[trigger] sent(r.t, i + 1)[k] matches Order::Check { step, of }
-				&& of == q && (m.command)(step) == (m.command)(b.safe)) ==> k + 1 == e.order.0
+		&&& forall|k: int| 0 <= k < all.len() && (#[trigger] all[k] matches Order::Check { step, of }
+			&& of == q && (m.command)(step) == (m.command)(b.safe)) ==>
+			k + 1 == e.order.0 && current_pass(m, r, i, b.safe, q, k)
 	}
 }
 
-// promise all_required Each merge needs all three checks passed and two distinct independent approvals on exactly this result, and every safety check passed or a person chose “{release}” for exactly this result.
+// promise all_required On the exact result to merge, all three checks and repeats must pass, two distinct independent reviewers must approve, and all safety checks must pass or a person must choose “{release}”.
 pub open spec fn claim_reviewed_all_required(m: Model, d: ReviewedIds, r: Trace, i: int) -> bool {
 	let a = r.t[i].orders@;
 	forall|j: int| 0 <= j < a.len() && job(#[trigger] a[j], d.base.merge) ==>

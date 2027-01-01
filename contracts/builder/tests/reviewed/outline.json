@@ -7,7 +7,7 @@
     {"name":"challenger","about":"Challenge the plan","never":["planner"]},
     {"name":"builder","about":"Build and repair"},
     {"name":"reader","about":"Read the result","never":["builder"]},
-    {"name":"breaker","about":"Find a counterexample","never":["builder"]},
+    {"name":"breaker","about":"Find a counterexample","never":["builder","reader"]},
     {"name":"approver","about":"Decide","person":true},
     {"name":"merger","about":"Merge"},
     {"name":"tester","about":"Try the result","never":["builder","merger"]}

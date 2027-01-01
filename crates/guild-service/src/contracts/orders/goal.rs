@@ -244,7 +244,13 @@ pub(super) fn question(
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
 	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
-		found.push_str(&format!("\nAll {} repairs have been used.", rounds.limit));
+		let planning = outline.reviewed.is_some()
+			&& outline.states.iter().any(|state| {
+				matches!(outline.library_phase(state), Some("Planning" | "Challenging"))
+					&& link.step.is_some_and(|n| state.steps.contains(&n))
+			});
+		let budget = if planning { "new plans" } else { "repairs" };
+		found.push_str(&format!("\nAll {} {budget} have been used.", rounds.limit));
 	}
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");

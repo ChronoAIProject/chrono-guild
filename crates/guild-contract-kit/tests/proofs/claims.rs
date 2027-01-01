@@ -887,7 +887,8 @@ spec fn reviewed_model() -> Model {
 		follows: |p: u32, q: u32| p == 1 && q == 3 || p == 3 && q == 2,
 		valid: |n: Needs| n.values@ == seq![Val::Flag(false)],
 		release_choice: |s: Step| if s == Step(12) { 2u32 } else { 0u32 },
-		excludes: |r: Role, w: Role| (r == Role(2) || r == Role(5)) && (w == Role(1) || w == Role(4)),
+		excludes: |r: Role, w: Role| (r == Role(2) || r == Role(5)) && (w == Role(1) || w == Role(4))
+			|| r == Role(5) && w == Role(2),
 		..model()
 	}
 }
@@ -1062,8 +1063,8 @@ proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Ve
 			verdict(5, 6, 1, true), verdict(6, 6, 1, true), check(7, 7, 1, true)],
 	};
 	let red = Trace { e: r.e.update(6, check(7, 7, 1, false)), ..r };
-	reveal_with_fuel(sent, 9);
-	reveal_with_fuel(seen, 8);
+	reveal_with_fuel(sent, 10);
+	reveal_with_fuel(seen, 9);
 	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, r, j) by {
 		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
 	}
@@ -1076,6 +1077,14 @@ proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Ve
 	assert forall|k: int| 0 <= k < o.len() && (#[trigger] o[k] matches Order::Check { step, of }
 		&& of == s && (m.command)(step) == (m.command)(d.base.safe)) implies k == 6 by {
 		assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7);
+	}
+	assert forall|k: int| 0 <= k < o.len() implies (#[trigger] o[k] matches Order::Check { step, of }
+		==> current_pass(m, r, 7, step, s, k)) by {
+		assert(k == 0 || k == 1 || k == 2 || k == 3 || k == 4 || k == 5 || k == 6 || k == 7);
+		assert(k < 7 ==> r.e[k].order.0 == k + 1);
+		assert forall|n: int| k < n < 7 implies (#[trigger] r.e[n]).order.0 != k + 1 by {
+			once(m, r, k, n);
+		}
 	}
 	assert(permission(m, d, r, 7, s));
 	assert(!permission(m, d, red, 7, s));
@@ -1095,13 +1104,17 @@ proof fn merged(values: Vec<Val>, flags: Vec<Val>, draft: Vec<Order>, triple: Ve
 		e: r.e.take(6).push(check(7, 8, 1, false)).push(check(8, 8, 1, true)),
 		..repeated
 	};
-	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, repeated, j) by {
+	assert forall|j: int| 0 <= j < 7 implies #[trigger] edge(m, repeated, j) && (#[trigger] repeated.e[j]).order.0 != 7 by {
 		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6);
 	}
-	assert forall|j: int| 0 <= j < 8 implies #[trigger] edge(m, failed, j) by {
+	assert forall|j: int| 0 <= j < 8 implies #[trigger] edge(m, failed, j) && ((#[trigger] failed.e[j]).order.0 != 7 || j == 6) by {
 		assert(j == 0 || j == 1 || j == 2 || j == 3 || j == 4 || j == 5 || j == 6 || j == 7);
 	}
 	assert(history(m, repeated) && history(m, failed));
+	assert(sent(repeated.t, 8)[6] == repeat@[0]);
+	assert(sent(failed.t, 9)[6] == repeat@[0]);
+	assert(!permission(m, d, failed, 8, s));
+	assert(!permission(m, d, repeated, 7, s));
 	(r, red, failed, repeated)
 }
 

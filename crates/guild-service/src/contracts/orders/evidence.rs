@@ -89,8 +89,8 @@ fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &
 	Ok(line)
 }
 
-fn vote_input(_outline: &Outline) -> &str {
-	"ask_before_merge"
+fn vote_input(outline: &Outline) -> &str {
+	outline.reviewed.as_ref().map_or("ask_before_merge", |profile| &profile.vote_input)
 }
 
 fn phase(outline: &Outline, number: u32) -> Option<&str> {

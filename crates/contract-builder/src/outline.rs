@@ -45,6 +45,7 @@ fn fields(json: &str, section: &str, rest: &mut &str, locations: &mut Locations)
 		take(json, rest, ':')?;
 		match (section, key.as_str()) {
 			("steps", "options") => options(json, rest)?,
+			("outline", "reviewed") if rest.starts_with("null") => token::<()>(json, rest)?,
 			("outline", "limits" | "reviewed") => {
 				fields(json, &key, rest, locations)?;
 			}
@@ -200,6 +201,9 @@ pub fn parse(json: &str) -> Result<Outline> {
 		}
 		if o.reviewed.is_some() && s.number as usize != i + 1 {
 			return Err(at(json, keys["number"], &format!("expected step {}", i + 1)));
+		}
+		if o.reviewed.is_some() && s.kind == StepKind::Check && s.role.is_some() {
+			return Err(at(json, keys["role"], &format!("check step {} cannot have a role", s.number)));
 		}
 		if s.number as usize != i + 1
 			|| s.name.chars().count() > 200
@@ -476,10 +480,18 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 	for (name, others) in [
 		("challenge", &["plan"][..]),
 		("read", &["make", "fix"]),
-		("break", &["make", "fix"]),
+		("break", &["make", "fix", "read"]),
 		("tester", &["make", "fix", "merge"]),
 	] {
 		let r = reviewer(name);
+		if others.iter().any(|other| role_id(other) == role_id(name)) {
+			let step = bound[name];
+			return Err(at(
+				json,
+				loc.steps[step.number as usize - 1]["role"],
+				&format!("{} needs a role of its own", step.name),
+			));
+		}
 		for &other in others {
 			let excluded = &reviewer(other).name;
 			if !r.never.contains(excluded) {
@@ -491,7 +503,7 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 			}
 		}
 	}
-	if role_id("read") == role_id("break") || reviewer("read").apart != reviewer("break").apart {
+	if reviewer("read").apart != reviewer("break").apart {
 		return Err(at(json, top["roles"], "Reviewing needs two distinct roles with the same apart rule"));
 	}
 	let vote = bound["vote"];
@@ -500,6 +512,13 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 			bind_release(json, vote, p)?;
 		} else if p.id == "progress" {
 			p.text = p.text.replace("{answers}", &(orders - 1).to_string()).replace("{orders}", &orders.to_string());
+		} else if p.id == "plan_accepted" {
+			let plans = match profile.replans {
+				1 => "one new plan".into(),
+				2 => "two new plans".into(),
+				n => format!("{n} new plans"),
+			};
+			p.text = p.text.replace("{replans}", &plans);
 		} else if p.id == "repairs" {
 			p.text = p.text.replace("{repairs}", &repair_budget(profile.repairs));
 		}
