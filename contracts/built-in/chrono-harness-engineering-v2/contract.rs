@@ -812,6 +812,16 @@ proof fn dependencies_ready(r: Trace, i: int, j: int)
 proof fn outline_inputs(r: Trace, i: int)
 	requires history(model(), r), 0 <= i < r.t.len(),
 	ensures
+		i > 0 ==> {
+			let prev = (model().phase_number)(r.t[i - 1].state.phase);
+			let next = (model().phase_number)(r.t[i].state.phase);
+			prev == next || (model().follows)(prev, next)
+		},
+		r.t[i].state.phase is Draining ==> r.t[i].orders@.len() == 0,
+		r.t[i].orders@.len() > 0 && group(r.t[i].state.phase) is Some ==> {
+			let gate = group(r.t[i].state.phase)->0;
+			r.t[i].orders@.len() == (if gate.b.test is Some { 3int } else { 2int })
+		},
 		!decision_refused(decision_model(model(), reviewed_ids(), r, i), r, i) || stopped_turn(r.t[i]),
 		sent(r.t, i).len() >= i && i < sent(r.t, i + 1).len() <= i + 3,
 		sent(r.t, i).len() == 0 || !(sent(r.t, i).last() is End),
@@ -864,10 +874,6 @@ proof fn outline_rules(r: Trace, i: int, m: Model)
 	let t = r.t[i];
 	outline_inputs(r, i);
 	subjects(r, i);
-	if i > 0 {
-		induct(r, i - 1);
-		delivery(r, i);
-	}
 	match t.state.phase {
 		Phase::Checking(_) | Phase::Confirming(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
 		Phase::Reviewing(_) | Phase::Trying(_) => { assert(claim_outline(m, ids(), r, i)) by {}; },
