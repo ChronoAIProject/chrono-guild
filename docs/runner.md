@@ -53,7 +53,7 @@ repository = "/srv/code/website"
 guild-runner sign-in
 ```
 
-3. Create a runtime with [`createRuntime`](../spec/workers.md#connect) and connect it to your workspace with `putConnection`. Guild lets no program do these two, so it needs a product where you are signed in. The `delivery` is `stream`. The `principal` is you, unless somebody else creates the runtime. Then it is the subject from step 2. The connection needs the scopes `agents_manage` and `work_perform`.
+3. Create a runtime with [`createRuntime`](../spec/workers.md#connect) and connect it to your workspace with `putConnection`. You can sign in to do this or [approve exact requests on a page](../spec/security.md#one-request-approved-on-a-page), including requests your agent prepares for workspace limits, the coordinator, departments and a schedule. The `delivery` is `stream`. The `principal` is you, unless somebody else creates the runtime. Then it is the subject from step 2. The connection needs the scopes `agents_manage` and `work_perform`.
 
 4. Check it, and start it.
 

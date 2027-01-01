@@ -738,6 +738,11 @@ pub async fn update_workspace(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(forbidden("Only an owner may archive a workspace or use it again."));
 	}
 	cx.if_match(old.revision)?;
+	if let Some(change) = &wanted.limits
+		&& crate::work::raises_workspace_limits(&old.limits, change)
+	{
+		cx.need_person()?;
+	}
 	frozen(old.state, wanted.state, "workspace")?;
 	let clean = Clean::default().keeps([&old.name]);
 	wanted.name.iter().try_for_each(|name| clean.name("/name", name))?;

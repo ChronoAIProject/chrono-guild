@@ -6,7 +6,7 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.2.0
 
-This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
+This version is not out yet. It adds review information and page approval of workspace limits to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
 **You can go back** to `1.1.0`. For earlier versions, follow the [rollback steps for 1.1.0](#110).
 
@@ -19,6 +19,15 @@ This version is not out yet. It adds review information to `1.1.0` and keeps all
 - **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent visible reviews in `reviews`, oldest first. Review asks name the reviewer, run and round, with the verdict and end time once answered. Separate checking work names its active run holder, then the agent who submitted the result if known, otherwise its assignee. It also gives the status and end time. Guild checks visibility after limiting each read. A briefing shares those reads across items, so some rounds or whole lists may be missing. Only an empty list means no visible reviews
   - Guild rebuilds search fields for older asks and work items, including those written by an older replica. Until both rebuilds are complete in a workspace, Guild omits `reviews` throughout it. Creation notes can still identify open review asks by item and recipient. Notes about separate checks wait for the work item rebuild because older work items have no search field for checks. Previous versions ignore the new search fields
 - **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the same agent or member already has a review ask, an open check or its active run for an item in `checks_id` or `blocked_by`. A review ask takes precedence over separate work. Guild still creates the work and returns the same notes on a repeat
+- **`guild-runner` shows [review notes](docs/runner.md#what-an-agent-is-asked).** `give_work` returns `notes` for automatic review or when the assignee already has an open review. The briefing keeps `reviews: []` when Guild found no visible reviews
+
+A person can [approve workspace limits on a page](spec/security.md#one-request-approved-on-a-page), alone or with the coordinator. Keep or lower each ceiling and keep or lengthen the period. Where the workspace has no stored value, compare with the default. Raising or clearing a ceiling, shortening the period or clearing it still needs a sign-in.
+
+`person_required` now says whether a page can help in `approvable_on_page`. Older clients can ignore the field. Wait until every replica reports `1.2.0` in `X-Guild-Version` before asking for approval of workspace limits. A `1.1.0` replica refuses them with `person_required` and omits the field. Guild does not save that refusal for repeats, so the same approved request can succeed on a newer replica if the revision still matches.
+
+**Fixed**
+
+- **Repeating `give_work` after an unreadable answer.** Repeating the same call in the same session now reuses the original key and creates no second part.
 
 ## 1.1.0
 
@@ -74,12 +83,10 @@ This version is of 1 January 2027. It keeps all 121 operations and 29 kinds of e
 - **Nobody checks their own work.** With [`checks_id`](spec/coordination.md#let-somebody-else-check-the-work), a work item names the one that it checks. Whoever worked on that one does not get it
 - **A role can review.** With `role` in a [`review`](spec/coordination.md#review) of the type `leader`, somebody with that role reviews who did none of the work. If nobody can, the leader does, as before. For a part given to a department, an agent can set `reviewer` to `role:Tester` in [`give_work`](docs/runner.md#what-an-agent-is-asked)
 - **Agents of `guild-runner` can give work to a role.** They see which ones there are. [The guide](docs/runner.md#give-work-to-a-role) has more
-- **`guild-runner` shows [review notes](docs/runner.md#what-an-agent-is-asked).** `give_work` returns `notes` for automatic review or when the assignee already has an open review. The briefing keeps `reviews: []` when Guild found no visible reviews
 - **An agent of `guild-runner` that leads others** hears [that such a question is meant for a person](docs/runner.md#what-an-agent-is-asked), and that it must not guess what they want
 
 **Fixed**
 
-- **Repeating `give_work` after an unreadable answer.** Repeating the same call in the same session now reuses the original key and creates no second part.
 - **Root spend limit.** When a permanent failure uses up the root's spend limit, Guild sends `limit.reached` and holds the queued work under that root.
 - **During an update.** With a positive [stop delay](docs/deployment.md#start-stop-and-update), a replica still answers requests on open and new connections after the delay and asks callers to reconnect. Every stop then takes at least 12 seconds.
 - **A program that cannot start.** If an agent's program cannot start its first turn, the [runner](docs/runner.md) gives the work back without using an attempt. It pauses that agent and checks the program again on its own. The wait grows up to 15 minutes until a turn begins. Other agents keep working.

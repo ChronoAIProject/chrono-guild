@@ -1,6 +1,8 @@
 //! `guild-runner` against a real Guild, with stand-ins for Codex and Claude Code.
 
 mod support;
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -1111,16 +1113,12 @@ async fn commands_remove_a_checkout_that_finishes_during_shutdown() -> Outcome {
 run = ["sh", "-c", 'touch "$OUTPUT/ran"']"#,
 	)
 	.await?;
-	let wrapper = setup.folder.join("git");
-	let script = r#"#!/bin/sh
-PATH=$ORIGINAL_PATH
+	let script = r#"PATH=$ORIGINAL_PATH
 case " $* " in
   *" worktree add "*) touch "$OUTPUT/adding"; sleep 2 ;;
 esac
-exec git "$@"
-"#;
-	fs::write(&wrapper, script)?;
-	fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+exec git "$@""#;
+	test_script::write(&setup.folder.join("git"), script, 0o755)?;
 	let path = std::env::var("PATH")?;
 	setup.environment.extend([("PATH", format!("{}:{path}", setup.folder.display())), ("ORIGINAL_PATH", path)]);
 	setup.again(|s| s).await?;
@@ -4954,8 +4952,8 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 fn before_program(setup: &Setup, script: &str) -> Outcome {
 	let path = setup.folder.join("agent.sh");
 	fs::rename(&path, setup.folder.join("working.sh"))?;
-	fs::write(&path, format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"\n"))?;
-	fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+	let body = format!("here=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"");
+	test_script::write(&path, &body, 0o700)?;
 	Ok(())
 }
 
