@@ -42,7 +42,7 @@ impl StepWorkers {
 		self.assigned.values().chain(self.parts.values())
 	}
 
-	fn busy(&self) -> BTreeSet<String> {
+	pub(crate) fn busy(&self) -> BTreeSet<String> {
 		let mut busy = self.busy.clone();
 		busy.extend(self.assigned.values().map(|p| party_id(p).to_owned()));
 		busy

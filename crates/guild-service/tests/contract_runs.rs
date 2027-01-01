@@ -9,6 +9,9 @@ mod decisions;
 mod repairs;
 #[path = "contract_fixture/reviewed.rs"]
 mod reviewed;
+#[path = "contract_fixture/reviewed_setup.rs"]
+mod reviewed_setup;
+use reviewed_setup::register;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use guild_client::contract::{
@@ -148,18 +151,6 @@ async fn missing_or_changed_modules_cannot_start_a_run() -> Outcome {
 	guild.clean().await
 }
 
-async fn register(office: &Office, n: usize, options: Value) -> Outcome {
-	let mut agent = json!({"name":format!("worker {n}"),"owner":{"type":"person","id":"alice"},
-		"max_concurrent_runs":4,"access":"workspace","supports":["expected_values","commands"],
-		"capabilities":["command:validate"]});
-	agent.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
-	office
-		.runtime
-		.put_agent(&office.workspace.id, &office.runtime_id, &format!("w{n}"), &serde_json::from_value(agent)?)
-		.await?;
-	Ok(())
-}
-
 async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<ContractId> {
 	let (cid, mut approval) = build(guild, office, spec).await?;
 	let id = &office.workspace.id;
@@ -242,7 +233,7 @@ async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
 	assert_eq!(asks.len(), 1);
 	let ask = &asks[0];
 	assert!(matches!(&ask.body, AskBody::Question { text, closed: true, .. } if text == &step.goal));
-	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
+	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None };
 	let error = office.person.answer_ask(id, &ask.id, &answer("different"), &random()).await.unwrap_err();
 	let guild_client::Error::Refused(error) = error else { panic!() };
 	assert_eq!(error.problem.errors[0].field, "/answer/text");
@@ -1068,7 +1059,7 @@ async fn a_connected_application_and_an_agent_key_keep_their_own_rights() -> Out
 	write(&office, &children(&office, &root.id).await?[0]).await?;
 	let graph = agent.get_contract_graph(id, &root.id).await?;
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	let close = Close { outcome: CloseAs::Canceled, reason: "No decision".into() };
 	let step = graph.nodes[2].work_item_id.as_ref().unwrap();
 	assert_eq!(

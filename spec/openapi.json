@@ -14127,6 +14127,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20000
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional feedback for the next plan. The exact choice stays in text.",
+                "maxLength": 2000
               }
             },
             "required": [
@@ -28403,6 +28411,13 @@
                 ],
                 "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
                 "x-max-bytes": 2048
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why a successful exit did not pass a required report check."
               },
               "passed": {
                 "type": "boolean"

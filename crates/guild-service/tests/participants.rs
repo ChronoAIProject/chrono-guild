@@ -513,7 +513,7 @@ async fn an_agent_goes_on_after_its_answer_only_if_it_takes_part() -> Outcome {
 	};
 	let ask = office.person.create_ask(id, &item.id, &question, &random()).await?;
 	say(&expert, &item, "I look").await?;
-	let answer = AnswerAsk { answer: Answer::Question { text: "443".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "443".into(), note: None }, usage: None };
 	expert.answer_ask(id, &ask.id, &answer, &random()).await?;
 	assert_eq!(code(say(&expert, &item, "And 80").await), Some(ErrorCode::PreconditionRequired));
 	office.name(&item, 1).await?;

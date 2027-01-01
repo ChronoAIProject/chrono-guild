@@ -202,6 +202,12 @@ fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 }
 
 #[test]
+fn plan_feedback_leaves_the_choice_unchanged() {
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again"}}));
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again","note":"Include a test"}}));
+}
+
+#[test]
 fn person_required_reads_old_answers_and_preserves_the_page_hint() {
 	let mut problem = json!({
 		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",

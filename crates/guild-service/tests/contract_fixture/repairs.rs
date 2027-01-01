@@ -373,7 +373,7 @@ async fn leaving_cancels_the_question_without_an_answer_on_someone_elses_behalf(
 	let ask = graph.nodes[2].ask_id.as_ref().unwrap();
 	p.remove_member(id, "bob").await?;
 	let former = client(&guild.url, "dev-person-bob");
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	let refused = former.answer_ask(id, ask, &answer, &random()).await.unwrap_err();
 	assert_eq!(refused.code(), Some(ErrorCode::NotFound));
 	assert_eq!(p.get_ask(id, ask).await?.state, AskState::Canceled);

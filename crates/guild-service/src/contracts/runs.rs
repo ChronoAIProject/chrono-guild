@@ -362,6 +362,14 @@ impl ContractRunDoc {
 }
 
 impl ContractRunDoc {
+	pub(super) fn delegated(&self, outline: &Outline) -> Result<bool, Fault> {
+		let Some(name) = outline.reviewed.as_ref().and_then(|r| r.delegate_input.as_ref()) else { return Ok(false) };
+		let index = outline.needs.iter().position(|n| &n.name == name).ok_or_else(invalid)?;
+		let bytes = BASE64.decode(&self.needs).map_err(|_| invalid())?;
+		let needs = guild_contract_kit::wire::decode_start(&bytes).ok_or_else(invalid)?;
+		Ok(matches!(needs.values.get(index), Some(guild_contract_kit::kit::Val::Flag(true))))
+	}
+
 	pub(super) async fn version(&self, cx: &mut Cx<'_>) -> Result<ContractVersionDoc, Fault> {
 		let key = ContractVersionDoc::key_for(&self.workspace_id, &self.run.contract_id, self.run.version);
 		let doc: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(invalid)?;
@@ -532,6 +540,15 @@ impl Cx<'_> {
 			return Err(invalid());
 		}
 		self.connection_of(&runtime.runtime).await
+	}
+
+	pub(crate) async fn delegated_step(&mut self, link: &WorkItemStep) -> Result<bool, Fault> {
+		let run: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		if run.erased || run.run.ended_at.is_some() {
+			return Ok(false);
+		}
+		run.delegated(&run.version(self).await?.version.outline)
 	}
 
 	pub async fn expire_contract(&mut self, root: &mut ItemDoc) -> Result<(), Fault> {

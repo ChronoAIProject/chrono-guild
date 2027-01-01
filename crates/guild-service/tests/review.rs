@@ -927,7 +927,7 @@ async fn a_reviewer_sends_work_back_and_then_accepts_it() -> Outcome {
 	assert_eq!(reviewer.get_work_item(id, item.id.as_str()).await?.result.map(|r| r.summary), Some("Done".into()));
 	let approve = verdict(Verdict::Approve, "");
 	assert_eq!(code(office.worker(0).answer_ask(id, &ask.id, &approve, &random()).await), Some(ErrorCode::Forbidden));
-	let wrong = AnswerAsk { answer: Answer::Question { text: "Good".into() }, usage: None };
+	let wrong = AnswerAsk { answer: Answer::Question { text: "Good".into(), note: None }, usage: None };
 	assert_eq!(code(reviewer.answer_ask(id, &ask.id, &wrong, &random()).await), Some(ErrorCode::InvalidRequest));
 	let silent = verdict(Verdict::RequestChanges, " ");
 	assert_eq!(code(reviewer.answer_ask(id, &ask.id, &silent, &random()).await), Some(ErrorCode::InvalidRequest));

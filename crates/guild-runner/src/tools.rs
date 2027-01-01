@@ -680,7 +680,7 @@ async fn call_once(
 			_ => return Err("`for` must be `answers`, `children` or `time`".into()),
 		})),
 		"hand_off" => desk.decide(Decision::HandOff { to: assignee(f.to, f.role)?, note: given(f.note, "note")? }),
-		"answer" => desk.decide(Decision::Answer(Answer::Question { text: given(f.text, "text")? })),
+		"answer" => desk.decide(Decision::Answer(Answer::Question { text: given(f.text, "text")?, note: None })),
 		"review" => {
 			let verdict = if f.approve { Verdict::Approve } else { Verdict::RequestChanges };
 			let feedback =

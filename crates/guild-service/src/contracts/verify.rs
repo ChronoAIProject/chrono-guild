@@ -65,7 +65,10 @@ impl Replay {
 	}
 
 	fn end(&self, doc: &ContractRunDoc, outline: &Outline, body: &Value) -> bool {
-		if body["outcome"] != json!(doc.run.state) || doc.run.ended_at.is_none() {
+		if body["outcome"] != json!(doc.run.state)
+			|| doc.run.ended_at.is_none()
+			|| (doc.run.state == ContractRunState::Stopped && doc.adopted.is_some())
+		{
 			return false;
 		}
 		match (body["reason"].as_str(), doc.run.state) {

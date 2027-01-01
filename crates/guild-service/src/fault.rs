@@ -193,7 +193,7 @@ mod tests {
 	fn clients_of_the_drafts_read_what_they_know() {
 		let now = guild_contract::common::Timestamp(jiff::Timestamp::UNIX_EPOCH);
 		let at = |n| Some(Sequence::new(n).unwrap());
-		let answer = Answer::Question { text: "Yes".into() };
+		let answer = Answer::Question { text: "Yes".into(), note: None };
 		let empty = Conflict::default;
 		let named = |status: &str| Conflict { status: Some(status.into()), ..empty() };
 		let held = Conflict { holds: vec![Hold::Limit], ..named("queued") };

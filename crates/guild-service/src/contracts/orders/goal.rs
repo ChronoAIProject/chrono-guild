@@ -315,6 +315,9 @@ pub(super) fn question(
 	} else {
 		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
+	if let Some((key, plan)) = notes.plan {
+		result.push(Field::new(format!("\n\nAccepted plan ({key}):"), plan, key));
+	}
 	let mut found = String::from("\n\nWhat was found about it:");
 	if step.release.is_none() && rounds.used == rounds.limit {
 		let planning = outline.reviewed.is_some()

@@ -155,6 +155,10 @@ pub enum Answer {
 	Question {
 		#[schemars(length(min = 1, max = 20000))]
 		text: String,
+		/// Optional feedback for the next plan. The exact choice stays in text.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(length(max = 2000))]
+		note: Option<String>,
 	},
 	Review {
 		verdict: Verdict,

@@ -106,7 +106,7 @@ async fn a_member_key_can_withdraw_the_root_but_cannot_answer_or_close_a_decide_
 		member.close_work_item(id, step, &cancel, &random()).await.unwrap_err().code(),
 		Some(ErrorCode::PersonRequired)
 	);
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	assert_eq!(
 		member.answer_ask(id, ask, &answer, &random()).await.unwrap_err().code(),
 		Some(ErrorCode::PersonRequired)

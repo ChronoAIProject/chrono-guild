@@ -936,8 +936,9 @@ impl Own {
 						choices.clear();
 					}
 				}
-				if author && let Some(Answer::Question { text }) = &mut doc.ask.answer {
+				if author && let Some(Answer::Question { text, note }) = &mut doc.ask.answer {
 					*text = GONE.into();
+					*note = None;
 				}
 			})
 			.await?;
@@ -976,7 +977,10 @@ impl Own {
 			}
 			if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
 				match answer {
-					Answer::Question { text } => *text = GONE.into(),
+					Answer::Question { text, note } => {
+						*text = GONE.into();
+						*note = None;
+					}
 					Answer::Review { feedback: text, .. }
 					| Answer::Routing { note: text, .. }
 					| Answer::Decision { note: text, .. } => text.clear(),

@@ -5,7 +5,7 @@ use guild_contract::{
 	common::{Actor, Assignee, Party},
 	contracts::*,
 	error::ErrorCode,
-	ids::{AgentId, WorkItemId},
+	ids::{AgentId, AskId, WorkItemId},
 	lifecycle::Status,
 	org::Lifecycle,
 	runtime::AgentOwner,
@@ -175,6 +175,9 @@ impl ContractRunDoc {
 				others.push((worker.clone(), by_owner));
 			}
 			if let Some(group) = group {
+				if rule.is_some() && outline.reviewed.as_ref().is_some_and(|p| p.delegate_input.is_some()) {
+					rules.reviewers.extend(group.busy());
+				}
 				others.extend(group.assigned_and_parts().map(|worker| (worker.clone(), by_owner)));
 			}
 		}
@@ -293,6 +296,7 @@ impl ContractRunDoc {
 		};
 		let identity = if let (Some(role), Some(actor), Some(owner)) = (role, &party, &actor_owner) {
 			let assignment = self.approval.roles.get(&role.name).ok_or_else(invalid)?;
+			super::binding(outline, step, assignment, &format!("/roles/{}", role.name))?;
 			// contract_worker checked the holder at claim. The item, fence and
 			// result above bind that claim to this submission, also on acceptance.
 			let claimed = submitted.is_some()
@@ -457,7 +461,7 @@ impl ContractRunDoc {
 					{
 						return Err(invalid());
 					}
-					let Some(Answer::Question { text }) = ask.answer else { return Err(invalid()) };
+					let Some(Answer::Question { text, .. }) = ask.answer else { return Err(invalid()) };
 					let choice = step.options.iter().position(|v| *v == text).ok_or_else(invalid)? as u32 + 1;
 					What::Decided { choice, by: identity.by }
 				} else {
@@ -477,6 +481,26 @@ impl ContractRunDoc {
 }
 
 impl Cx<'_> {
+	pub(crate) async fn check_plan_note(&mut self, item: &StoredItem, ask: &AskId, text: &str) -> Result<(), Fault> {
+		let wrong = || Fault::field("/answer/note", "only a request for another plan can carry feedback");
+		let link = item.step.as_ref().filter(|s| s.kind == StepKind::Decide).ok_or_else(wrong)?;
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		let saved = doc.steps.get(link.number.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		if saved.ask.as_ref() != Some(ask)
+			|| !outline
+				.states
+				.iter()
+				.any(|s| s.number == saved.phase && outline.library_phase(s) == Some("PlanDecision"))
+			|| outline.reviewed.as_ref().and_then(|p| p.replan_choice.as_deref()) != Some(text)
+		{
+			return Err(wrong());
+		}
+		Ok(())
+	}
+
 	/// Resolve the approval once for a whole page, even after a leader has
 	/// named one worker. Only the step itself has this restriction.
 	pub(crate) async fn approved_step_agents(&mut self, item: &StoredItem) -> Result<BTreeSet<AgentId>, Fault> {
@@ -638,6 +662,7 @@ impl Cx<'_> {
 		}
 		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref()).ok_or_else(invalid)?;
 		let assignment = doc.approval.roles.get(&role.name).ok_or_else(invalid)?;
+		super::binding(outline, step, assignment, &format!("/roles/{}", role.name))?;
 		if !members(self, assignment).await?.contains(party) || (role.person && !matches!(party, Party::Member(_))) {
 			return Err(invalid());
 		}
