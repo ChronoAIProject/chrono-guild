@@ -155,6 +155,9 @@ For the [basic reviewed plan](../contracts/builder/tests/reviewed-basic/outline.
 The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
 keeps the original phase names, gate meanings and library promises.
 
+Build, Repair and Merge each need a required `commit` output. Checks, approvals and the trial are promised for
+exactly that commit, so the builder refuses an outline without it.
+
 For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/builder/tests/reviewed/outline.json)
 and its [program](../contracts/builder/tests/reviewed/contract.rs). Add all three bindings to `reviewed` together.
 
@@ -181,7 +184,7 @@ and each check a different command. Omit `role` on checks. The two review roles 
 | Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
 | Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to RiskChecks in the extended profile or Weighing in the basic profile. |
 | Weighing and Deciding | With Weighing, a safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
-| RiskChecks | Order safety first, then the data check, for the same result in one batch. Wait for both answers in either order. For this pair a failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. |
+| RiskChecks | Order safety first, then the data check, for the same result in one batch. Wait for both answers in either order. For this pair a failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. The builder tells the two apart only by this order, so check it when you review an outline. |
 | Judging | With a data pass and a safety nonpass, request a vote unless delegation is on. With delegation, only an approval by the judge for this result permits a merge. Refusal or failure stops the run. Exclude the planner, builders, repairers, reviewers and merger in the judge’s `never`. |
 | Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
 | Draining and Asking | Outside RiskChecks, a failed check or review waits for outstanding siblings. When stuck, stop directly with delegation or ask a person who takes over. Every handoff answer stops the run. |

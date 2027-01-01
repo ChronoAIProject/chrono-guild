@@ -38,6 +38,8 @@ state and the declared kind and role of each step.
 For a prefix of model answers, Verus checks both directions of this batch rule.
 The outline proof also guarantees that a refusal, a failed vote or any answer to a
 decision without a release option is followed by just `End(Stopped, None)`.
+There is one exception. In a reviewed profile with `replan_choice`, that answer to the plan decision
+returns to Planning and spends one new plan. With none left, it leads to the handoff. The service accepts only this return.
 `validate::check_turn` does not enforce that response. It checks that a decision stands alone,
 so an immediate end is possible. The escalation role must be a person.
 
@@ -122,8 +124,9 @@ the module as `Hidden`. A missing optional value occupies its slot as `Absent`.
 
 Pass the state words back unchanged. The [state codec](../../crates/guild-contract-kit/src/state.rs)
 stores rounds used, round limit and phase number. Weighing, Deciding and Merging append a subject.
+In a reviewed profile, Challenging, Trying, PlanDecision and Judging do too.
 Checking and Confirming append the subject, check or zero, first review, second review or zero and
-three marks in that order. A mark is 0 pending, 1 no, 2 pass or 3 plus the approving
+three marks in that order. In a reviewed profile, so do Reviewing, Draining and RiskChecks. A mark is 0 pending, 1 no, 2 pass or 3 plus the approving
 principal number. Other phases append nothing. The generated outline maps phase numbers
 to these payloads.
 

@@ -226,7 +226,9 @@ impl Run<'_> {
 		let yes = matches!(reply, Reply::Yes);
 		let what = match (&self.orders[number as usize - 1], reply) {
 			(_, Reply::Failed) => What::Failed,
-			(Order::Work { .. }, _) => What::Worked { values: vec![] },
+			(Order::Work { step, .. }, _) => What::Worked {
+				values: self.outline.steps[step.0 as usize - 1].gives.iter().map(|_| Val::Hidden).collect(),
+			},
 			(Order::Review { of, .. }, _) => What::Reviewed { of: *of, approved: yes, by },
 			(Order::Check { of, .. }, _) => What::Checked { of: *of, passed: yes },
 			(Order::Decide { .. }, Reply::Again) => What::Decided { by, choice: 3 },
@@ -448,6 +450,11 @@ fn reviewed_errors_name_the_missing_part_and_its_line() {
 	for (before, after, expected) in [
 		("[4,5,6]", "[4,5]", "Checking needs 3"),
 		("[7,8]", "[7,7]", "distinct Review"),
+		(
+			r#""role":"builder","gives":[{"name":"commit","type":"commit","required":true}]"#,
+			r#""role":"builder""#,
+			"Build must give",
+		),
 		(r#""run":"rules""#, r#""run":"prove""#, "distinct command"),
 		(r#","run":"rules""#, "", "listed command"),
 		(r#""run":"full""#, r#""run":"missing""#, "listed command"),

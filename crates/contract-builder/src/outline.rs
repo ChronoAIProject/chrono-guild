@@ -501,6 +501,17 @@ fn reviewed_ids(json: &str, o: &Outline, profile: &Reviewed, promises: &mut [Pro
 	if let Some(s) = o.steps.iter().find(|s| !used.contains(&s.number)) {
 		return Err(at(json, loc.steps[s.number as usize - 1]["number"], "each reviewed step needs a phase"));
 	}
+	// Checks, approvals and the trial are promised for one commit, so the work has to name it.
+	for name in ["make", "fix", "merge"] {
+		let step = bound[name];
+		if !step.gives.iter().any(|v| v.kind == ValueType::Commit && v.required) {
+			return Err(at(
+				json,
+				loc.steps[step.number as usize - 1]["number"],
+				&format!("{} must give a required commit", step.name),
+			));
+		}
+	}
 	let role_id = |name: &str| role(o, bound[name].role.as_ref().unwrap());
 	let reviewer = |name: &str| &o.roles[role_id(name) as usize - 1];
 	let mut exclusions = vec![
