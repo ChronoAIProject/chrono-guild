@@ -377,11 +377,15 @@ The `reason` in an `ended` entry tells you why the run ended.
 | `"work_limit"` | The next orders would exceed a work tree limit. |
 | `"time_limit"` | The run reached its deadline. |
 
-Verification compares the last turn with the steps the run issued. For `work_limit` and
-`order_refused`, none of that turn's orders went out. A work limit can apply on the first
-turn. A refused order before the first answer leaves no run. For `time_limit` and `closed`,
-all orders from the last turn went out. Only `access_lost`, `order_refused` and
-`assignee_gone` can include `detail`.
+Verification checks how the run ended even when an older server omitted `ended` from the run.
+Every ended run has zero open steps. Only a `contract` end with outcome `done` includes `result_of`.
+
+- For `work_limit` and `order_refused`, the end immediately follows the turn and none of that turn's orders went out. A work limit can apply on the first turn. A refused order before the first answer leaves no run.
+- For `time_limit` and `closed`, all orders from the last turn went out.
+- For `assignee_gone`, Guild issued the decision and received no answer.
+- For `access_lost`, Guild checked the starter's access after delivering an answer to the program.
+
+Only `access_lost`, `order_refused` and `assignee_gone` can include `detail`.
 
 For `invalid_turn`, read `code`.
 Verification checks the code against the replay. Older histories can omit it.
