@@ -611,6 +611,8 @@ fn party(id: Option<String>) -> Result<Party, Failure> {
 }
 
 fn said(name: &str, arguments: &Value) -> String {
+	let mut arguments = arguments.clone();
+	arguments.sort_all_objects();
 	format!("{name} {arguments}")
 }
 
@@ -625,8 +627,8 @@ async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Resu
 				&& matches!(error.downcast_ref(), Some(guild_client::Error::Unreadable { .. })) =>
 		{
 			open().insert(said, pending);
-			Err("Could not read Guild's answer. The part may already exist. Look for it with `list_work`. \
-				Do not repeat `give_work` with different words."
+			Err("Could not read Guild's answer. The part may already exist. Follow `next` to the end of `list_work`. \
+				It is safe to repeat `give_work` with the same words in this turn."
 				.into())
 		}
 		Err(error) if error.is::<NoAnswer>() => {
@@ -757,7 +759,7 @@ async fn call_once(
 			let create = guild.settle(patience, |c: Client| async move {
 				desk.client(c).create_work_item(id, &request.body, key).await
 			});
-			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body.review))?;
+			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body))?;
 			Ok(part_answer(made, request.material))
 		}
 		"send_message" => {
@@ -1002,7 +1004,7 @@ fn part_answer(mut made: WorkItem, material: Option<&str>) -> Value {
 	answer
 }
 
-fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
+fn part_refusal(error: Failure, part: &CreateWorkItem) -> Failure {
 	let Some(guild_client::Error::Refused(refusal)) = error.downcast_ref() else { return error };
 	let problem = &refusal.problem;
 	let field = problem.errors.iter().find(|e| e.field == "/review/reviewer/id");
@@ -1012,11 +1014,14 @@ fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 			wrong.message
 		)
 		.into(),
+		(ErrorCode::NotIndependent, _) if part.checks_id.is_some() && matches!(part.review, ReviewPolicy::None) => {
+			format!("No part was created. {}", problem.detail).into()
+		}
 		(ErrorCode::NotIndependent, _) => "No part was created. If `to` reviews your work or any work above it, give \
 			the part to somebody else. If `to` is only this part's reviewer, you can also name another reviewer or \
 			leave `reviewer` out."
 			.into(),
-		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => format!(
+		(ErrorCode::Forbidden, _) if matches!(part.review, ReviewPolicy::Reviewer { .. }) => format!(
 			"No part was created. {} This may concern `to` or `reviewer`, so choose another agent for one of them.",
 			problem.detail
 		)

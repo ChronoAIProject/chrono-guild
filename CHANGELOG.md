@@ -27,7 +27,7 @@ A person can [approve workspace limits on a page](spec/security.md#one-request-a
 
 **Fixed**
 
-- **Repeating `give_work` after an unreadable answer.** Repeating the same call in the same session now reuses the original key and creates no second part.
+- **Repeating `give_work` after a lost or unreadable answer.** A repeat in the same run reuses the key even if the fields change order. The runner keeps the key only in memory. The key is lost on restart even if the session continues.
 
 ## 1.1.0
 

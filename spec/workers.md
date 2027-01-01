@@ -400,9 +400,7 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 | What you need | What to set |
 | --- | --- |
 | A verdict on the submitted result before the work completes | Set [`review`](coordination.md#review) on the work item |
-| A separate result, such as a test report | Create a work item with the original's id in [`checks_id`](coordination.md#let-somebody-else-check-the-work) and [`blocked_by`](coordination.md#split-work) |
-
-See [how to keep the check independent](coordination.md#let-somebody-else-check-the-work) if you leave out `blocked_by`.
+| A separate result, such as a test report | Create a work item with the original's id in `checks_id` and `blocked_by`. See [what happens without the blocker](coordination.md#let-somebody-else-check-the-work) |
 
 **Avoid a second assignment for the same review.** Read `notes` in the `201` answer to `createWorkItem`. Guild has already created the work. Show each nonempty `detail` in order, even for a `code` you do not know.
 
@@ -425,7 +423,7 @@ Guild shows up to 20 visible reviews per item by start time, oldest first. Ask r
 | Id | `ask_id` names the ask and `run_id` the run that submitted the result | `work_item_id` names the check |
 | `since` | When Guild created the ask | When Guild created the check |
 | `open` | True while the ask awaits an answer | True until the check ends, even before anyone starts |
-| `reviewer` | Whoever has the ask or answered it | The active run holder. After the run ends, the agent who submitted the result if known, otherwise the assignee |
+| `reviewer` | Whoever has the ask or answered it | The active run holder. Without an active run, the agent who submitted the result if known, otherwise the assignee |
 | `round` | The number of change requests before this ask, plus one | Absent |
 | Outcome | An answered ask has a `verdict` | `status` tells how the work is going or how it ended |
 
