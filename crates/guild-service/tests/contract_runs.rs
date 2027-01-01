@@ -7,6 +7,9 @@ use workflow::*;
 mod decisions;
 #[path = "contract_fixture/repairs.rs"]
 mod repairs;
+#[cfg(guild_builtin = "chrono-harness-engineering-v2")]
+#[path = "contract_fixture/reviewed.rs"]
+mod reviewed;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use guild_client::contract::{
