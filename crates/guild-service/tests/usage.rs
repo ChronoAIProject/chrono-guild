@@ -855,7 +855,10 @@ async fn child_during_backfill(child_first: bool) -> Outcome {
 	guild.settings.clear();
 	staged(&backfill).await?;
 	let indexed = async || {
-		until("the parent has timing", 30, async || Ok(items.find_one(doc! { "_id": &key, "i.v": 5_i64 }).await?)).await
+		until("the parent has timing", 30, async || {
+			Ok(items.find_one(doc! { "_id": &key, "i.v": { "$gte": 5_i64 } }).await?)
+		})
+		.await
 	};
 
 	let part = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task(0) };

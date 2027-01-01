@@ -13,7 +13,7 @@ use crate::{
 	events::{about, work_item},
 	fault::Fault,
 	labels::mark_labels,
-	store::{Doc, Query},
+	store::{Doc, Query, Tx},
 };
 
 const LOOK: Duration = Duration::from_secs(15);
@@ -64,7 +64,30 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 		return Ok(0);
 	}
 	let mut tx = app.store.begin().await?;
-	let mut old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
+	let old: Vec<ItemDoc> = tx.find(Query::default().before(INDEX_VERSION, ITEMS_VERSION).limit(AT_ONCE)).await?;
+	let count = old.len();
+	let mut untimed = vec![];
+	for mut doc in old {
+		if doc.label_marks.is_none() {
+			mark_labels(&mut tx, &mut doc).await?;
+		}
+		if doc.timing.is_none() {
+			untimed.push(doc);
+		} else {
+			tx.put(&doc).await?;
+		}
+	}
+	if !untimed.is_empty() {
+		restore_timing(&mut tx, &mut untimed).await?;
+	}
+	if count != 0 {
+		tx.commit().await?;
+		tracing::info!(kind = ItemDoc::NAME, count, "brought search fields up to date");
+	}
+	Ok(count)
+}
+
+async fn restore_timing(tx: &mut Tx, old: &mut [ItemDoc]) -> Result<(), Fault> {
 	let ids = || old.iter().map(|d| d.item.id.as_str());
 	let children = tx.fields_of::<ItemDoc>(Query::default().one_of("parent", ids()), "parent").await?;
 	let split: BTreeSet<_> = children.into_values().flatten().collect();
@@ -78,10 +101,7 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 	for (key, fence, holder, start, state) in runs {
 		history.entry(key).or_default().push((fence, holder, start, state));
 	}
-	for doc in &mut old {
-		if doc.label_marks.is_none() {
-			mark_labels(&mut tx, doc).await?;
-		}
+	for doc in old.iter_mut() {
 		doc.timing = Some(Timing { has_children: split.contains(doc.item.id.as_str()), ..Timing::default() });
 		doc.item.first_agent_started_at = None;
 		if let Some(runs) = history.get_mut(&doc.key()) {
@@ -103,11 +123,7 @@ async fn some_items(app: &Shared) -> Result<usize, Fault> {
 			tx.put(&parent).await?;
 		}
 	}
-	if !old.is_empty() {
-		tx.commit().await?;
-		tracing::info!(kind = ItemDoc::NAME, count = old.len(), "brought search fields up to date");
-	}
-	Ok(old.len())
+	Ok(())
 }
 
 async fn all_events(app: &Shared) -> Result<(), Fault> {

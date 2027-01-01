@@ -5,7 +5,7 @@ use serde::Deserialize;
 
 use crate::{
 	cx::{Cx, PAGE, Reply, open_cursor, seal_cursor},
-	docs::{INDEX_VERSION, ITEMS_VERSION, ItemDoc, UNATTRIBUTED, within},
+	docs::{INDEX_VERSION, ITEMS_WITH_TIMING, ItemDoc, UNATTRIBUTED, within},
 	fault::{Fault, refuse, unavailable},
 	org::forbidden,
 	store::Query,
@@ -110,7 +110,7 @@ pub async fn get_work_stats(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		Some(_) => return Err(Fault::field("id", "does not match `by`")),
 	}
 	.between("closed_ms", from, to);
-	let old = Query::default().before(INDEX_VERSION, ITEMS_VERSION).starting(workspace.as_str()).limit(1);
+	let old = Query::default().before(INDEX_VERSION, ITEMS_WITH_TIMING).starting(workspace.as_str()).limit(1);
 	if !cx.app.work_stats || !cx.tx.keys_of::<ItemDoc>(old).await?.is_empty() {
 		return Err(unavailable("The work report is not ready. Try again after the upgrade."));
 	}
