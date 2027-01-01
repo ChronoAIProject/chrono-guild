@@ -126,7 +126,7 @@ In a scratch copy, break the Rust body while keeping the contract. Run the same 
 Look for a failed postcondition or arithmetic check. A compiler or download error proves nothing.
 Restore the body, run the check again, and record both results in the pull request.
 
-To repeat the eight reviewed cases, install the pinned tools once, then run the
+To repeat the reviewed cases, install the pinned tools once, then run the
 [scratch builds](../scripts/check_reviewed.py) from the repository root.
 
 ```sh
@@ -156,6 +156,9 @@ The linked files above list the exact edits, including checks that go beyond the
 | `// promise confirmed` | Use an earlier result for the trial after a repair | `check_response()` and `claim_reviewed_confirmed()` |
 | `// promise frontier` | Enter Planning without issuing its order | `one()` and `claim_frontier()` |
 | `// promise progress` | Replan without charging a round | `challenge_answer()` and `claim_reviewed_progress()` |
+| Reviewed decisions | Request judgment on a prior result, with delegation off, after a negative or unavailable data check, or before both answers arrive | `risk_response()` and `claim_reviewed_all_required()` |
+| Reviewed decisions | Build after Stop | `decision_answer()` and `claim_reviewed_plan_accepted()` |
+| Reviewed decisions | Return a plan without spending a replan | `decision_answer()` and `claim_reviewed_progress()` |
 | Gate | Count two reviews by the same reviewer in `opens` (**Auto**), or accept a review of another subject in `mark` | The promise of each function |
 | Rounds | Grant a round at the limit | The promise of `try_round()` and possible overflow |
 | `kit::gate_law` | Remove the reviewer comparison from `ready` | The open gate can lack distinct approvals |

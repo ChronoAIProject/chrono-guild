@@ -161,7 +161,10 @@ pub struct Outline {
 impl Outline {
 	pub fn library_phase<'a>(&self, state: &'a StateOutline) -> Option<&'a str> {
 		let phase = state.phase.as_deref().unwrap_or(&state.name);
-		if self.reviewed.is_some() && matches!(phase, "Challenging" | "Reviewing" | "Trying" | "Draining") {
+		if self.reviewed.as_ref().is_some_and(|r| {
+			matches!(phase, "Challenging" | "Reviewing" | "Trying" | "Draining")
+				|| r.plan_input.is_some() && matches!(phase, "PlanDecision" | "RiskChecks" | "Judging")
+		}) {
 			Some(phase)
 		} else {
 			state.library_phase()
@@ -176,6 +179,18 @@ pub struct Reviewed {
 	/// Name of the required yes/no input that asks for a vote.
 	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
 	pub vote_input: String,
+	/// Required yes/no input for a person to confirm the plan. Set with delegate_input and replan_choice.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub plan_input: Option<String>,
+	/// Required yes/no input for a judge to decide risks after the data check passes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub delegate_input: Option<String>,
+	/// Exact option in PlanDecision that requests a new plan.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub replan_choice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

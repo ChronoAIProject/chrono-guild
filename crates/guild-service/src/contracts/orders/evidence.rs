@@ -262,7 +262,14 @@ mod tests {
 		}))
 		.unwrap();
 		assert_eq!(vote_input(&outline), "ask_before_merge");
-		outline.reviewed = Some(Reviewed { replans: 2, repairs: 3, vote_input: "vote".into() });
+		outline.reviewed = Some(Reviewed {
+			replans: 2,
+			repairs: 3,
+			vote_input: "vote".into(),
+			plan_input: None,
+			delegate_input: None,
+			replan_choice: None,
+		});
 		assert_eq!(vote_input(&outline), "vote");
 	}
 

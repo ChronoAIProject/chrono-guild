@@ -27760,6 +27760,35 @@
             "minLength": 1,
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "plan_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a person to confirm the plan. Set with delegate_input and replan_choice.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "delegate_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a judge to decide risks after the data check passes.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "replan_choice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact option in PlanDecision that requests a new plan.",
+            "minLength": 1,
+            "maxLength": 200
           }
         },
         "required": [

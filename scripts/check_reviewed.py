@@ -9,6 +9,21 @@ import tempfile
 
 FIXTURE = Path("contracts/builder/tests/reviewed")
 KIT = Path("crates/guild-contract-kit")
+JUDGE = "return single(Phase::Judging(q), z, Order::Review { step: Step(18), role: Role(9), of: q });"
+DECISIONS = [
+    ("stale", JUDGE, "if q.0 > 13 { " + JUDGE.replace("of: q", "of: OrderNo(q.0 - 13)") + " } " + JUDGE, "risk_response"),
+    ("disabled", "if delegated {\n\t\t\t" + JUDGE, "if true {\n\t\t\t" + JUDGE, "risk_response"),
+    ("data_failed", "if let Mark::Pass = x.z {",
+     "if delegated && e.order.0 != g.b.first.0 { if let What::Checked { passed: false, .. } = e.what { " + JUDGE + " } }\n\tif let Mark::Pass = x.z {", "risk_response"),
+    ("data_unavailable", "if let Mark::Pass = x.z {",
+     "if delegated && e.order.0 != g.b.first.0 { if let What::Failed = e.what { " + JUDGE + " } }\n\tif let Mark::Pass = x.z {", "risk_response"),
+    ("missing_sibling", "if !settled(x) {\n\t\treturn Turn { state: State { phase: Phase::RiskChecks",
+     "if !settled(x) { if delegated { if let Mark::Pass = x.z { " + JUDGE + " } }\n\t\treturn Turn { state: State { phase: Phase::RiskChecks", "risk_response"),
+    ("after_stop", "What::Decided { choice: 2, .. } =>\n\t\t\tsingle(Phase::Building",
+     "What::Decided { choice: 1, .. } =>\n\t\t\tsingle(Phase::Building", "decision_answer"),
+    ("free_plan", "choice: 3, .. } => match try_round(z) {\n\t\t\tSome(r) => single(Phase::Planning, r,",
+     "choice: 3, .. } => match try_round(z) {\n\t\t\tSome(r) => single(Phase::Planning, z,", "decision_answer"),
+]
 MISTAKES = [
     ("outline", 'phase: Phase::Checking(g), rounds: z',
      'phase: Phase::Reviewing(g), rounds: z', "reacts"),
@@ -31,10 +46,15 @@ def proof_errors(text):
             if d.get("level") == "error" and not d["message"].startswith("aborting due to")]
 
 
-def history(root, name):
+def history(root, name, decisions=False):
     file = root / "claims.rs"
     lines = (KIT / "tests/proofs/claims.rs").read_text().splitlines()
-    if name:
+    if decisions:
+        index, = [i for i, line in enumerate(lines) if line.strip().startswith("!claim_reviewed_")
+                  and f"(decision_rules(), decisions(), cases.{name}," in line]
+        claim = lines[index].strip()[1:].split("(")[0]
+        lines[index] = lines[index].replace("!", "", 1)
+    elif name:
         claim = "claim_" + ("" if name in ("outline", "frontier") else "reviewed_") + name
         index, = [i for i, line in enumerate(lines) if line.strip().startswith(claim + "(reviewed_model()")]
         rejected = lines[index + 1]
@@ -67,7 +87,7 @@ def check(builder, root, name, expected):
     if expected:
         assert result.returncode == 1 and record["state"] == "refused", result.stderr
         assert not (out / "contract.wasm").exists() and "build" not in record
-        assert len(errors) == 1, [e["message"] for e in errors]
+        assert len(errors) == 1, [(e["message"], [s["line_start"] for s in e["spans"]]) for e in errors]
         problem, = record["problems"]
         line = (root / "src/contract.rs").read_text().splitlines()[problem["line"] - 1]
         assert problem["file"] == "contract.rs" and "postcondition not satisfied" in problem["text"], problem
@@ -75,6 +95,7 @@ def check(builder, root, name, expected):
         print(f"{name} rejected only at {expected} (line {problem['line']}), no module", flush=True)
     else:
         assert result.returncode == 0 and record["proven"] and len(record["promises"]) == 8, record["problems"]
+        assert all(p["proven"] for p in record["promises"])
         assert (out / "contract.wasm").is_file()
         print(f"{name} proven, eight promises", flush=True)
 
@@ -97,14 +118,15 @@ exit "$status"
         shutil.copytree(KIT / "src", root / "kit")
         with (root / "kit/lib.rs").open("a") as lib:
             lib.write("\npub mod claims;\n")
-        shutil.copytree(FIXTURE, root / "src")
-        program = root / "src/contract.rs"
-        good = program.read_text()
-        for name, before, after, expected in MISTAKES:
-            assert good.count(before) == 1, name
-            program.write_text(good.replace(before, after))
-            check(builder, root, name, expected)
-            history(root / "kit", name)
-            program.write_text(good)
-            check(builder, root, name + "-restored", None)
+        for fixture, mistakes in [(FIXTURE, DECISIONS), (FIXTURE.with_name("reviewed-basic"), MISTAKES)]:
+            shutil.copytree(fixture, root / "src", dirs_exist_ok=True)
+            program = root / "src/contract.rs"
+            good = program.read_text()
+            for name, before, after, expected in mistakes:
+                assert good.count(before) == 1, name
+                program.write_text(good.replace(before, after))
+                check(builder, root, name, expected)
+                history(root / "kit", name, fixture == FIXTURE)
+                program.write_text(good)
+                check(builder, root, name + "-restored", None)
         history(root / "kit", None)

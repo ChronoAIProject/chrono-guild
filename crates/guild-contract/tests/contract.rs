@@ -266,6 +266,10 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	version["outline"]["reviewed"] = json!({"replans":2,"repairs":3,"vote_input":"ask_before_merge"});
 	let reviewed: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
 	assert_eq!(reviewed.library_phase(&reviewed.states[0]), Some("Challenging"));
+	wire::<Outline>(version["outline"].clone());
+	version["outline"]["reviewed"]["plan_input"] = json!("show_plan");
+	version["outline"]["reviewed"]["delegate_input"] = json!("agents_decide");
+	version["outline"]["reviewed"]["replan_choice"] = json!("Plan again");
 	version["contract_id"] = json!(CONTRACT);
 	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;

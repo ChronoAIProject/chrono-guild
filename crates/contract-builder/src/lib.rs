@@ -166,6 +166,7 @@ fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 
 fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 	let reviewed = v.outline.reviewed.is_some();
+	let plan_decision = v.outline.reviewed.as_ref().is_some_and(|r| r.plan_input.is_some());
 	v.promises = profile_promises(&pair.rust, reviewed)?;
 	let ids = outline::ids_at(&pair.outline, &v.outline, &mut v.promises)?;
 	let names = syntax::parse_profile(&pair.rust, reviewed)?;
@@ -185,7 +186,7 @@ fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
 				_ => return Err(problem(PROGRAM, 1, 1, "a promise proof takes (), (Trace) or (Trace, int)").into()),
 			};
 			let post = if profile_sentence(id, reviewed).is_some() {
-				let (module, binding, prefix) = if reviewed && !matches!(id.as_str(), "outline" | "frontier") {
+				let (module, binding, prefix) = if reviewed && id != "frontier" && (id != "outline" || plan_decision) {
 					("reviewed", "reviewed_ids", "reviewed_")
 				} else {
 					("trace", "ids", "")
