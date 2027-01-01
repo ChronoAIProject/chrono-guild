@@ -399,7 +399,8 @@ The source hash covers the exact outline and Rust bytes, in that order, each pre
 unsigned 8-byte big-endian length. Keep whitespace and line endings. The record also has each
 file's SHA-256 in lowercase hexadecimal. The library field gives the workspace version and one
 SHA-256 over the other logical files, generated tables, checks, adapter, tool versions,
-coverage checker and compiler arguments. A proof-only change can change this field.
+coverage checker and compiler arguments. It leaves out how many threads the linker uses, because the
+module is the same with any number. A proof-only change can change this field.
 `logic_sha256` hashes only the files sent to Verus (library, generated tables and wrappers, then
 the author's file) with SHA-256 in that order, prefixing each file name and then each file's contents
 with its own unsigned 8-byte big-endian byte count.

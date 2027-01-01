@@ -190,7 +190,8 @@ impl Tools {
 				return Err(stopped("coverage checker"));
 			}
 		}
-		if lines.next().is_some() {
+		// A report that stops early has too few names for its count, or its last name has no end.
+		if lines.next().is_some() || !report.ends_with('\n') {
 			return Err(stopped("coverage checker"));
 		}
 		Ok(())
@@ -456,6 +457,13 @@ esac"#,
 		] {
 			let checked = Command::new("echo").arg(format!("Verus checked {rules}\nand {proofs}")).output().unwrap();
 			assert!(matches!(Tools::check_coverage(checked, &names), Err(crate::BuildError::Tool(_))), "{rules}");
+		}
+		let report = format!(
+			"Verus checked {rules}\nand 3 proofs about them: contract::one_order, contract::outline, wire::round_trip\n"
+		);
+		for (end, complete) in [(0, true), (1, false), (4, false), (16, false), (report.len() - 40, false)] {
+			let checked = Command::new("printf").args(["%s", &report[..report.len() - end]]).output().unwrap();
+			assert_eq!(Tools::check_coverage(checked, &names).is_ok(), complete, "{end} bytes missing");
 		}
 	}
 
