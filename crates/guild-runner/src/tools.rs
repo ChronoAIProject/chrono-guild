@@ -610,9 +610,13 @@ fn party(id: Option<String>) -> Result<Party, Failure> {
 	}
 }
 
+fn said(name: &str, arguments: &Value) -> String {
+	format!("{name} {arguments}")
+}
+
 /// If Guild does not answer, the agent can say the same again, and it still happens only once.
 async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Result<Value, Failure> {
-	let said = format!("{name} {arguments}");
+	let said = said(name, arguments);
 	let open = || desk.open.lock().expect("nobody panics while it is held");
 	let mut pending = open().get(&said).cloned().unwrap_or_else(|| Pending { key: random(), part: None });
 	match call_once(guild, desk, name, arguments, &mut pending).await {
@@ -1081,6 +1085,18 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 #[cfg(test)]
 pub mod tests {
 	use super::*;
+
+	#[test]
+	fn a_repeat_sorts_fields_at_every_depth_and_keeps_array_order() {
+		let arguments = json!({
+			"title": "Check",
+			"expected_values": [{"type": "text", "name": "z"}, {"type": "number", "name": "a"}]
+		});
+		assert_eq!(
+			said("give_work", &arguments),
+			r#"give_work {"expected_values":[{"name":"z","type":"text"},{"name":"a","type":"number"}],"title":"Check"}"#
+		);
+	}
 
 	pub fn work_item() -> WorkItem {
 		let id = |kind: &str| format!("{kind}_01k6z0000000000000000000aa");

@@ -2959,15 +2959,14 @@ async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<
 	setup.again_at(&port).await?;
 	*busy.agent_error.lock().unwrap() = Some(lookup);
 	*busy.trouble() = trouble;
-	let check = json!([["tool", "finish", { "summary": "Checked" }]]);
-	let give =
-		json!(["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": setup.office.agents[1].id }]);
+	let check = json!([["tool", "finish", { "summary": "Checked" }]]).to_string();
+	let to = &setup.office.agents[1].id;
 	let goal = json!({
 		"first": [
-			give,
+			["tool", "give_work", { "title": "Check", "goal": check, "to": to }],
 			["write", "first.txt", "$give_work"],
 			["wait_for_file", "../../../go"],
-			give,
+			["tool", "give_work", { "to": to, "goal": check, "title": "Check" }],
 			["write", "second.txt", "$give_work"],
 			["tool", "wait", { "for": "children" }],
 		],
@@ -2986,7 +2985,7 @@ async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Outcome {
+async fn repeating_give_work_with_reordered_fields_after_a_lost_answer_keeps_the_first_request() -> Outcome {
 	let lost = Trouble { with: "work-items", times: usize::MAX, done: true, keys: vec![] };
 	let (setup, busy, root, first) = interrupted_give_work(StatusCode::FORBIDDEN, lost).await?;
 	assert!(first.starts_with("refused: ") && first.contains("exactly the same words"), "{first}");
@@ -2996,18 +2995,18 @@ async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Ou
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
 	let second = setup.committed(&done, "second.txt");
 	assert!(!second.starts_with("refused: "), "{second}");
+	assert_eq!(only_part(&setup, &root).await?.id, part.id);
 	assert_eq!(
 		serde_json::from_str::<Value>(&second)?,
 		json!({ "work_item": part.id, "key": part.key, "status": "queued", "material": "not_passed_on" })
 	);
-	assert_eq!(only_part(&setup, &root).await?.id, part.id);
 	let reads = busy.reads.lock().unwrap().clone();
 	assert!(!reads.iter().any(|path| path == root.id.as_str() || path.starts_with(AgentId::PREFIX)), "{reads:?}");
 	setup.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn repeating_give_work_after_an_unreadable_note_creates_one_part() -> Outcome {
+async fn repeating_give_work_with_reordered_fields_after_an_unreadable_note_creates_one_part() -> Outcome {
 	let mut setup = Setup::new().await?;
 	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
 	busy.omit_note_detail.store(true, Ordering::Relaxed);
@@ -3015,14 +3014,15 @@ async fn repeating_give_work_after_an_unreadable_note_creates_one_part() -> Outc
 	let write = json!({
 		"first": [["tool", "finish", { "summary": "Written" }]],
 		"review": [[["tool", "review", { "approve": true }]]],
-	});
-	let give = json!(["tool", "give_work", {
-		"title": "Write", "goal": write.to_string(), "to": setup.office.agents[1].id, "reviewer": "me"
-	}]);
+	})
+	.to_string();
+	let to = &setup.office.agents[1].id;
 	let goal = json!({
 		"first": [
-			give, ["write", "first.txt", "$give_work"],
-			give, ["write", "second.json", "$give_work"],
+			["tool", "give_work", { "title": "Write", "goal": write, "to": to, "reviewer": "me" }],
+			["write", "first.txt", "$give_work"],
+			["tool", "give_work", { "reviewer": "me", "to": to, "goal": write, "title": "Write" }],
+			["write", "second.json", "$give_work"],
 			["tool", "wait", { "for": "children" }],
 		],
 		"again": [["tool", "finish", { "summary": "Done" }]],
@@ -3035,6 +3035,7 @@ async fn repeating_give_work_after_an_unreadable_note_creates_one_part() -> Outc
 	let second: Value = serde_json::from_str(&setup.committed(&done, "second.json"))?;
 	assert_eq!(second["work_item"], json!(part.id));
 	assert!(first.contains("may already exist") && first.contains("list_work"), "{first}");
+	assert!(first.contains("next") && first.contains("same words"), "{first}");
 	setup.clean().await
 }
 
@@ -3441,6 +3442,8 @@ async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcom
 			["write", "look.json", "$look"],
 			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": reviewer, "checks": "$give_work.work_item" }],
 			["write", "check.json", "$give_work"],
+			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": worker, "checks": "$look.work_item.id" }],
+			["write", "refused.txt", "$give_work"],
 			["tool", "wait", { "for": "children" }],
 		],
 		"again": [
@@ -3460,6 +3463,8 @@ async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcom
 	assert_eq!(told_of(&setup, &done, "Plan")?["reviews"], json!([]));
 	let (part, check) = (read("part.json")?, read("check.json")?);
 	assert_eq!(check["work_item"], told_of(&setup, &done, "Check")?["work_item_id"]);
+	let refused = setup.committed(&done, "refused.txt");
+	assert!(refused.contains("The assignee worked on what this work checks"), "{refused}");
 	let look = read("look.json")?;
 	let review = &look["work_item"]["reviews"][0];
 	assert_eq!(review["reviewer"], json!(Party::Agent(reviewer.clone())));
