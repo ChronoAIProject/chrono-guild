@@ -27,6 +27,7 @@ pub struct WorkToGive {
 	/// Whether the caller may give work at all.
 	may_give: bool,
 	originator: MemberId,
+	approved: Option<BTreeSet<AgentId>>,
 	excluded: Exclusions,
 	requires_values: bool,
 }
@@ -84,7 +85,11 @@ impl Cx<'_> {
 		};
 		let originator = self.originator(who, item.as_ref(), subject, "originator_subject").await?;
 		let mut excluded = Exclusions::default();
+		let mut approved = None;
 		if let Some(doc) = &item {
+			if doc.item.step.is_some() {
+				approved = Some(boxed(|| self.approved_step_agents(&doc.item)).await?);
+			}
 			let (reviewers, step) = self.reviewers_and_step(&doc.item.review, doc.item.parent_id.as_ref()).await?;
 			excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
 			excluded.reviewers.extend(reviewers);
@@ -97,7 +102,7 @@ impl Cx<'_> {
 				item.is_some() || connection.scopes.contains(&Scope::WorkCreate)
 			}
 		};
-		Ok(Some(WorkToGive { may_give, originator, excluded, requires_values }))
+		Ok(Some(WorkToGive { may_give, originator, approved, excluded, requires_values }))
 	}
 
 	/// All read at once.
@@ -173,6 +178,7 @@ impl Cx<'_> {
 				(archived, StartObstacle::Archived),
 				(out.giver || !work.may_give, StartObstacle::Giver),
 				(out.originator, StartObstacle::Originator),
+				(work.approved.as_ref().is_some_and(|ids| !ids.contains(&agent.id)), StartObstacle::NotApprovedForStep),
 				(work.excluded.excludes_role(agent.id.as_str(), owner), StartObstacle::Reviewer),
 				(work.excluded.checked.contains(agent.id.as_str()), StartObstacle::WorkedOnIt),
 				(idle.contains(&agent.id), StartObstacle::Owner),

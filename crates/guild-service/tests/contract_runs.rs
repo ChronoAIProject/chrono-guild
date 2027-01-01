@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "contract_fixture/decisions.rs"]
+mod decisions;
 #[path = "contract_fixture/repairs.rs"]
 mod repairs;
 
@@ -107,6 +109,15 @@ async fn first_turn_is_atomic_scoped_and_repeatable() -> Outcome {
 	assert_eq!(child.assignee.as_ref(), approval.roles.get("writer"));
 	assert_eq!(child.expected_values[0].name, "note");
 	assert_eq!(child.status, Status::Queued);
+	for item in [&root, child] {
+		for edit in [
+			UpdateWorkItem { on_failure: Some(OnFailure::End), ..Default::default() },
+			UpdateWorkItem { blocker_failed: Some(BlockerFailed::Cancel), ..Default::default() },
+		] {
+			let refused = person.update_work_item(id, &item.id, item.revision, &edit, &random()).await;
+			assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::InvalidState));
+		}
+	}
 	let mut page = PageQuery { limit: Some(1), ..Default::default() };
 	let first = person.list_contract_history(id, &root.id, &page).await?;
 	let entry = &first.items[0];
@@ -270,7 +281,7 @@ async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
 	let asks = office.person.list_asks(id, &query).await?.items;
 	assert_eq!(asks.len(), 1);
 	let ask = &asks[0];
-	assert!(matches!(ask.body, AskBody::Question { closed: true, .. }));
+	assert!(matches!(&ask.body, AskBody::Question { text, closed: true, .. } if text == &step.goal));
 	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
 	let error = office.person.answer_ask(id, &ask.id, &answer("different"), &random()).await.unwrap_err();
 	let guild_client::Error::Refused(error) = error else { panic!() };
@@ -452,6 +463,7 @@ async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
 	choose(&office, &children(&office, &root.id).await?[1], "Publish").await?;
 	let items = children(&office, &root.id).await?;
 	target(&items[2], "draft/one", &"a".repeat(40));
+	assert!(items[2].goal.contains("Decided in this run: Publish? Publish, by "));
 	let combined = take(&writer, &items[2]).await?;
 	let commit = "b".repeat(64);
 	let updated = submit(json!({"note":"New note","revision":commit,"branch":"final/two"}));
@@ -462,6 +474,7 @@ async fn later_phases_use_the_new_result_and_keep_the_starter() -> Outcome {
 	for item in &items[3..] {
 		target(item, "final/two", &commit);
 		assert!(!item.goal.contains("draft/one"));
+		assert!(!item.goal.contains("Decided in this run:"));
 	}
 	let (a, b) = (office.worker(0), office.worker(1));
 	let review = take(&b, &items[4]).await?;
@@ -1145,6 +1158,16 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 		let items = children(&office, &root.id).await?;
 		let decision = items.last().unwrap();
 		assert_eq!(decision.step.as_ref().unwrap().step, Some(if changes == 2 { 5 } else { 4 }));
+		assert!(decision.goal.contains(&format!("text: Draft {changes}")));
+		assert!(decision.goal.contains("Summary: Ready"));
+		assert!(decision.goal.contains("worker 0") && decision.goal.contains("worker 1"));
+		assert!(decision.goal.contains("Read the draft"));
+		assert_eq!(decision.goal.contains("not approved"), changes == 2);
+		assert_eq!(decision.goal.contains("Give the closing time"), changes == 2);
+		assert!(decision.goal.ends_with("What this run is for:\ntopic: Opening hours"));
+		if changes > 0 {
+			assert!(!decision.goal.contains("text: Draft 0"));
+		}
 		choose(&office, decision, choice).await?;
 		let run = person.get_contract_run(id, &root.id).await?;
 		let done = choice == "Approve";
@@ -1294,17 +1317,22 @@ async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> O
 }
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]
-#[tokio::test(flavor = "multi_thread")]
-async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
-	use guild_client::contract::common::Party;
+async fn engineering() -> Outcome<(Guild, Office, ContractId, ContractVersion)> {
 	let (guild, office) = setup(2).await?;
+	let (cid, version) = approve_engineering(&office).await?;
+	Ok((guild, office, cid, version))
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+async fn approve_engineering(office: &Office) -> Outcome<(ContractId, ContractVersion)> {
+	use guild_client::contract::common::Party;
 	let (id, person) = (&office.workspace.id, &office.person);
 	let source = CreateContract::BuiltIn { built_in: "chrono-harness-engineering".into() };
 	let cid = person.create_contract(id, &source, &random()).await?.id;
 	let version = person.get_contract_version(id, &cid, 1).await?;
 	let checker = office.agents[0].id.clone();
 	for n in 0..3 {
-		register(&office, n, json!({"capabilities":["command:test","command:safe","command:deployed"]})).await?;
+		register(office, n, json!({"capabilities":["command:test","command:safe","command:deployed"]})).await?;
 	}
 	let reviewers = [Party::Agent(office.agents[1].id.clone()), Party::Agent(office.agents[2].id.clone())];
 	let team = serde_json::from_value(
@@ -1322,8 +1350,16 @@ async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 	]
 	.into();
 	let checks = version.outline.commands.iter().map(|c| (c.clone(), checker.clone())).collect();
-	let approval = ApproveContract { hash: version.hash, roles, checks };
+	let approval = ApproveContract { hash: version.hash.clone(), roles, checks };
 	person.approve_contract(id, &cid, 1, &approval).await?;
+	Ok((cid, version))
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
+	let (guild, office, cid, version) = engineering().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
 	for vote in [false, true] {
 		let input = serde_json::from_value(json!({"needs":{"goal":"Test the change","ask_before_merge":vote}}))?;
 		let root = person.start_contract(id, &cid, &input, &random()).await?;
@@ -1338,10 +1374,38 @@ async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 			let items = children(&office, &root.id).await?;
 			let item = &items[i];
 			assert_eq!(item.step.as_ref().unwrap().step, Some(step));
+			if matches!(step, 7 | 8) {
+				assert!(item.goal.contains("Run tests") && item.goal.contains("passed"));
+				assert_eq!(item.goal.matches("Review the change").count(), 2);
+				assert_eq!(item.goal.matches(": approved.").count(), 2);
+				for worker in ["worker 0", "worker 1", "worker 2"] {
+					assert!(item.goal.contains(worker));
+				}
+			}
+			if step == 8 {
+				assert_eq!(
+					item.goal.contains("Decided in this run: Merge this change? No ends the run. Yes, by "),
+					vote
+				);
+				assert_eq!(item.goal.contains(&format!("It is about exactly this commit: {commit}.")), vote);
+				assert_eq!(
+					item.goal.contains(
+						"No person has to approve: safe passed for this commit, and the run was started with ask_before_merge = no."
+					),
+					!vote
+				);
+			}
+			if step == 10 {
+				assert!(item.goal.contains("Check the merged commit on the test system"));
+				assert!(item.goal.contains("worker 0") && item.goal.contains("passed"));
+				assert!(!item.goal.contains("Decided in this run:"));
+			}
 			if step > 2 {
 				assert_eq!(item.input.as_ref().unwrap()["commit"], commit);
 				assert_eq!(item.input.as_ref().unwrap()["branch"], branch);
-				assert!(item.goal.contains(&commit) && item.goal.contains(branch));
+				assert!(item.goal.contains(branch));
+				let pinned = item.goal.find(&format!("\nCommit {commit}")).unwrap();
+				assert!(pinned < item.goal.find("What this run is for:").unwrap(), "step {step}");
 			}
 			let (worker, answer) = match step {
 				1 => (person.clone(), submit(json!({}))),

@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::{
 	app::Shared,
+	boxed::boxed,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -254,7 +255,7 @@ impl Cx<'_> {
 		let id = item.item.id.clone();
 		if gone {
 			// As if it had been given before the assignee went away. A leader or a person hears of it.
-			self.take_away(item, "The assignee of the trigger can no longer take the work.").await?;
+			boxed(|| self.take_away(item, "The assignee of the trigger can no longer take the work.")).await?;
 		}
 		doc.last_item = Some(id.clone());
 		doc.trigger.last_fired_at = Some(fired_for);
@@ -666,7 +667,7 @@ impl Cx<'_> {
 			(Wish::Closed { .. }, Some(item)) if item.item.status == Status::Backlog && item.item.fence.is_none() => {
 				self.actor = Actor::Trigger(id.clone());
 				let item_id = item.item.id.clone();
-				self.close(item, Cause::Cancel, Some("The issue was closed at GitHub.".into())).await?;
+				boxed(|| self.close(item, Cause::Cancel, Some("The issue was closed at GitHub.".into()))).await?;
 				self.fired(&id, FiringOutcome::Withdrawn, Some(item_id), now).await?
 			}
 			(Wish::Closed { .. }, _) => return Ok(Granted::Nothing(LeftOut::Event)),

@@ -50,7 +50,12 @@ When the test passes and both reviewers approve that version, **ask_before_merge
   A later pass cannot cancel a negative answer on the same version.
 
 When a person is asked, only **Yes** lets the merger proceed. A refusal or a failed vote stops the run.
-The merger receives the version that passed these checks.
+The question shows the builder, summary, link and commit, then the tests, both reviews
+and any safety check on that version, with who answered and what they found.
+The inputs come last. Guild shortens inputs before findings and result values and
+points to the items with the full text. The merger receives the verdicts and
+[the decision or the reason no vote is needed](../runner.md#carry-out-a-contract-decision)
+for exactly that commit.
 
 ## After each merge
 
