@@ -409,7 +409,9 @@ impl ContractRunDoc {
 					None => false,
 					Some(v) => v.as_bool().ok_or_else(|| bad("timed_out"))?,
 				};
-				Ok((What::Checked { of: *of, passed: exit == 0 && !timed_out }, facts))
+				let reported = super::orders::report(values).is_some_and(|text| !text.trim().is_empty());
+				let passed = exit == 0 && !timed_out && (!step.report || reported);
+				Ok((What::Checked { of: *of, passed }, facts))
 			}
 			Order::Review { of, .. } => {
 				let excluded = self
@@ -629,7 +631,10 @@ impl Cx<'_> {
 		}
 		if let Some(command) = &step.run {
 			let Some(approved) = doc.approval.checks.get(command) else { return Err(invalid()) };
-			return if matches!(party, Party::Agent(id) if id == approved) { Ok(()) } else { Err(invalid()) };
+			if !matches!(party, Party::Agent(id) if id == approved) {
+				return Err(invalid());
+			}
+			return super::orders::check_command(&self.agent(approved).await?.agent, step);
 		}
 		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref()).ok_or_else(invalid)?;
 		let assignment = doc.approval.roles.get(&role.name).ok_or_else(invalid)?;

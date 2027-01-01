@@ -9,6 +9,7 @@ authorization_details
 awaiting_review
 board_sessions
 changes_requested
+check_reports
 client_id
 commit_not_found
 connected_slaves
@@ -28,6 +29,7 @@ introspection_client_ids
 invalid_client
 keep_run
 list_work
+macro_rules
 maxPoolSize
 model_provider
 no_answer
@@ -48,6 +50,7 @@ questions_to_nyxid
 readWrite
 reader_takes_nothing
 result_of
+rust_verify
 serde_json
 service_account
 service_id

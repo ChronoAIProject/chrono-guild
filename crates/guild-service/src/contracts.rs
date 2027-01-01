@@ -38,6 +38,7 @@ mod facts;
 pub mod graph;
 mod history;
 mod orders;
+pub(crate) use orders::goal::quote;
 pub mod runs;
 mod turn;
 pub mod verify;
@@ -231,11 +232,16 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 			}
 			let parsed: Outline = serde_json::from_str(&outline).map_err(|_| invalid())?;
 			Clean::default().name("/outline/name", &parsed.name)?;
-			parsed.steps.iter().try_for_each(|step| Clean::default().name("/outline", &step.name))?;
+			for (i, step) in parsed.steps.iter().enumerate() {
+				Clean::default().name("/outline", &step.name)?;
+				if step.kind != StepKind::Check && value["steps"][i].get("report").is_some() {
+					return Err(Fault::field("/outline", "only a check can require a report"));
+				}
+			}
 			let mut phases = BTreeSet::new();
 			for (i, state) in parsed.states.iter().enumerate() {
 				Clean::default().name("/outline", &state.name)?;
-				let phase = state.library_phase();
+				let phase = parsed.library_phase(state);
 				// A submitted null and an omitted phase both deserialize as None.
 				if value["states"][i].get("phase").is_some() && (state.phase.is_none() || phase.is_none()) {
 					return Err(Fault::field("/outline", "omit phase or name a library block"));
@@ -399,17 +405,8 @@ async fn assignments(
 	for name in &outline.commands {
 		let field = format!("/checks/{name}");
 		let id = checks.get(name).ok_or_else(|| Fault::field(&field, "needs a check agent"))?;
-		let used = outline.steps.iter().any(|s| s.run.as_ref() == Some(name));
-		orders::available(
-			cx,
-			who,
-			originator,
-			&Assignee::Agent(id.clone()),
-			&field,
-			used,
-			used.then_some(name.as_str()),
-		)
-		.await?;
+		let check = outline.steps.iter().filter(|s| s.run.as_ref() == Some(name)).max_by_key(|s| s.report);
+		orders::available(cx, who, originator, &Assignee::Agent(id.clone()), &field, check.is_some(), check).await?;
 	}
 	// A fixed reviewer or command runner cannot check their own work.
 	let mut work = BTreeMap::new();

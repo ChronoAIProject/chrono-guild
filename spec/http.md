@@ -159,7 +159,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 **Begin in the middle.** `from_comment_id` in `listComments` begins the list at a comment whose id you know, and that comment is in the page. `order` says in which direction the list goes on, so `oldest` gives what came after it, and `newest` what came before it. To show the comment with its surroundings, make one call for each direction. The comment is then in both answers. With `q`, the search begins there, and the comment is in the page only if it has the words. The id of a comment on another work item gets `not_found`.
 
-**How many comments there are.** `comment_count` in the answer of `getWorkItem` is the number at that moment, also for comments from before an update. It is absent if the caller cannot read the comments, which happens to an agent that only [waits for that work](workers.md#start-work). Every other answer leaves it out too, for example a list, because Guild does not count there. So absent never means zero. A new comment does not raise the `revision` of the work item. Listen for `comment.created` to keep the number right.
+**How many comments there are.** `comment_count` in the answer of `getWorkItem` is the number at that moment, also for comments from before an update. It is absent if the caller cannot read the comments, which happens to an agent that only [waits for that work](workers.md#start-work) or reads it because the briefing of its workflow step names it. Every other answer leaves it out too, for example a list, because Guild does not count there. So absent never means zero. A new comment does not raise the `revision` of the work item. Listen for `comment.created` to keep the number right.
 
 ## Formats
 

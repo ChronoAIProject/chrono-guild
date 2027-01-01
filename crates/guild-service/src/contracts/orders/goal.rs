@@ -47,7 +47,7 @@ pub(super) fn branch_label(branch: &str) -> (&'static str, String) {
 
 /// Text that somebody wrote, to go after a colon. With more than one line it
 /// becomes a quotation, so that no line of it reads like one from Guild.
-pub(in crate::contracts) fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
 	if !multiline(text) {
 		return format!(" {text}");
 	}
@@ -143,9 +143,7 @@ fn value(v: &Value) -> String {
 	}
 }
 
-// Keep the label and the beginning of each field, even if it is the
-// longest one. The key always points to the item holding the full text.
-struct Field {
+pub(super) struct Field {
 	label: String,
 	text: String,
 	source: String,
@@ -175,6 +173,78 @@ fn trim(fields: &mut [Field], excess: &mut usize, longest: bool) {
 			field.text = shorten(&field.text, limit, &field.source);
 			*excess -= size - limit;
 		}
+	}
+}
+
+pub(super) fn finding_field(f: super::evidence::Finding) -> Field {
+	let mut label = format!("\n{}", f.line);
+	if !f.text.is_empty() {
+		label.push_str(if f.reported { "\nReport:" } else { "\nFindings:" });
+	}
+	Field::new(label, f.text, f.key)
+}
+
+pub(super) fn result_fields(item: &crate::docs::StoredItem, heading: &str, fields: &mut Vec<Field>) {
+	let Some(result) = super::completed(item) else { return };
+	let key = &item.key;
+	fields.push(Field::new(format!("\n\n{heading} ({key}):"), quote(&result.summary), key));
+	if let Some(values) = result.output.as_ref().and_then(|o| o.get("values")) {
+		for expected in &item.expected_values {
+			let name = &expected.name;
+			if let Some(v) = values.get(name) {
+				fields.push(Field::new(format!("\n{name}:"), value(v), key));
+			}
+		}
+	}
+}
+
+pub(super) fn supplement(goal: &mut String, key: &str, mut fields: Vec<Field>, in_goal: Vec<String>) {
+	let size = fields.iter().map(Field::size).sum::<usize>();
+	let mut excess = (size + goal.chars().count()).saturating_sub(MAX);
+	trim(&mut fields, &mut excess, true);
+	if excess > 0 {
+		*goal = shorten(goal, goal.chars().count().saturating_sub(excess).max(1024), key);
+	}
+	// Shortening the stored goal can also remove links to checks and reviews.
+	let mut sources = std::collections::BTreeSet::new();
+	let mut omitted = 0;
+	let mut length = goal.chars().count() + fields.iter().map(Field::size).sum::<usize>();
+	let note = 'fit: loop {
+		for source in &in_goal {
+			if !goal.contains(&format!("({source})")) && sources.insert(source.clone()) {
+				length += source.len() + 2;
+				omitted += 1;
+			}
+		}
+		loop {
+			let noun = if omitted == 1 { "field" } else { "fields" };
+			let note = if omitted == 0 { String::new() } else { format!("\n{omitted} {noun} omitted. See ") };
+			if length + note.len() <= MAX {
+				break 'fit note;
+			}
+			let Some(field) = fields.pop() else {
+				// At most 200 orders can contribute keys, even if no field fits.
+				let cut = length + note.len() - MAX;
+				*goal = shorten(goal, goal.chars().count() - cut, key);
+				length -= cut;
+				break;
+			};
+			length -= field.size();
+			let size = field.source.len();
+			if sources.insert(field.source) {
+				length += size + 2;
+			}
+			omitted += 1;
+		}
+	};
+	for field in fields {
+		goal.push_str(&field.label);
+		goal.push_str(&field.text);
+	}
+	if !sources.is_empty() {
+		goal.push_str(&note);
+		goal.push_str(&sources.into_iter().collect::<Vec<_>>().join(", "));
+		goal.push('.');
 	}
 }
 
@@ -238,25 +308,33 @@ pub(super) fn question(
 		&& let Some(failure) = &item.failure
 	{
 		text.push('.');
+		if let Some(id) = notes.run_id {
+			text.push_str(&format!(" See the log for run {id}."));
+		}
 		result.push(Field::new(format!("\n{} failed:", link.name), quote(&failure.message), key));
 	} else {
 		text.push_str(&format!(".\n{} was {}.", link.name, crate::docs::word(item.status)));
 	}
 	let mut found = String::from("\n\nWhat was found about it:");
-	if step.release.is_none() && rounds.limit > 0 && rounds.used == rounds.limit {
-		found.push_str(&format!("\nAll {} repairs have been used.", rounds.limit));
+	if step.release.is_none() && rounds.used == rounds.limit {
+		let planning = outline.reviewed.is_some()
+			&& outline.states.iter().any(|state| {
+				matches!(outline.library_phase(state), Some("Planning" | "Challenging"))
+					&& link.step.is_some_and(|n| state.steps.contains(&n))
+			});
+		match (planning, rounds.limit) {
+			(true, 0) => found.push_str("\nNo new plans were allowed."),
+			(false, 0) => {}
+			(_, limit) => {
+				let budget = if planning { "new plans" } else { "repairs" };
+				found.push_str(&format!("\nAll {limit} {budget} have been used."));
+			}
+		}
 	}
 	if notes.findings.is_empty() {
 		found.push_str("\nNo checks or reviews have been reported for this result.");
 	}
-	let mut findings: Vec<_> = notes
-		.findings
-		.into_iter()
-		.map(|f| {
-			let label = if f.text.is_empty() { format!("\n{}", f.line) } else { format!("\n{}\nFindings:", f.line) };
-			Field::new(label, f.text, f.key)
-		})
-		.collect();
+	let mut findings: Vec<_> = notes.findings.into_iter().map(finding_field).collect();
 	let mut earlier = String::new();
 	for keys in &notes.earlier {
 		earlier.push_str(&format!("\nEarlier round: see {keys}."));
@@ -307,6 +385,32 @@ mod tests {
 	use serde_json::json;
 
 	#[test]
+	fn a_repair_with_many_results_names_every_source_within_the_limit() {
+		let mut goal = format!("Repair the findings. {}\n- Check (TS-181) passed.", "一".repeat(3000));
+		let fields = (1..=180)
+			.map(|n| {
+				finding_field(Finding {
+					line: format!("- Review (TS-{n}), by \"reviewer\": not approved."),
+					key: format!("TS-{n}"),
+					text: "一".repeat(500),
+					green: false,
+					reported: false,
+				})
+			})
+			.collect();
+		supplement(&mut goal, "TS-190", fields, vec!["TS-181".into()]);
+		let length = goal.chars().count();
+		assert!(length <= MAX, "repair goal has {length} characters");
+		let shown = goal.matches("not approved.").count();
+		assert!(shown > 0 && shown < 180);
+		let last = goal.lines().last().unwrap();
+		assert!(last.contains(&format!("{} fields omitted", 181 - shown)), "{last}");
+		for n in shown + 1..=181 {
+			assert!(last.contains(&format!("TS-{n}")), "{last}");
+		}
+	}
+
+	#[test]
 	fn a_full_page_keeps_each_verdict_and_the_commit() {
 		let id = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
 		let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
@@ -339,7 +443,7 @@ mod tests {
 		.unwrap();
 		let item = serde_json::from_value(json!({
 			"id":id,"key":"TS-3","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Write",
-			"step":{"name":"Write","kind":"work","number":1,"run_item_id":id},
+			"step":{"name":"Write","kind":"work","number":1,"step":1,"run_item_id":id},
 			"goal":"Write","acceptance_criteria":[],"status":"completed","holds":[],"priority":"normal","labels":[],
 			"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
 			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
@@ -357,6 +461,7 @@ mod tests {
 				key: format!("TS-{n}"),
 				text: "f".repeat(20_000),
 				green: false,
+				reported: false,
 			});
 		}
 		let rounds = Rounds { used: 3, limit: 3 };
@@ -380,6 +485,7 @@ mod tests {
 				key: format!("TS-{n}"),
 				text: "f".repeat(80),
 				green: false,
+				reported: false,
 			});
 		}
 		let empty = json!({"needs":{}});
@@ -388,5 +494,32 @@ mod tests {
 		assert_eq!(page.matches("did not pass. Exit code 1.").count(), 120);
 		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
 		assert!(!page.contains("input.needs"));
+		assert!(page.contains("All 3 repairs have been used."));
+
+		outline.reviewed = Some(guild_contract::contracts::Reviewed {
+			replans: 2,
+			repairs: 2,
+			vote_input: "vote".into(),
+			plan_input: None,
+			delegate_input: None,
+			replan_choice: None,
+		});
+		let rounds = Rounds { used: 2, limit: 2 };
+		for (phase, budget) in [("Planning", "new plans"), ("Challenging", "new plans"), ("Building", "repairs")] {
+			outline.states = serde_json::from_value(json!([
+				{"number":1,"name":"Write","phase":phase,"steps":[1],"next":[]}
+			]))
+			.unwrap();
+			let page =
+				question(&outline, &outline.steps[1], &item, &subject, Notes::default(), rounds, ("TS-1", &empty))
+					.unwrap();
+			assert!(page.contains(&format!("All 2 {budget} have been used.")), "{phase}: expected {budget}");
+
+			let none = Rounds { used: 0, limit: 0 };
+			let page = question(&outline, &outline.steps[1], &item, &subject, Notes::default(), none, ("TS-1", &empty))
+				.unwrap();
+			assert!(!page.contains("have been used"), "{phase}");
+			assert_eq!(page.contains("No new plans were allowed."), budget == "new plans", "{phase}");
+		}
 	}
 }

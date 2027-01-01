@@ -164,7 +164,13 @@ pub async fn work(
 			_ => {
 				let (agent, id, item) = (&run.agent, &id, item_id.as_str());
 				let read = |client: Client| async move { client.as_agent(agent).get_work_item(id, item).await };
-				machine.guild.settle(Duration::from_secs(60), read).await?
+				let mut current = machine.guild.settle(Duration::from_secs(60), read).await?;
+				if current.step.is_some()
+					&& let Some(briefing) = &run.briefing
+				{
+					current.goal.clone_from(&briefing.work_item.goal);
+				}
+				current
 			}
 		};
 		// Another agent of this machine may still be on its way out.

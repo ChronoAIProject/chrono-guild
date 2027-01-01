@@ -48,6 +48,7 @@ Steps marked **core** make the first integration. A NyxBot can then take work, f
 17. **Let Guild read organization membership, and whether a person can still sign in.** See [Organization membership](#organization-membership).
 18. **Say who made a request, down to the agent (core for lasting identity).** Turn on `identity_include_principal` for Guild's service. See [Claims that keep an agent itself](#claims-that-keep-an-agent-itself).
 19. **Sign a single answer that a person confirmed.** See [Answers from a private chat](#answers-from-a-private-chat).
+20. **Let a person allow an app to use their workspaces.** See [Access for an app](#access-for-an-app).
 
 ### Organization membership
 
@@ -107,6 +108,7 @@ NyxID says who made a request in the assertion that its proxy adds. A platform a
 | Claim | When | Meaning |
 | --- | --- | --- |
 | `principal_kind` | Always | `person`, `agent` or `service_account`. An agent is never mistaken for its owner |
+| `client_id` | In an assertion with `principal_kind` set to `person` when the person's token was issued to an app | The app's client id, as text. See [Access for an app](#access-for-an-app) |
 | `api_key_id` | For an agent with a key | The id of the agent key. It is the `jti` of the introspection answer |
 | `owner_sub` | For an agent with a key | The subject id of the person or organization that answers for the agent |
 | `org_id` | For an agent of an organization | The id of that organization |
@@ -114,7 +116,7 @@ NyxID says who made a request in the assertion that its proxy adds. A platform a
 
 **What Guild does with them.** Guild treats a call with `principal_kind` `agent` like one with the key itself. The key must be tied to an agent in the workspace, and then Guild sees that agent. A key that is tied to no agent gets `401`. An operation that needs a person gets `403 person_required`. An assertion that says `agent` and lacks `api_key_id` or `owner_sub` is refused. This holds for a delegated token, which names no key.
 
-**What Guild does not read yet.** Guild ignores `org_id` and `agent_id`. A key's own id changes when the key is replaced, so `putAgentKey` must tie the new one. NyxID's own agents can also be named in `Acting-As` by NyxID's server, and Guild trusts it for them.
+**What Guild does not read yet.** Guild ignores `org_id`, `agent_id` and `client_id`. A key's own id changes when the key is replaced, so `putAgentKey` must tie the new one. NyxID's own agents can also be named in `Acting-As` by NyxID's server, and Guild trusts it for them.
 
 **Agents outside NyxID.** NyxID checks an ordinary, general-purpose agent key for a registered resource server. `POST /oauth/introspect` with `token_type_hint` set to `api_key` and Guild's `service_id` answers with the key's owner in `sub` and the key's id in `jti`. Guild ties that id to one agent with `putAgentKey`. So an agent on a laptop can call Guild as itself. Several ids can be tied to one agent, so its identity survives a rotation.
 
@@ -123,6 +125,16 @@ This is for ordinary keys only. NyxBot and the specialists use the claims above 
 For this, NyxID must list Guild's confidential client in the service's `introspection_client_ids`, and the service must use `auth_method` of `none`.
 
 The owner of the key also needs a connection to Guild's service in NyxID, and the key must be allowed to use that service. NyxID makes the connection by itself for everyone who signs in to Guild, if a NyxID administrator lists the clients that sign people in to Guild in the service's `developer_app_ids`. The service must be private for that. Without the connection, NyxID says that the key is not active, and Guild answers `401`.
+
+### Access for an app
+
+The app names Guild's service in NyxID when it registers and leaves it out of `resource` at sign-in. At sign-in, ask the person whether the app may use their workspaces. Give Guild's service a separate choice, off at first. Let the person take back permission in NyxID.
+
+The app's server calls the proxy with the person's token. Check permission on every call. If the person allows it, send the call to Guild with an assertion whose `principal_kind` is `person`. When the person's token was issued to an app, put the app's client id in `client_id`. Leave it out for a session, a key, a service account or a delegated token.
+
+Guild accepts the assertion with or without `client_id`. A missing claim means the app is unknown. It says nothing about whether the person used a session. As with any assertion of a person, the caller may do what the person's role allows, except [what needs a person](../security.md#what-needs-a-person).
+
+The app can read the person's runtimes, even those connected to no workspace. It can read the person's inbox across all their workspaces and mark its entries, and neither needs a person. Where the `principal` of a runtime is the person, the app can also act as that runtime and, with `Acting-As`, as its agents. Within the [scopes of the connection](../workers.md#connect), it can register, change and archive agents, including who may give them work, and take and hand in work. It can also open the event stream of a runtime with `stream` delivery, which ends the stream that the runtime has open. A runtime with `push` delivery has no such stream and still gets its events. But the app can skip or repeat the events of either kind of runtime with `seekConnection`. Opening the stream and `seekConnection` need no particular scope. The app can do none of this as a runtime whose `principal` is a service account, even if the person owns it. Tell the person at the choice: "In your workspaces, this app can see and do what your role allows, such as reading work and giving or canceling it in your name. Some steps only you can take, not the app. The app can also read your inbox from all your workspaces and mark its entries. It can also see every runtime you registered, with its full address, even if no workspace uses it. If you run agents under your own sign-in, this app can also act as them. It can add, change and remove agents, decide who may give them work, and take on work and hand in results in their name. It can interrupt their connection, and make them miss events or get them again." In a workspace open to the person's organization, the first read makes them a member. So [the app must wait for the person to choose that workspace](../../docs/products-for-people.md#a-person-allows-your-app-to-use-their-workspaces).
 
 ### Answers from a private chat
 

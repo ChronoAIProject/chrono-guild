@@ -26,16 +26,20 @@ prefix of orders, so an order number keeps its meaning.
 The [builder](../contract-builder.md) generates the phases and binds each step and role to
 the outline. Weighing and Confirming are optional. An absent phase has no wire number.
 The proof tests include the seven-phase outline for text. Each contract must establish its
-advertised claims for its own start and transition rules. The library provides thirteen
-predicates and their sentences. A text contract omits the check before merge.
+advertised claims for its own start and transition rules. A text contract omits the check before merge.
+An optional [reviewed profile](../contract-builder.md#review-the-plan-before-starting-work)
+binds eight promises. It separates the plan and repair counts, keeps checks and reviews
+in distinct batches, and waits for outstanding siblings after a failure.
+Omitting the profile keeps existing state variants and exhaustive matches valid.
 
-The builder always proves the outline first. After the first turn, its claim requires
-the same phase number or a successor listed by the previous state, even on the final
-turn. It uses the same batch rule as the host, with permissions from the current
+The builder always proves the outline first. After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.
+It uses the same batch rule as the host, with permissions from the current
 state and the declared kind and role of each step.
 For a prefix of model answers, Verus checks both directions of this batch rule.
-Only the outline proof guarantees that a refusal, a failed vote or any answer to a
+The outline proof also guarantees that a refusal, a failed vote or any answer to a
 decision without a release option is followed by just `End(Stopped, None)`.
+There is one exception. In a reviewed profile with `replan_choice`, that answer to the plan decision
+returns to Planning and spends one new plan. With none left, it leads to the handoff. The service accepts only this return.
 `validate::check_turn` does not enforce that response. It checks that a decision stands alone,
 so an immediate end is possible. The escalation role must be a person.
 
@@ -55,8 +59,13 @@ even without `// promise on_red`. Ask a person, repair and run a fresh gate, or 
 
 After a successful merge, the confirmation promise requires a deployment check
 followed by a tester's approval on that exact result before Done. The tester role
-excludes everyone who made, repaired or merged the change. Both gates spend the
-same repair budget.
+excludes everyone who made, repaired or merged the change.
+
+For version 1 of Chrono Harness Engineering, the two gates have different rules.
+Each repair links the result and the issued findings of its failed gate. Both gates share three repairs.
+
+The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.
+
 The result claim identifies an order and what it referred to. The contents of a
 merge and where it runs require separate evidence.
 The rank bounds answers and orders. It puts no limit on waiting time.
@@ -115,8 +124,9 @@ the module as `Hidden`. A missing optional value occupies its slot as `Absent`.
 
 Pass the state words back unchanged. The [state codec](../../crates/guild-contract-kit/src/state.rs)
 stores rounds used, round limit and phase number. Weighing, Deciding and Merging append a subject.
+In a reviewed profile, Challenging, Trying, PlanDecision and Judging do too.
 Checking and Confirming append the subject, check or zero, first review, second review or zero and
-three marks in that order. A mark is 0 pending, 1 no, 2 pass or 3 plus the approving
+three marks in that order. In a reviewed profile, so do Reviewing, Draining and RiskChecks. A mark is 0 pending, 1 no, 2 pass or 3 plus the approving
 principal number. Other phases append nothing. The generated outline maps phase numbers
 to these payloads.
 

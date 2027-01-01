@@ -27459,6 +27459,17 @@
               "maxLength": 56,
               "pattern": "^[A-Za-z0-9_.-]+$"
             }
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reviewed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selects the library blocks for a reviewed plan and two stages of checks."
           }
         },
         "required": [
@@ -27640,6 +27651,10 @@
             "maxLength": 56,
             "pattern": "^[A-Za-z0-9_.-]+$"
           },
+          "report": {
+            "type": "boolean",
+            "description": "Only for a check. Passing also requires a nonblank report from the command."
+          },
           "options": {
             "type": "array",
             "items": {
@@ -27727,6 +27742,64 @@
         },
         "required": [
           "to"
+        ]
+      },
+      "Reviewed": {
+        "type": "object",
+        "properties": {
+          "replans": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "repairs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "vote_input": {
+            "type": "string",
+            "description": "Name of the required yes/no input that asks for a vote.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "plan_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a person to confirm the plan. Set with delegate_input and replan_choice.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "delegate_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a judge to decide risks after the data check passes.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "replan_choice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact option in PlanDecision that requests a new plan.",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "replans",
+          "repairs",
+          "vote_input"
         ]
       },
       "Promise": {
@@ -28322,6 +28395,14 @@
                 ],
                 "description": "The full id of the commit that the command ended on. Absent if it ran outside a repository.",
                 "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+              },
+              "report": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
+                "x-max-bytes": 2048
               },
               "passed": {
                 "type": "boolean"
@@ -28984,6 +29065,17 @@
             ],
             "additionalProperties": true,
             "description": "Always an object. Absent only after erasure."
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current evidence for a visible child. Outside the hashed body and absent after erasure."
           },
           "erased": {
             "type": "boolean"

@@ -63,6 +63,48 @@ struct Active {
 	over: watch::Sender<bool>,
 }
 
+#[derive(Default)]
+struct Room {
+	/// Work that an agent has or tries to get.
+	busy: HashSet<(AgentId, WorkItemId)>,
+	/// Offers that could not be taken. Guild repeats them only after minutes.
+	missed: BTreeMap<AgentId, Missed>,
+}
+
+#[derive(Default)]
+struct Missed {
+	items: Vec<WorkItemId>,
+	/// There were more than fit into the list. Then only Guild knows them all.
+	more: bool,
+}
+
+impl Room {
+	/// Whether the agent can take this work now. An offer that it cannot take is remembered, also one for work that it
+	/// tries to get. That work can have gone to somebody else and come back since.
+	fn take(&mut self, at_once: u32, agent: &AgentId, item: &WorkItemId) -> bool {
+		let work = (agent.clone(), item.clone());
+		let has_room = self.busy.iter().filter(|(who, _)| who == agent).count() < at_once as usize;
+		if has_room && !self.busy.contains(&work) {
+			return self.busy.insert(work);
+		}
+		let missed = self.missed.entry(agent.clone()).or_default();
+		if !missed.items.contains(item) {
+			if missed.items.len() < ENOUGH_WORK as usize {
+				missed.items.push(item.clone());
+			} else {
+				missed.more = true;
+			}
+		}
+		false
+	}
+
+	/// Gives the room back. Returns what the agent missed since the last time.
+	fn leave(&mut self, agent: &AgentId, item: &WorkItemId) -> Missed {
+		self.busy.remove(&(agent.clone(), item.clone()));
+		self.missed.remove(agent).unwrap_or_default()
+	}
+}
+
 /// A question that is being answered.
 #[derive(Default)]
 struct Answering {
@@ -83,8 +125,7 @@ pub struct Runner {
 	/// By the id in Guild.
 	agents: Mutex<BTreeMap<AgentId, Registered>>,
 	active: Mutex<HashMap<RunId, Active>>,
-	/// Work that an agent has or tries to get.
-	busy: Mutex<HashSet<(AgentId, WorkItemId)>>,
+	room: Mutex<Room>,
 	asks: Mutex<HashMap<AskId, Answering>>,
 	answering: Semaphore,
 	tasks: Mutex<JoinSet<()>>,
@@ -128,7 +169,7 @@ pub async fn run(settings: Settings, guild: Arc<Guild>, stopping: watch::Receive
 		machine,
 		agents: Mutex::default(),
 		active: Mutex::default(),
-		busy: Mutex::default(),
+		room: Mutex::default(),
 		asks: Mutex::default(),
 		answering: Semaphore::new(ANSWERS_AT_ONCE),
 		tasks: Mutex::default(),
@@ -708,7 +749,11 @@ impl Runner {
 						Ok(page) => page,
 						Err(error) => return tracing::warn!(%agent, %error, "offers could not be listed"),
 					};
-					page.items.iter().for_each(|item| runner.start(who, id, &item.id));
+					// More than this would not fit into what the agent missed, and then a refusal would look again at once.
+					page.items
+						.iter()
+						.take((ENOUGH_WORK - seen) as usize)
+						.for_each(|item| runner.start(who, id, &item.id));
 					seen += page.items.len() as u32;
 					query.cursor = page.next_cursor;
 					if query.cursor.is_none() {
@@ -762,26 +807,23 @@ impl Runner {
 	/// Claims the work item if the agent is ours and has room.
 	fn start(self: &Arc<Self>, agent: &AgentId, workspace: &WorkspaceId, item: &WorkItemId) {
 		let Some(settings) = self.settings(agent) else { return };
-		if !self.take_room(&settings, agent, item) {
+		if !lock(&self.room).take(settings.at_once, agent, item) {
 			return;
 		}
 		let (runner, agent, workspace, item) = (self.clone(), agent.clone(), workspace.clone(), item.clone());
 		self.spawn(async move {
-			if let Err(error) = runner.claim(&settings, &agent, &workspace, &item).await {
+			let claimed = runner.claim(&settings, &agent, &workspace, &item).await;
+			let missed = lock(&runner.room).leave(&agent, &item);
+			// The end of work looks for everything that waits. After a claim that failed nobody looks.
+			if let Err(error) = claimed {
 				tracing::info!(%agent, work_item = %item, %error, "not claimed");
+				if missed.more {
+					runner.look_for(workspace, vec![agent]);
+				} else {
+					missed.items.iter().for_each(|item| runner.start(&agent, &workspace, item));
+				}
 			}
-			runner.leave(&agent, &item);
 		});
-	}
-
-	fn take_room(&self, settings: &Agent, agent: &AgentId, item: &WorkItemId) -> bool {
-		let mut busy = lock(&self.busy);
-		let many = busy.iter().filter(|(who, _)| who == agent).count();
-		many < settings.at_once as usize && busy.insert((agent.clone(), item.clone()))
-	}
-
-	fn leave(self: &Arc<Self>, agent: &AgentId, item: &WorkItemId) {
-		lock(&self.busy).remove(&(agent.clone(), item.clone()));
 	}
 
 	async fn claim(
@@ -858,7 +900,9 @@ impl Runner {
 		let active = kept.is_ok_and(|run| run.state == RunState::Active);
 		// Only a run that goes on takes room, because nobody gives back the room of one that is over.
 		let settings = self.settings(&run.agent).filter(|_| active);
-		let Some(settings) = settings.filter(|settings| self.take_room(settings, &run.agent, &run.work_item)) else {
+		let Some(settings) =
+			settings.filter(|settings| lock(&self.room).take(settings.at_once, &run.agent, &run.work_item))
+		else {
 			tracing::info!(run = %run.held.run_id, "this run of an earlier process is over");
 			return Ok(self.machine.folder.done_run(&run.held.run_id)?);
 		};
@@ -869,7 +913,7 @@ impl Runner {
 		self.spawn(async move {
 			let (agent, item) = (run.agent.clone(), run.work_item.clone());
 			runner.work(&settings, run, true, sent).await;
-			runner.leave(&agent, &item);
+			lock(&runner.room).leave(&agent, &item);
 		});
 		Ok(())
 	}
@@ -946,5 +990,46 @@ impl Runner {
 				tracing::warn!(work_item = %item, %error, "the folder stays");
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn agent(number: u32) -> AgentId {
+		format!("agt_01k6z{number:021}").try_into().unwrap()
+	}
+
+	fn work(number: u32) -> WorkItemId {
+		format!("wrk_01k6z{number:021}").try_into().unwrap()
+	}
+
+	#[test]
+	fn an_offer_that_cannot_be_taken_is_remembered_once() {
+		let (mut room, agent, other) = (Room::default(), agent(1), agent(2));
+		let (first, second) = (work(1), work(2));
+		assert!(room.take(1, &agent, &first));
+		assert!(room.take(1, &other, &second), "each agent has its own room");
+		assert!(!room.take(1, &agent, &second) && !room.take(1, &agent, &second));
+		// It can have gone to somebody else and come back while Guild refuses it.
+		assert!(!room.take(1, &agent, &first));
+		let missed = room.leave(&agent, &first);
+		assert_eq!((missed.items, missed.more), (vec![second.clone(), first.clone()], false));
+		assert!(room.take(1, &agent, &first) && room.leave(&agent, &first).items.is_empty());
+	}
+
+	#[test]
+	fn what_does_not_fit_into_the_list_is_not_forgotten() {
+		let (mut room, agent, held) = (Room::default(), agent(1), work(0));
+		assert!(room.take(1, &agent, &held));
+		let offers: Vec<_> = (1..=ENOUGH_WORK).map(work).collect();
+		for _ in 0..2 {
+			assert!(offers.iter().all(|item| !room.take(1, &agent, item)));
+		}
+		assert!(!room.missed[&agent].more);
+		assert!(!room.take(1, &agent, &work(ENOUGH_WORK + 1)));
+		let missed = room.leave(&agent, &held);
+		assert_eq!((missed.items, missed.more), (offers, true));
 	}
 }

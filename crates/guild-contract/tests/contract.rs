@@ -260,7 +260,17 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
-	version["outline"]["states"][0]["phase"] = json!("Building");
+	version["outline"]["steps"][0]["report"] = json!(true);
+	version["outline"]["states"][0]["phase"] = json!("Challenging");
+	let legacy: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(legacy.library_phase(&legacy.states[0]), None);
+	version["outline"]["reviewed"] = json!({"replans":2,"repairs":3,"vote_input":"ask_before_merge"});
+	let reviewed: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(reviewed.library_phase(&reviewed.states[0]), Some("Challenging"));
+	wire::<Outline>(version["outline"].clone());
+	version["outline"]["reviewed"]["plan_input"] = json!("show_plan");
+	version["outline"]["reviewed"]["delegate_input"] = json!("agents_decide");
+	version["outline"]["reviewed"]["replan_choice"] = json!("Plan again");
 	version["contract_id"] = json!(CONTRACT);
 	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;
@@ -461,6 +471,9 @@ fn a_run_links_its_steps_evidence_and_history() {
 	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
 	entry.as_object_mut().unwrap().remove("erased");
+	entry["kind"] = json!("event");
+	entry["evidence"] = evidence;
+	entry["evidence"]["report"] = json!("Ran two cases");
 	entry["body"] = json!({"action":"again"});
 	wire::<ChainEntry>(entry.clone());
 	for body in [json!([1]), json!("text"), json!(1)] {

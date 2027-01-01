@@ -121,7 +121,7 @@ To go back, do the same with the older program. If it does not know a setting, s
 
 ## Settings
 
-Keep the settings and the folder where only the runner's user can write. The runner closes the folder for the other users of the machine. If it cannot, because the folder belongs to somebody else, it says so in its log.
+Keep the settings and the runner's state folder outside command checkouts, where only the runner's user can write. The runner closes the folder for the other users of the machine. If it cannot, because the folder belongs to somebody else, it says so in its log.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
@@ -219,6 +219,10 @@ With `checkout = "command"` the runner leaves the folder as it is and does not r
 
 ### Read a command report
 
+A commands agent lists `commands` and `check_reports` in `supports`. For each run the runner sets `CHECK_REPORT_FILE` to the path of an empty file outside the checkout. Write a short account of what the command checked directly to that file. For example, `printf '%s\n' 'Checked both examples' > "$CHECK_REPORT_FILE"`. Keep private data out of the report. If your launcher changes users, have it write the report under the runner's account.
+
+After the command ends the runner reads up to 2,048 bytes. It omits an empty or blank file, invalid UTF-8 or a longer file. It replaces known secrets with `[removed]` and cuts the text back to 2,048 bytes if that made it longer. The report stays separate from standard output, standard error and the run log. A contract check that requires a report fails if it is missing or blank, even on exit zero. A timeout or nonzero exit still fails the check and keeps a valid report.
+
 The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [report](../spec/workers.md#report-a-command) in `result.output.values`.
 
 | Name | What it tells you |
@@ -226,6 +230,7 @@ The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [
 | `command`, `argv_sha256` | The name and the SHA-256 of the program and arguments in order. Encode each word of `run` as UTF-8 and follow each with one zero byte, including the last |
 | `exit_code`, `timed_out` | A whole number from 0 to 4294967295. The runner uses 128 plus the signal number for a signal. At the time limit it tries to end the process group and reports 124 and `true` |
 | `duration_ms` | How long the command ran, in milliseconds |
+| `report` | The text the command wrote to `CHECK_REPORT_FILE`, when present |
 | `output_sha256`, `output_bytes` | The SHA-256 and size of the raw bytes of standard output and standard error in arrival order, before the runner removes secrets or cuts lines for the run log |
 | `commit` | The full id that `HEAD` names in the folder when the command ends. Absent without a repository or if the runner cannot read the commit. In the latter case it adds a line to the run log |
 

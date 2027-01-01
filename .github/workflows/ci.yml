@@ -36,7 +36,7 @@ jobs:
             target
           key: rust-lint-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: rust-lint-
-      - run: scripts/check.sh lint
+      - run: scripts/rules
       # Only what comes from other people. The crates of this repository are built each time anyway.
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         run: cargo clean --workspace
@@ -112,13 +112,13 @@ jobs:
       matrix:
         machine: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
       - run: rustup target add wasm32-unknown-unknown
-      - run: scripts/verify.sh --contracts
+      - run: scripts/prove
 
   program-engine:
     runs-on: ${{ matrix.machine }}
@@ -230,7 +230,7 @@ jobs:
   # cache, whose key does not name the architecture. Nothing is published.
   runner:
     runs-on: ${{ matrix.machine }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:

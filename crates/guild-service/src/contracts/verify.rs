@@ -205,7 +205,8 @@ impl Replay {
 
 pub async fn verify(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	use VerificationResult::*;
-	let doc = runs::read(cx).await?;
+	let who = cx.enter().await?;
+	let doc = runs::read(cx, &who).await?;
 	// Reserve the whole replay before loading its history. Otherwise another
 	// request could take the worker between two turns and interrupt this one.
 	static PLACE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);

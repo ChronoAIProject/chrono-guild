@@ -192,6 +192,8 @@ async fn only_tokens_meant_for_guild_count() -> Outcome {
 		("a delegated token", vec![with(Some("board"), json!({ "delegated": true }))], StatusCode::OK),
 		("a token with an actor", vec![with(Some("board"), json!({ "act": { "sub": "x" } }))], StatusCode::OK),
 		("an assertion", vec![assertion(json!({}))], StatusCode::OK),
+		("an assertion that names an app", vec![assertion(json!({ "client_id": "shop" }))], StatusCode::OK),
+		("an assertion that names a listed app", vec![assertion(json!({ "client_id": "board" }))], StatusCode::OK),
 		("a listed service account", vec![robot], StatusCode::NOT_FOUND),
 	];
 	for (what, headers, reads) in others {

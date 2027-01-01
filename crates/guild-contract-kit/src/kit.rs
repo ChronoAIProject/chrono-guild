@@ -119,7 +119,7 @@ pub fn begin(b: Batch) -> Gate {
 #[cfg_attr(verus_only, verus_spec(m =>
 	ensures m == slot(old, id, test, of, *e)
 ))]
-fn mark(old: Mark, id: Option<OrderNo>, test: bool, of: OrderNo, e: &Event) -> Mark {
+pub(crate) fn mark(old: Mark, id: Option<OrderNo>, test: bool, of: OrderNo, e: &Event) -> Mark {
 	if !matches!(old, Mark::Pending) || !matches!(id, Some(k) if k.0 == e.order.0) {
 		return old;
 	}

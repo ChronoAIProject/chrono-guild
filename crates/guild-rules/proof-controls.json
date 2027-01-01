@@ -1,0 +1,135 @@
+{
+	"schema": "openchrono-backend-gates/v1",
+	"proof_controls": [
+		{
+			"id": "may_claim",
+			"source": "src/lib.rs",
+			"root": "src/lib.rs",
+			"function": "may_claim",
+			"find": "queued && offered\n",
+			"replace": "offered\n",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "accepts_run",
+			"source": "src/lib.rs",
+			"root": "src/lib.rs",
+			"function": "accepts_run",
+			"find": "!over && current == supplied",
+			"replace": "!over && current != supplied",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "accepts_outcome",
+			"source": "src/lib.rs",
+			"root": "src/lib.rs",
+			"function": "accepts_outcome",
+			"find": "&& of_run == latest\n",
+			"replace": "&& of_run != latest\n",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "steady",
+			"source": "src/leases.rs",
+			"root": "src/lib.rs",
+			"function": "steady",
+			"find": "now_ms - last <= GAP_MS",
+			"replace": "now_ms - last < GAP_MS",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "used_up",
+			"source": "src/limits.rs",
+			"root": "src/lib.rs",
+			"function": "used_up",
+			"find": "period_ms) >= most {",
+			"replace": "period_ms) > most {",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "may_offer",
+			"source": "src/members.rs",
+			"root": "src/lib.rs",
+			"function": "may_offer",
+			"find": "level(role) < level(maker)",
+			"replace": "level(role) <= level(maker)",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "used",
+			"source": "src/meters.rs",
+			"root": "src/lib.rs",
+			"function": "used",
+			"find": "\tsum\n}",
+			"replace": "\t0\n}",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "waits",
+			"source": "src/positions.rs",
+			"root": "src/lib.rs",
+			"function": "waits",
+			"find": "if end > position.acknowledged",
+			"replace": "if end >= position.acknowledged",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "find",
+			"source": "src/rates.rs",
+			"root": "src/lib.rs",
+			"function": "find",
+			"find": "Some(at) if at > now_us",
+			"replace": "Some(at) if at < now_us",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "can_work",
+			"source": "src/roles.rs",
+			"root": "src/lib.rs",
+			"function": "can_work",
+			"find": "level(role) >= level(Role::Member)",
+			"replace": "level(role) >= level(Role::Viewer)",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "raise",
+			"source": "src/spend.rs",
+			"root": "src/lib.rs",
+			"function": "raise",
+			"find": "(reported, reported - old)",
+			"replace": "(reported, reported)",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "next",
+			"source": "src/steps.rs",
+			"root": "src/lib.rs",
+			"function": "next",
+			"find": "(Status::Failed, Cause::Start) => Some(Status::Queued)",
+			"replace": "(Status::Failed, Cause::Start) => Some(Status::Working)",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		},
+		{
+			"id": "caller",
+			"source": "src/switches.rs",
+			"root": "src/lib.rs",
+			"function": "caller",
+			"find": "let own = theirs &&",
+			"replace": "let own = theirs ||",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_rules", "--edition", "2024"]
+		}
+	]
+}
