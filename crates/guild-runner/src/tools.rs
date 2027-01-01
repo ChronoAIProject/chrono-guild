@@ -621,28 +621,33 @@ async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Resu
 	let said = said(name, arguments);
 	let open = || desk.open.lock().expect("nobody panics while it is held");
 	let mut pending = open().get(&said).cloned().unwrap_or_else(|| Pending { key: random(), part: None });
-	match call_once(guild, desk, name, arguments, &mut pending).await {
+	let (answer, keep) = match call_once(guild, desk, name, arguments, &mut pending).await {
 		Err(error)
 			if pending.part.is_some()
-				&& matches!(error.downcast_ref(), Some(guild_client::Error::Unreadable { .. })) =>
-		{
-			open().insert(said, pending);
+				&& matches!(error.downcast_ref(), Some(guild_client::Error::Unreadable { .. })) => (
 			Err("Could not read Guild's answer. The part may already exist. Follow `next` to the end of `list_work`. \
 				It is safe to repeat `give_work` with the same words in this turn."
-				.into())
-		}
-		Err(error) if error.is::<NoAnswer>() => {
-			open().insert(said, pending);
+				.into()),
+			true,
+		),
+		Err(error) if error.is::<NoAnswer>() => (
 			Err(format!(
 				"{error}. It may have worked. Call this again with exactly the same words. It is then done once."
 			)
-			.into())
-		}
-		answer => {
-			open().remove(&said);
-			answer
+			.into()),
+			true,
+		),
+		answer => (answer, false),
+	};
+	let mut open = open();
+	if open.get(&said).is_none_or(|saved| saved.key == pending.key) {
+		if keep {
+			open.insert(said, pending);
+		} else {
+			open.remove(&said);
 		}
 	}
+	answer
 }
 
 async fn call_once(
@@ -1015,7 +1020,12 @@ fn part_refusal(error: Failure, part: &CreateWorkItem) -> Failure {
 		)
 		.into(),
 		(ErrorCode::NotIndependent, _) if part.checks_id.is_some() && matches!(part.review, ReviewPolicy::None) => {
-			format!("No part was created. {}", problem.detail).into()
+			format!(
+				"No part was created. {} If `to` reviews your work or any work above it, or worked on what `checks` \
+				names, give the part to somebody else.",
+				problem.detail
+			)
+			.into()
 		}
 		(ErrorCode::NotIndependent, _) => "No part was created. If `to` reviews your work or any work above it, give \
 			the part to somebody else. If `to` is only this part's reviewer, you can also name another reviewer or \
