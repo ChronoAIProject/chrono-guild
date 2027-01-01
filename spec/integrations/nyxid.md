@@ -139,7 +139,7 @@ NyxID can let a signed-in person approve [one exact set-up request](../security.
 
 Offer only operations that every server marks with `x-guild-request` in [OpenAPI](../openapi.json). For the following requests, also check what the person will approve.
 
-- For `updateWorkspace`, show the coordinator being appointed or removed. Say that the coordinator and its runtime can read all work in the workspace. Send only `coordinator` and, for an appointment, `coordinator_reads_all` set to true
+- For `updateWorkspace`, show each proposed limit beside the value that applies now, the stored value or its [default](../reference/limits.md). Send only numbers in `limits`. Keep or lower each ceiling and keep or lengthen `period_seconds`. The same request can appoint or remove the coordinator. Show who that is and say that the coordinator and its runtime can read all work in the workspace. For an appointment, send `coordinator_reads_all` set to true
 - For `createTrigger` and `updateTrigger`, show the whole schedule, including the times, time zone, template, originator and who pays. Read the existing trigger before an update. Both the saved and the resulting trigger must be schedules
 - For `createAgent`, show the agent, its scopes and its one key id. The agent must call by itself and belong to the person who approves. Never show the key itself
 

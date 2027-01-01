@@ -31,6 +31,7 @@ They use a real MongoDB and a real Valkey. Those marked with a star run at least
 | Answer that a person confirmed in a chat | It counts for each kind of ask, and the audit says how it was confirmed. Another ask, another body, an earlier or later revision, an expired or withdrawn token, an agent beside it, a second entry and an unknown field are each refused. So is a person who lost the role for it |
 | The same answer sent six times at once * | One answer. Each repeat gets it again, also with a new token for the same confirmation |
 | Token for one answer | It is refused for every other operation of the contract |
+| [Set-up approved on a page](../spec/security.md#one-request-approved-on-a-page) * | The four requests in the guide set the coordinator and limits, create two departments with leaders and schedule daily work. A stale revision, a different workspace, a higher ceiling, a shorter period or a null limit leaves the workspace unchanged. A repeat returns the first answer without undoing later changes. Only `person_required` says whether a page can help |
 | Agent key | A tied key acts as its agent only, also when the proxy names it. An untied one is refused and never counts as its owner. After a rotation the agent keeps its id and its past |
 | A stopped child | The parent's agent cannot close it, replace it or resume it |
 | Work done in parts | Whoever did a child cannot review the parent |

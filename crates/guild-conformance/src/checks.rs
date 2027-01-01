@@ -197,7 +197,7 @@ async fn sign_in(kit: Arc<Kit>) -> Outcome {
 			bail!("{operation} by a service account expected person_required, got {error:?}");
 		};
 		ensure!(
-			refusal.problem.code == E::PersonRequired && json!(refusal.problem)["approvable_on_page"] == allowed,
+			refusal.problem.code == E::PersonRequired && refusal.problem.approvable_on_page == Some(allowed),
 			"{operation} expected person_required with approvable_on_page {allowed}, got {:?}",
 			refusal.problem
 		);

@@ -545,7 +545,15 @@ async fn the_guide_sets_workspace_limits_a_coordinator_two_departments_and_a_dai
 	let triggers = office.person.list_triggers(id, &Default::default()).await?.items;
 	assert_eq!(triggers.len(), 1);
 	assert!(triggers[0].enabled);
-	assert_eq!(json!(triggers[0].source), json!({"type":"schedule","cron":"0 8 * * *","time_zone":"UTC"}));
+	assert_eq!(
+		triggers[0].source,
+		TriggerSource::Schedule {
+			cron: "0 8 * * *".into(),
+			time_zone: "UTC".into(),
+			missed: Missed::Skip,
+			overlap: Overlap::Skip,
+		}
+	);
 	page.guild.clean().await
 }
 

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{
 	ask::*,
 	common::*,
+	confirmation::RequestOperation,
 	error::{Conflict, ErrorCode},
 	event::*,
 	ids::*,
@@ -1705,6 +1706,13 @@ pub fn raises(old: &Limits, new: &Limits) -> bool {
 	both != *new
 }
 
+pub fn raises_workspace_limits(old: &WorkspaceLimits, change: &UpdateWorkspaceLimits) -> bool {
+	let mut before = old.ceilings.clone();
+	fill(&mut before, &WorkspaceLimits::DEFAULTS.ceilings);
+	let period = old.period_seconds.or(WorkspaceLimits::DEFAULTS.period_seconds);
+	raises(&before, &change.ceilings.clone().on(&before)) || change.period_seconds.is_some_and(|new| new < period)
+}
+
 #[test]
 fn workspace_limits_use_the_ceiling_and_period_in_effect() {
 	use serde_json::json;
@@ -1725,7 +1733,7 @@ fn workspace_limits_use_the_ceiling_and_period_in_effect() {
 	] {
 		let before: WorkspaceLimits = serde_json::from_value(old.clone()).unwrap();
 		let patch: UpdateWorkspaceLimits = serde_json::from_value(change.clone()).unwrap();
-		assert_eq!(raises(&before.ceilings, &patch.on(&before).ceilings), raised, "{old} to {change}");
+		assert_eq!(raises_workspace_limits(&before, &patch), raised, "{old} to {change}");
 	}
 }
 
@@ -1903,6 +1911,7 @@ pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 		errors: vec![],
 		conflict: None,
 		limit: Some(limit),
+		approvable_on_page: None,
 		run_ended: false,
 	})
 }
@@ -2074,7 +2083,19 @@ impl Cx<'_> {
 		if self.call().caller.person_present {
 			return Ok(());
 		}
-		Err(refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this."))
+		let mut fault = refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this.");
+		if let Some(request) = self.call().caller.approved_request()
+			&& let Fault::Refused(refusal) = &mut fault
+		{
+			refusal.approvable_on_page = Some(false);
+			if request.operation == RequestOperation::UpdateWorkspace {
+				refusal.detail = "A page can approve the coordinator and limits. Keep or lower each ceiling, starting \
+					from its default if unset. Keep or lengthen the period. Sign in as a person to raise a ceiling, \
+					shorten the period or clear a limit."
+					.into();
+			}
+		}
+		Err(fault)
 	}
 
 	/// A person's token does not help an agent that sends it with `Acting-As`.
@@ -2335,6 +2356,7 @@ fn not_claimable(detail: &str, item: &StoredItem, used: Option<&UsedUp>, who: &W
 			..Default::default()
 		}),
 		limit: used.map(|used| used.limit.reason),
+		approvable_on_page: None,
 		run_ended: false,
 	}
 }
