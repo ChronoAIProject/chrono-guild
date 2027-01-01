@@ -5902,6 +5902,7 @@ async fn command_reports_reach_the_review_and_history_even_after_a_lost_reply() 
 	let (busy, port) = Busy::before(guild.url.clone()).await?;
 	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
 	setup.again_at(&port).await?;
+	setup.environment.push(("TEST_SECRET", "abcdefgh".into()));
 	let script = r#"test -f "$CHECK_REPORT_FILE" && test ! -s "$CHECK_REPORT_FILE"
 case "$CHECK_REPORT_FILE" in "$PWD"/*) exit 7;; esac
 echo "$CHECK_REPORT_FILE" > "$OUTPUT/path"
@@ -5909,6 +5910,9 @@ case "$(cat "$OUTPUT/case")" in
 missing) exit 0;;
 blank) printf '  \n' > "$CHECK_REPORT_FILE";;
 long) printf '%02049d' 0 > "$CHECK_REPORT_FILE";;
+crossing) printf '%02044d%s' 0 "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
+secret) printf 'Checked %s' "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
+expanded) printf '%02038d%sé' 0 "$TEST_SECRET" > "$CHECK_REPORT_FILE";;
 invalid) printf '\377' > "$CHECK_REPORT_FILE";;
 fail) printf 'One failed' > "$CHECK_REPORT_FILE"; exit 8;;
 timeout) printf 'Still checking' > "$CHECK_REPORT_FILE"; sleep 30;;
@@ -5925,11 +5929,15 @@ esac"#;
 	p.approve_contract(id, &cid, 1, &approval).await?;
 	let commit = git(&setup.repository(), &["rev-parse", "HEAD"]);
 	let reader = client(&setup.guild.url, "dev-person-bob");
+	let expanded = format!("{}[removed]", "0".repeat(2038));
 	for (case, exit, text) in [
 		("pass", 0, Some("Checked two cases\nBoth passed")),
 		("missing", 0, None),
 		("blank", 0, Some("  \n")),
 		("long", 0, None),
+		("crossing", 0, None),
+		("secret", 0, Some("Checked [removed]")),
+		("expanded", 0, Some(expanded.as_str())),
 		("invalid", 0, None),
 		("fail", 8, Some("One failed")),
 		("timeout", 124, Some("Still checking")),
@@ -5956,7 +5964,8 @@ esac"#;
 		}
 		let graph = p.get_contract_graph(id, &check.root_id).await?;
 		let evidence = json!(graph.nodes[2].evidence);
-		assert_eq!(evidence["passed"], case == "pass", "{case}");
+		let passed = matches!(case, "pass" | "secret" | "expanded");
+		assert_eq!(evidence["passed"], passed, "{case}");
 		assert_eq!(evidence["timed_out"] == true, case == "timeout");
 		assert_eq!(evidence["report"], json!(text));
 		let entries = p.list_contract_history(id, &check.root_id, &PageQuery::default()).await?.items;
@@ -5964,7 +5973,7 @@ esac"#;
 		let briefing = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
 		let goal = &briefing.work_item.goal;
 		assert!(
-			goal.contains("Read this note") && goal.contains(if case == "pass" { "passed." } else { "did not pass." }),
+			goal.contains("Read this note") && goal.contains(if passed { "passed." } else { "did not pass." }),
 			"{goal}"
 		);
 		if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
@@ -5974,5 +5983,47 @@ esac"#;
 		}
 		assert!(p.verify_contract_run(id, &check.root_id).await?.ok);
 	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_session_after_restart_gets_the_same_review_evidence() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+	setup.use_commands("[agents.commands.validate]\nrun = [\"true\"]").await?;
+	let o = &setup.office;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, mut approval) = workflow::reporting(&setup.guild, o).await?;
+	approval.roles.insert("reader".into(), Assignee::Agent(o.agents[1].id.clone()));
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let commit = git(&setup.repository(), &["rev-parse", "HEAD"]);
+	let (check, review) = workflow::to_check(o, &cid, &commit).await?;
+	let worker = o.worker(0);
+	let held = worker.claim_work_item(id, &check.id, &claim(None), &random()).await?;
+	let answer = serde_json::from_value(json!({"result":{"summary":"Checked","output":{"values":{
+		"command":"validate","exit_code":0,"duration_ms":1,"output_sha256":"3".repeat(64),
+		"commit":commit,"report":"Two cases passed"
+	}}}}))?;
+	worker.submit_run(&guild_client::Held::from(&held), &answer, &random()).await?;
+
+	let steps = setup.folder.join("steps.json");
+	fs::write(&steps, json!([["write", "first", "$work.goal"], ["sleep", 600]]).to_string())?;
+	setup.run()?;
+	let first = setup.wait_for_file(&review.id, "first").await?;
+	setup.keeps_sessions().await?;
+	setup.runner.take().unwrap().kill().await?;
+	let goal = fs::read_to_string(first)?;
+	assert!(goal.contains("Report: Two cases passed") && goal.contains("Read this note"), "{goal}");
+	let mut run = setup.kept()?;
+	run["session"] = "gone".into();
+	fs::write(setup.kept_in()?, run.to_string())?;
+	fs::write(&steps, json!([["write", "second", "$work.goal"], ["sleep", 600]]).to_string())?;
+	setup.run()?;
+	let second = setup.wait_for_file(&review.id, "second").await?;
+	assert_eq!(fs::read_to_string(second)?, goal);
+	assert_eq!(setup.runs(&review.id).await?.len(), 1);
 	setup.clean().await
 }

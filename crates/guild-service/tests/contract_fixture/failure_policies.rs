@@ -284,3 +284,41 @@ async fn a_retryable_check_waits_for_a_person_before_the_program_hears_an_answer
 	follows(&o, &root.id).await?;
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_names_the_check_after_three_expired_leases() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	write(&o, &children(&o, &root.id).await?[0]).await?;
+	let check = children(&o, &root.id).await?.remove(1);
+	for attempt in 1..=3 {
+		let held = take(&o.worker(0), &check).await?;
+		let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+		guild
+			.edit_due(("runs", "i.lease"), &format!("{id}/{}", held.run_id), past, |doc| {
+				doc["run"]["lease_expires_at"] = past.to_string().into();
+			})
+			.await?;
+		let item = until("the next attempt or a decision", 90, async || {
+			tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+			let item = p.get_work_item(id, check.id.as_str()).await?;
+			Ok((item.attempts == attempt && item.holds.is_empty()).then_some(item))
+		})
+		.await?;
+		if attempt < 3 {
+			assert_eq!(item.status, Status::Queued);
+			continue;
+		}
+		assert_eq!(item.status, Status::Waiting);
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		let AskBody::Decision { detail, .. } = ask.body else { panic!() };
+		let detail = detail.expect("missing reason for the expired check");
+		for part in ["Check", "runner stopped answering", held.run_id.as_str()] {
+			assert!(detail.contains(part), "{detail}");
+		}
+	}
+	guild.clean().await
+}

@@ -338,6 +338,43 @@ mod tests {
 	use serde_json::json;
 
 	#[test]
+	fn a_repair_with_many_results_names_every_source_within_the_limit() {
+		let id = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
+		let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";
+		let at = "2026-12-22T10:00:00Z";
+		let mut item = serde_json::from_value(json!({
+			"id":id,"key":"TS-190","workspace_id":"wsp_01kd2yq6v8w3x5z7a9b1c2d3e4","revision":1,"title":"Repair",
+			"goal":"Repair the findings","acceptance_criteria":[],"status":"working","holds":[],"priority":"normal",
+			"labels":[],"root_id":id,"depth":1,"blocked_by":[],"originator":member,"created_by":{"type":"member","id":member},
+			"review":{"type":"none"},"resources":[],"limits":{},"attempts":1,"revisions_requested":0,
+			"returns":0,"handoffs":0,"usage":{"input_tokens":0,"output_tokens":0},"created_at":at,"updated_at":at
+		}))
+		.unwrap();
+		let fields = (1..=180)
+			.map(|n| {
+				finding_field(Finding {
+					line: format!("- Review (TS-{n}), by \"reviewer\": not approved."),
+					key: format!("TS-{n}"),
+					text: "一".repeat(500),
+					green: false,
+					reported: false,
+				})
+			})
+			.collect();
+		supplement(&mut item, fields);
+		let goal = &item.goal;
+		let length = goal.chars().count();
+		assert!(length <= MAX, "repair goal has {length} characters");
+		let shown = goal.matches("not approved.").count();
+		assert!(shown > 0 && shown < 180);
+		let last = goal.lines().last().unwrap();
+		assert!(last.contains(&format!("{} fields omitted", 180 - shown)), "{last}");
+		for n in shown + 1..=180 {
+			assert!(last.contains(&format!("TS-{n}")), "{last}");
+		}
+	}
+
+	#[test]
 	fn a_full_page_keeps_each_verdict_and_the_commit() {
 		let id = "wrk_01kd2yq6v8w3x5z7a9b1c2d3e4";
 		let member = "mem_01kd2yq6v8w3x5z7a9b1c2d3e4";

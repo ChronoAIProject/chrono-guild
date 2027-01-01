@@ -249,6 +249,8 @@ if "ask" in found:
 	else:
 		goal = json.dumps(json.loads(goal)["review"][body["round"] - 1]) if "round" in body else body["text"]
 steps = json.loads(goal) if goal[:1] in "[{" else []
+if os.path.exists("../../../steps.json"):
+	steps = json.load(open("../../../steps.json"))
 if isinstance(steps, dict):
 	steps = steps["again" if settings["again"] else "first"]
 while True:
