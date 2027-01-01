@@ -80,8 +80,9 @@ static unsigned emitted, answered;
 static uint32_t log_bytes, log_lines, lines, starts[16];
 static int truncated;
 
-// Serialize only plain JSON data. No getters, toJSON calls, implicit nulls or
-// user callbacks may run while taking a snapshot of a request or final value.
+// Serialize only plain JSON data. No getters, toJSON calls or user callbacks
+// may run while taking a snapshot of a request or final value. An undefined
+// value follows JSON.stringify: a field is left out, a list element is null.
 static char encoded[262144];
 static size_t used, capacity;
 static uint64_t total;
@@ -202,26 +203,27 @@ static int encode(JSValue value, unsigned depth) {
                                    JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK))
             return 0;
     }
-    int ok = 1;
+    int ok = 1, written = 0;
     for (uint32_t i = 0; ok && i < count; ++i) {
-        if (i && !append(",", 1)) {
-            ok = 0;
-            break;
-        }
         JSAtom key = array ? JS_NewAtomUInt32(context, i) : keys[i].atom;
-        if (!array) {
-            JSValue name = JS_AtomToValue(context, key);
-            ok = JS_IsString(name) && quote(name) && append(":", 1);
-            JS_FreeValue(context, name);
-            if (!ok) break;
-        }
         JSPropertyDescriptor desc;
-        if (JS_GetOwnProperty(context, &desc, value, key) == 1) {
-            ok = !(desc.flags & JS_PROP_GETSET) && encode(desc.value, depth + 1);
-            js_free_desc(context, &desc);
-        } else {
-            ok = 0;
+        int found = JS_GetOwnProperty(context, &desc, value, key);
+        int empty = !found || (found == 1 && !(desc.flags & JS_PROP_GETSET) && JS_IsUndefined(desc.value));
+        ok = found >= 0 && (found || array);
+        if (ok && !array) {
+            // A symbol is no field name, whatever its value is.
+            JSValue name = JS_AtomToValue(context, key);
+            ok = JS_IsString(name) &&
+                 (empty || ((!written || append(",", 1)) && quote(name) && append(":", 1)));
+            JS_FreeValue(context, name);
+        } else if (ok) {
+            ok = !written || append(",", 1);
         }
+        if (ok && (array || !empty)) {
+            written = 1;
+            ok = empty ? append("null", 4) : !(desc.flags & JS_PROP_GETSET) && encode(desc.value, depth + 1);
+        }
+        if (found == 1) js_free_desc(context, &desc);
         if (array) JS_FreeAtom(context, key);
     }
     if (keys) JS_FreePropertyEnum(context, keys, count);
@@ -234,7 +236,7 @@ static JSValue log_line(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         begin(LOG, log_bytes - frame.log_len);
         int ok = 1;
         for (int i = 0; ok && i < argc; ++i)
-            ok = (!i || append(" ", 1)) && encode(argv[i], 0);
+            ok = (!i || append(" ", 1)) && encode(JS_IsUndefined(argv[i]) ? JS_NULL : argv[i], 0);
         if (ok && append("\n", 1)) {
             starts[lines++] = frame.log_len;
             memcpy(frame.log + frame.log_len, encoded, used);
