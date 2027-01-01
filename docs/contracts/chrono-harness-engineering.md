@@ -132,7 +132,7 @@ The proofs assume Guild authenticates workers, checks that the approver is a per
 
 ### Move a workspace to version 2
 
-Upgrade every server and runner first. Then enable [`GUILD_REVIEWED_CONTRACTS`](../deployment.md) alongside `GUILD_CONTRACTS`. The reviewed switch defaults to off.
+Upgrade every server and runner before starting any version 2 run. If even one Guild 1.1.0 replica orders a check or review, it allows three attempts instead of two and can pass `prove` on a successful exit without a report. Once every replica supports the workflow and the runners for `prove`, `safe` and `keeps_data` advertise `check_reports`, enable [`GUILD_REVIEWED_CONTRACTS`](../deployment.md) alongside `GUILD_CONTRACTS`. The reviewed switch defaults to off.
 In `listBuiltInContracts`, the entry with key `chrono-harness-engineering-v2` has `replaces` set to `chrono-harness-engineering`.
 Use `createContract` for a new contract or `publishContractVersion` on the existing contract with this body.
 

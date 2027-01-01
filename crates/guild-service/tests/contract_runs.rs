@@ -230,7 +230,7 @@ fn report() -> Submit {
 		"commit":"a".repeat(40),"timed_out":false,"argv_sha256":"4".repeat(64),"output_bytes":11}))
 }
 
-async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
+async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome<AskId> {
 	let id = &office.workspace.id;
 	let query = AskQuery { work_item_id: Some(step.id.clone()), ..Default::default() };
 	let asks = office.person.list_asks(id, &query).await?.items;
@@ -247,7 +247,7 @@ async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome {
 	let node = graph.nodes.iter().find(|n| n.number == link.number).unwrap();
 	let Some(Evidence::Decide { at, .. }) = node.evidence.as_ref() else { panic!("missing decision") };
 	assert_eq!(Some(*at), answered.answered_at);
-	Ok(())
+	Ok(answered.id)
 }
 
 #[tokio::test(flavor = "multi_thread")]
