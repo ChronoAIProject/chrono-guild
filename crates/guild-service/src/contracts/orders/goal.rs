@@ -206,14 +206,31 @@ pub(super) fn result_fields(item: &crate::docs::StoredItem, heading: &str, field
 	}
 }
 
+/// The key in a line with which Guild names a result: `- Review (TS-9), by "…": approved.` or `Accepted plan (TS-1):`.
+/// The names of people and agents come after it and can hold any text.
+fn heading_key(line: &str) -> Option<&str> {
+	let before = match line.strip_prefix("- ") {
+		Some(finding) => {
+			let end = finding.find("), by \"").or_else(|| finding.find("), no worker reported:"))?;
+			&finding[..end]
+		}
+		None => line.strip_prefix("Accepted plan (")?.split_once("):")?.0,
+	};
+	Some(before.rsplit_once('(').map_or(before, |(_, key)| key))
+}
+
 /// `own` names the order itself. `in_goal` holds the key and the source of
 /// each result that the stored goal already names.
 pub(super) fn supplement(goal: &mut String, own: &str, mut fields: Vec<Field>, in_goal: Vec<(String, String)>) {
 	let size = fields.iter().map(Field::size).sum::<usize>();
 	let mut excess = (size + goal.chars().count()).saturating_sub(MAX);
 	trim(&mut fields, &mut excess, true);
+	// Only the last resort of `compose` leaves a goal of exactly this length with this end.
+	let mut cut = goal.ends_with(CUT) && goal.chars().count() == MAX;
 	if excess > 0 {
-		*goal = shorten(goal, goal.chars().count().saturating_sub(excess).max(1024), own);
+		let limit = goal.chars().count().saturating_sub(excess).max(1024);
+		cut |= goal.chars().nth(limit).is_some();
+		*goal = shorten(goal, limit, own);
 	}
 	// Shortening the stored goal can also remove links to checks and reviews.
 	let mut sources = std::collections::BTreeSet::new();
@@ -221,14 +238,11 @@ pub(super) fn supplement(goal: &mut String, own: &str, mut fields: Vec<Field>, i
 	let mut length = goal.chars().count() + fields.iter().map(Field::size).sum::<usize>();
 	let note = 'fit: loop {
 		// A text of a worker never starts a line like this. It is quoted or follows a label.
-		let named = goal.lines().filter(|l| l.starts_with("- ") || l.starts_with("Accepted plan ("));
-		let named: Vec<_> = named.collect();
-		let cut = goal.ends_with(CUT) || goal.ends_with(&format!("… (see {own})"));
+		let named: Vec<_> = goal.lines().filter_map(heading_key).collect();
 		for (key, source) in &in_goal {
-			let key = format!("({key})");
 			// The cut can also take the end of the last result that is still named, and with it where to read it.
-			let clipped = cut && named.last().is_some_and(|l| l.contains(&key)) && !goal.contains(source);
-			if (clipped || !named.iter().any(|l| l.contains(&key))) && sources.insert(source.clone()) {
+			let clipped = cut && named.last() == Some(&key.as_str()) && !goal.contains(source);
+			if (clipped || !named.contains(&key.as_str())) && sources.insert(source.clone()) {
 				length += source.len() + 2;
 				omitted += 1;
 			}
@@ -241,9 +255,10 @@ pub(super) fn supplement(goal: &mut String, own: &str, mut fields: Vec<Field>, i
 			}
 			let Some(field) = fields.pop() else {
 				// At most 200 orders can contribute keys, even if no field fits.
-				let cut = length + note.len() - MAX;
-				*goal = shorten(goal, goal.chars().count() - cut, own);
-				length -= cut;
+				let excess = length + note.len() - MAX;
+				*goal = shorten(goal, goal.chars().count() - excess, own);
+				length -= excess;
+				cut = true;
 				break;
 			};
 			length -= field.size();
@@ -414,7 +429,7 @@ mod tests {
 	#[test]
 	fn a_repair_with_many_results_names_every_source_within_the_limit() {
 		let source = |n| format!("TS-{n}, wrk_{n:026}");
-		let mut goal = format!("Repair the findings. {}\n- Check (TS-181) passed.", "一".repeat(3000));
+		let mut goal = format!("Repair the findings. {}\n- Check (TS-181), by \"checker\": passed.", "一".repeat(3000));
 		let fields = (1..=180)
 			.map(|n| {
 				let finding = Finding {
@@ -462,6 +477,17 @@ mod tests {
 				assert!(goal.contains(&source(n)), "{n} with {lost} lost: {}", goal.lines().last().unwrap());
 			}
 		}
+		// A name that looks like a key hides nothing, and neither does a text that looks like the cut.
+		let odd = format!("\n- Check (TS-3), by \"CI (TS-2)\": passed.\nReport: {}", "r".repeat(MAX));
+		let mut goal = format!("Judge it.{}{odd}", line(1)).chars().take(MAX - CUT.chars().count()).collect::<String>();
+		goal.push_str(CUT);
+		supplement(&mut goal, &own, vec![], (1..=3).map(|n| (format!("TS-{n}"), source(n))).collect());
+		let last = goal.lines().last().unwrap();
+		assert!(last.contains(&source(2)) && last.contains(&source(3)) && !last.contains(&source(1)), "{last}");
+		let whole = format!("Merge it.{} Fine.\n\nBranch:\n> a\n> b{CUT}", line(1));
+		let mut goal = whole.clone();
+		supplement(&mut goal, &own, vec![], vec![("TS-1".into(), source(1))]);
+		assert_eq!(goal, whole);
 		// A goal that was not cut stays as it is.
 		let whole = format!("Judge it.{} Fine.{} Also fine.", line(1), line(2));
 		let mut goal = whole.clone();

@@ -68,12 +68,12 @@ For example, a proof command can save its summary in the empty file supplied by 
 set -u
 code=0
 summary=$(harness prove --check-mistakes 2>&1) || code=$?
-[ -n "$summary" ] || summary="Exit code $code without any output"
+[ -n "$summary" ] || [ "$code" = 0 ] || summary="Exit code $code without any output"
 printf '%s\n' "$summary" | tail -c 2000 | iconv -c -f UTF-8 -t UTF-8 > "$CHECK_REPORT_FILE"
 exit "$code"
 ```
 
-Write the report before you pass on the exit code. Otherwise a failed check reaches the builder, the judge or the person without its reason. The sample keeps the last 2,000 bytes, because the runner [omits a report that is too long](../runner.md#read-a-command-report) or not valid UTF-8.
+Write the report before you pass on the exit code. Otherwise a failed check reaches the builder, the judge or the person without its reason. A check that ends with 0 and says nothing still has no report, so it cannot pass. The sample keeps the last 2,000 bytes, because the runner [omits a report that is too long](../runner.md#read-a-command-report) or not valid UTF-8.
 
 ### Assign the roles
 

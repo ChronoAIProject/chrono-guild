@@ -553,7 +553,7 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// A review was given to somebody, moved or withdrawn. One call can move several reviews of the same run, so the
+	/// A review was given to somebody, moved, withdrawn or answered. One call can move several reviews of the same run, so the
 	/// next one has to see this.
 	pub async fn reviewer_changed(&mut self, doc: &ItemDoc, ask: &Ask) -> Result<(), Fault> {
 		let root = &doc.item.root_id;
@@ -833,6 +833,7 @@ impl Cx<'_> {
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());
 		self.answered(Some(doc), &mut ask, answer).await?;
+		self.reviewer_changed(doc, &ask.ask).await?;
 		match verdict {
 			Verdict::Approve => self.go(doc, Cause::Approve, None).await?,
 			Verdict::RequestChanges => {
