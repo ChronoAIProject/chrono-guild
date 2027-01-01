@@ -276,6 +276,11 @@ fi""")
             ;"""))
         self.refuse(find="123;", replace="*123;")
 
+    def test_edit_cannot_turn_a_macro_into_a_proof(self):
+        path = self.root / KIT.parent / "src/kit.rs"
+        path.write_text(path.read_text().replace("=> x.0 != y.0,", "=> check_proof! { x.0 != y.0 },"))
+        self.refuse(find="check_", replace="")
+
     def test_expected_diagnostic(self):
         self.refuse(expect_output="precondition not satisfied")
 
@@ -304,7 +309,7 @@ fi""")
                 self.assertNotIn("status=passed", done.stdout)
 
     def test_ignored_signals(self):
-        for sig in ("HUP", "INT"):
+        for sig in ("HUP", "INT", "TERM"):
             with self.subTest(sig=sig):
                 self.tool("rustc", f'kill -{sig} "$PROVER"')
                 done = subprocess.run(["sh", "-c", f'trap "" {sig}; export PROVER=$$; exec scripts/prove'],
