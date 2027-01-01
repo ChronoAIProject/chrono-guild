@@ -164,10 +164,11 @@ fn refuse_non_json_and_duplicate_keys_at_both_boundaries() {
 		"Infinity",
 		"9007199254740992",
 		"1n",
-		"[undefined]",
 		"[Symbol()]",
 		"[()=>0]",
-		"Array(3)",
+		"({x:()=>0})",
+		"({x:{y:Symbol()}})",
+		"({[Symbol()]:undefined})",
 		"(()=>{let x={};x.x=x;return x})()",
 		"({get x(){return 1}})",
 		r#""\ud800""#,
@@ -177,6 +178,23 @@ fn refuse_non_json_and_duplicate_keys_at_both_boundaries() {
 	}
 	assert_eq!(Data::new(&json!(u64::MAX)).unwrap_err(), Error::InvalidJson);
 	assert_eq!(run("void 0").unwrap().outcome, Done(data!(null)));
+}
+
+#[test]
+fn undefined_values_follow_json_at_every_boundary() {
+	let value = "{a:undefined,b:1,c:undefined,d:{e:undefined},f:[undefined,2,{g:undefined}],h:[,3],i:undefined}";
+	let plain = data!({"b":1,"d":{},"f":[null,2,{}],"h":[null,3]});
+	assert_eq!(run(&format!("return {value}")).unwrap().outcome, Done(plain.clone()));
+	assert_eq!(run("return Array(3)").unwrap().outcome, Done(data!([null, null, null])));
+	assert_eq!(run(&format!("return await request('a', {value})")).unwrap().outcome, Waiting(vec![req(1, "a", plain)]));
+	let logged = run(&format!("console.log('x', undefined, {value}); return 1")).unwrap();
+	assert_eq!(logged.log, [r#""x" null {"b":1,"d":{},"f":[null,2,{}],"h":[null,3]}"#]);
+	assert_eq!(logged.outcome, Done(data!(1)));
+	// A getter never runs, and a hidden one is not a missing value.
+	assert_eq!(run("return {get a(){return undefined}}").unwrap().outcome, Failed(Fault::InvalidResult));
+	// Holes cost fuel like values. They can't stretch a request past its limit.
+	assert_eq!(run("return Array(4294967295)").unwrap().outcome, Failed(Fault::Steps));
+	assert_eq!(run("return await request('a', {x:Array(100000)})").unwrap().outcome, Failed(Fault::InvalidRequest));
 }
 
 #[test]
@@ -419,7 +437,7 @@ fn a_full_answer_and_four_mebibytes_of_successes_and_rejections() {
 	for n in [1, 4] {
 		let r = ENGINE.replay(&p, &data!(n), &h[..2 * n], Limits::CODE).unwrap();
 		assert_eq!(r.outcome, Done(data!(n * ((1 << 20) - 2))));
-		assert_eq!(r.steps, if n == 1 { 36_950_919 } else { 135_147_288 });
+		assert_eq!(r.steps, if n == 1 { 36_950_921 } else { 135_147_293 });
 	}
 	h.extend([ask(5, "x", data!(0)), ok(5, 1)]);
 	assert_eq!(replay(&p, &h).unwrap_err(), Error::TotalAnswerSize);
@@ -484,11 +502,11 @@ fn instances_never_share_globals_jobs_or_buffers() {
 #[test]
 fn code_fixtures_and_the_shared_meter() {
 	for (p, input, h, value, steps) in [
-		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_230_620),
-		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_178_415),
-		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_630_948),
-		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_592_342),
-		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_885_382),
+		(js("return (async()=>1+2)()"), data!(null), vec![], data!(3), 4_230_621),
+		(ts("const x: number = 3; return x"), data!(null), vec![], data!(3), 4_178_416),
+		(js(REVERSE), data!(null), history(), data!([40, 30]), 4_631_199),
+		(js(SEQUENTIAL), data!(10), sequential(10), data!(10), 4_592_353),
+		(js(SEQUENTIAL), data!(50), sequential(50), data!(50), 5_885_433),
 	] {
 		let r = ENGINE.replay(&p, &input, &h, Limits::CODE).unwrap();
 		println!("fixture {:?} {} entries {} fuel", p.language, h.len(), r.steps);
