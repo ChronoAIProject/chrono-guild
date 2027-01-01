@@ -272,8 +272,10 @@ Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 
-Write `// promise` at column one. The builder ignores promise lines inside block comments,
-including nested comments. For a reviewed property supply only its id. This example shows the proof signature.
+Write `// promise` at column one. When reading promises, the builder skips one byte order mark
+at the start of the Rust file and ignores trailing whitespace. The source hash still covers both.
+The builder ignores promise lines inside block comments, including nested comments.
+For a reviewed property supply only its id. This example shows the proof signature.
 See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
 
 ```rust

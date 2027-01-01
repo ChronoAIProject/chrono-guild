@@ -128,13 +128,16 @@ fn promises(text: &str) -> Result<Vec<Promise>> {
 	profile_promises(text, false)
 }
 
-fn promise_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+fn promise_lines(text: &str) -> impl Iterator<Item = (usize, &str, &str)> {
+	let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 	let mut depth = 0;
 	text.lines().enumerate().filter_map(move |(i, line)| {
 		if depth == 0
 			&& let Some(claim) = line.strip_prefix("// promise ")
 		{
-			return Some((i + 1, claim));
+			let claim = claim.trim_end();
+			let (id, supplied) = claim.split_once(' ').unwrap_or((claim, ""));
+			return Some((i + 1, id, supplied));
 		}
 		let mut bytes = line.bytes().peekable();
 		while let Some(c) = bytes.next() {
@@ -152,8 +155,7 @@ fn promise_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 
 fn profile_promises(text: &str, reviewed: bool) -> Result<Vec<Promise>> {
 	let mut promises = Vec::<Promise>::new();
-	for (line, claim) in promise_lines(text) {
-		let (id, supplied) = claim.trim_end().split_once(' ').unwrap_or((claim.trim_end(), ""));
+	for (line, id, supplied) in promise_lines(text) {
 		let description = match profile_sentence(id, reviewed) {
 			Some(text) if supplied.is_empty() => text,
 			Some(_) => return Err(problem(PROGRAM, line, 1, "use only the id for a library promise")),

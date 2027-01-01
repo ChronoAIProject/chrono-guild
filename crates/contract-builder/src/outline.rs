@@ -418,9 +418,7 @@ pub fn source_problem(pair: &Source, names: &crate::syntax::Functions, generated
 	};
 	if let Some(id) = promise {
 		let message = format!("Promise {id} failed. {}", p.text);
-		let marker = crate::promise_lines(&pair.rust)
-			.find(|(_, claim)| claim.split_ascii_whitespace().next() == Some(id))
-			.map(|(line, _)| line);
+		let marker = crate::promise_lines(&pair.rust).find_map(|(line, name, _)| (name == id).then_some(line));
 		return match marker.or_else(|| names.proofs.get(id).copied()) {
 			Some(line) => problem(PROGRAM, line, 1, message),
 			None => problem(OUTLINE, 1, 1, message),
