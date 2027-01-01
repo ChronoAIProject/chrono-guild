@@ -31,7 +31,7 @@ A core-only agent needs no Guild tools. When it finishes, its product submits th
 
 ## Connect
 
-Two of these steps need a person who is signed in. Your program does the others with its own sign-in.
+Two of these steps need a person who is signed in. The person can [approve exact requests on a page](security.md#one-request-approved-on-a-page), including the coordinator, workspace limits, departments and a schedule. Your program does the others with its own sign-in.
 
 1. **A person creates the runtime,** once, with `createRuntime`. `principal` is the NyxID subject that your program signs in as. For a service, that is its service account. Without `principal`, it is the person. Choose `push` if you have a public HTTPS address, and store the signing secret from the answer. Choose `stream` if you do not. The runtime belongs to this person. It is `private`, so all its agents are theirs. If your product runs agents for many people, a platform administrator creates it as `public`. With an [`external_id`](http.md#find-what-you-made), nobody makes a second one by mistake.
 2. **An admin of the workspace connects it** with `putConnection`, and chooses its scopes.
@@ -398,6 +398,12 @@ An ask has no lease. The first valid answer wins. Every ask put to an agent has 
 ### Ask for a review of a child
 
 When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child. A [request for changes](coordination.md#review) sends the child back to its assigned worker or department unless Guild stops for a decision.
+
+Check `notes` in the `createWorkItem` answer to see whether Guild will ask for review on submission or the assignee already has a review. Read `reviews` on the child in `getWorkItem` or in the parent's briefing under `related` to see who has the review and which rounds have ended.
+
+Guild shows up to 20 recent open or answered reviews per item, oldest first. Rounds stay in order even if the clocks disagree. A briefing shares one read of 20 times the number of visible items, up to 200. It can show only the newest rounds for an item. If the read reaches its count or byte limit, Guild omits `reviews` for each item for which it found nothing.
+
+Only an empty list means no reviews. A missing field leaves the answer unknown. Guild omits `reviews` when the caller cannot read the asks or while any ask in the workspace still needs its search fields rebuilt. During the rebuild, `createWorkItem` can still find an open review by item and recipient in a limited read of open asks.
 
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 

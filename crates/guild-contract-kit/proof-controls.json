@@ -1,0 +1,65 @@
+{
+	"schema": "openchrono-backend-gates/v1",
+	"proof_controls": [
+		{
+			"id": "opens",
+			"source": "src/kit.rs",
+			"root": "src/lib.rs",
+			"function": "opens",
+			"find": "=> x.0 != y.0,",
+			"replace": "=> x.0 == y.0,",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		},
+		{
+			"id": "try_round",
+			"source": "src/kit.rs",
+			"root": "src/lib.rs",
+			"function": "try_round",
+			"find": "used: r.used + 1, ..r",
+			"replace": "used: r.used + 0, ..r",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		},
+		{
+			"id": "optional_order",
+			"source": "src/state.rs",
+			"root": "src/lib.rs",
+			"function": "optional_order",
+			"find": "if n == 0 { None }",
+			"replace": "if n == 1 { None }",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		},
+		{
+			"id": "is_pending",
+			"source": "src/trace.rs",
+			"root": "src/lib.rs",
+			"function": "is_pending",
+			"find": "if events[i].order.0 == q.0 {\n\t\t\treturn false;",
+			"replace": "if events[i].order.0 == q.0 {\n\t\t\treturn true;",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		},
+		{
+			"id": "identifies",
+			"source": "src/validate.rs",
+			"root": "src/lib.rs",
+			"function": "identifies",
+			"find": "id.by.0 == by.0 && id.member",
+			"replace": "id.by.0 == by.0 && !id.member",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		},
+		{
+			"id": "read_id",
+			"source": "src/wire.rs",
+			"root": "src/lib.rs",
+			"function": "read_id",
+			"find": "if x == 0",
+			"replace": "if x == 1",
+			"expect_output": "postcondition not satisfied",
+			"extra_args": ["--crate-name", "guild_contract_kit", "--edition", "2024"]
+		}
+	]
+}

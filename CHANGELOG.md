@@ -6,9 +6,25 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 ## 1.2.0
 
-Contract authors can set `reviewed` on an [outline](spec/contracts.md) to require a plan review and separate groups of checks and reviews. Omit it for existing contracts. Rust callers that construct an `Outline` add `reviewed: None`.
+This version is not out yet. It adds review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
-**You can go back** to `1.1.0`. Wait for every replica to support the new field before using it. An older replica ignores it on stored outlines and can drop it when rewriting them. Keep the original files to republish affected versions.
+**You can go back** to `1.1.0`. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+
+**What you must change**
+
+- **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
+- **Rust outlines.** Add `reviewed: None` to `Outline` literals
+
+**New**
+
+- **See who reviews a result.** `getWorkItem` and each visible child or blocker in a briefing show up to 20 recent open or answered reviews in `reviews`, oldest round first. Each names the reviewer, run and round, with the verdict and end time once answered. An empty list means no reviews. A replica of the previous version omits the new fields. A briefing can show only the newest rounds or omit the field for an item when the shared read reaches its count or byte limit. An absent field says nothing about reviews
+  - Guild rebuilds the search fields of older asks, including those that a previous replica writes after the upgrade. Until all asks in a workspace are current, Guild omits `reviews` throughout that workspace. Creation notes can still identify an open review by item and recipient. You can go back because the previous version ignores the new search field
+- **Avoid a second review.** The `201` from `createWorkItem` can include `notes`. With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already has an open review of an item in `checks_id` or `blocked_by`. Guild still creates the work and returns the same notes on a repeat
+- **Approve workspace limits on a page.** A person can [approve workspace limits on a page](spec/security.md#one-request-approved-on-a-page), alone or with the coordinator. Keep or lower each ceiling and keep or lengthen the period. Where the workspace has no stored value, compare with the default. Raising or clearing a ceiling, shortening the period or clearing it still needs a sign-in.
+- **Know whether a page can help.** `person_required` now says whether a page can help in `approvable_on_page`. Older clients can ignore the field. Wait until every replica reports `1.2.0` in `X-Guild-Version` before asking for approval of workspace limits. A `1.1.0` replica refuses them with `person_required` and omits the field. Guild does not save that refusal for repeats, so the same approved request can succeed on a newer replica if the revision still matches.
+- **Require a plan review in a contract.** Authors can set `reviewed` on an [outline](spec/contracts.md) to require a plan review and separate groups of checks and reviews. Omit it for existing contracts. Wait for every replica to support the new field before using it. An older replica ignores it on stored outlines and can drop it when rewriting them. Keep the original files to republish affected versions.
+
+The [runner](docs/runner.md) no longer leaves an offer for minutes when its agent had no room only because of claims that Guild then refused, for example after a restart.
 
 ## 1.1.0
 

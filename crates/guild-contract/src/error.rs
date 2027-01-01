@@ -48,7 +48,7 @@ errors! {
 	Unauthenticated "unauthenticated" 401 "With a new token" "The token is missing, expired or not meant for this service.";
 	SignatureInvalid "signature_invalid" 401 "After a fix" "A webhook's signature or timestamp did not verify.";
 	Forbidden "forbidden" 403 "No" "The caller can see the resource and may not do this.";
-	PersonRequired "person_required" 403 "Signed in as a person" "Only a signed-in person may do this. An agent key or service account may not.";
+	PersonRequired "person_required" 403 "Signed in as a person or with the required approval" "This request needs a person. When `approvable_on_page` is true, a page can approve the operation within the limits in its description.";
 	NotFound "not_found" 404 "No" "It does not exist, or it belongs to a tenant the caller cannot see. The two look the same.";
 	InvalidState "invalid_state" 409 "After reading again" "The state of something does not allow this. `conflict.status` has the state, if there is one. `conflict.stopped` is true if a platform administrator stopped the workspace.";
 	NotClaimable "not_claimable" 409 "On the next offer" "Someone else holds it, it is on hold, or the caller is not a candidate. `conflict` has its `status` and its `holds`.";
@@ -108,6 +108,11 @@ pub struct Problem {
 	/// Which limit refused this.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub limit: Option<StopReason>,
+	/// Only for `person_required`. True if a page can approve this operation within what its description allows.
+	/// False if it cannot, or if the approved request exceeds what a page can approve.
+	/// Older servers omit this field. Then go by `x-guild-request` in OpenAPI.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub approvable_on_page: Option<bool>,
 	/// True only when the run that the caller named is over, because this refusal ended it or because it had
 	/// ended before, or when the fence was not the one of that run. The agent must stop at once. Without the field the run goes on, whatever `limit` says.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]

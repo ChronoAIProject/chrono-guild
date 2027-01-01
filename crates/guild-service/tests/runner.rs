@@ -1,6 +1,8 @@
 //! `guild-runner` against a real Guild, with stand-ins for Codex and Claude Code.
 
 mod support;
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -1111,16 +1113,12 @@ async fn commands_remove_a_checkout_that_finishes_during_shutdown() -> Outcome {
 run = ["sh", "-c", 'touch "$OUTPUT/ran"']"#,
 	)
 	.await?;
-	let wrapper = setup.folder.join("git");
-	let script = r#"#!/bin/sh
-PATH=$ORIGINAL_PATH
+	let script = r#"PATH=$ORIGINAL_PATH
 case " $* " in
   *" worktree add "*) touch "$OUTPUT/adding"; sleep 2 ;;
 esac
-exec git "$@"
-"#;
-	fs::write(&wrapper, script)?;
-	fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+exec git "$@""#;
+	test_script::write(&setup.folder.join("git"), script, 0o755)?;
 	let path = std::env::var("PATH")?;
 	setup.environment.extend([("PATH", format!("{}:{path}", setup.folder.display())), ("ORIGINAL_PATH", path)]);
 	setup.again(|s| s).await?;
@@ -2912,6 +2910,47 @@ async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
 	let keys = busy.trouble().keys.clone();
 	assert!(keys.len() == 3 && keys.iter().all(|key| *key == keys[0]), "{keys:?}");
 	setup.clean().await
+}
+
+/// The first claim is refused late, after this many other offers came. The last one is still wanted, and it does not
+/// wait until Guild repeats it.
+async fn takes_the_last_offer_after(gone: usize) -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 1")).await?;
+	// The other agent shows that the runner listens. The end of its work looks only for its own offers.
+	setup.ends_in_one_run(&setup.give(1, json!([["last", "Ready"]])).await?.id, "Ready").await?;
+	setup.line.hold(Stall::Everything);
+	let mut refused = vec![setup.give(0, json!([["last", "Never"]])).await?];
+	setup.line.hold(Stall::With(format!("{}/claim HTTP", refused[0].id).leak().as_bytes()));
+	for _ in 1..gone {
+		refused.push(setup.give(0, json!([["last", "Never"]])).await?);
+	}
+	let missed = setup.give(0, json!([["last", "Not forgotten"]])).await?;
+	// Events come in order. When the other agent has done this, the runner knows of the offers before it.
+	let later = setup.give(1, json!([["last", "Later"]])).await?;
+	setup.ends_in_one_run(&later.id, "Later").await?;
+	assert_eq!(setup.read(&missed.id).await?.status, Status::Queued);
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	for item in &refused {
+		setup.office.person.close_work_item(&setup.office.workspace.id, &item.id, &close, &random()).await?;
+	}
+	setup.line.hold(Stall::Nothing);
+	setup.ends_in_one_run(&missed.id, "Not forgotten").await?;
+	for item in &refused {
+		assert!(setup.runs(&item.id).await?.is_empty());
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_without_room_is_taken_when_a_claim_is_refused() -> Outcome {
+	takes_the_last_offer_after(1).await
+}
+
+/// More than the runner keeps in its own list.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_after_very_many_without_room_is_taken_too() -> Outcome {
+	takes_the_last_offer_after(52).await
 }
 
 /// The runner asks for most of a minute and then tells the agent that nobody knows whether it worked. The agent
@@ -4848,8 +4887,8 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 fn before_program(setup: &Setup, script: &str) -> Outcome {
 	let path = setup.folder.join("agent.sh");
 	fs::rename(&path, setup.folder.join("working.sh"))?;
-	fs::write(&path, format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"\n"))?;
-	fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+	let body = format!("here=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"");
+	test_script::write(&path, &body, 0o700)?;
 	Ok(())
 }
 

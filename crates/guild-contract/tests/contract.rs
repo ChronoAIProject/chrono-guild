@@ -6,7 +6,7 @@ use guild_contract::{
 	confirmation::ConfirmedBy,
 	contracts::*,
 	erasure::{ErasureNeed, ErasureState},
-	error::ErrorCode,
+	error::{ErrorCode, Problem as HttpProblem},
 	event::{ActorType, AskKind, CORE_EVENTS, ContractChanged, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
@@ -199,6 +199,19 @@ fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 	check(&schema, &value, std::any::type_name::<T>());
 	let parsed: T = serde_json::from_value(value.clone()).unwrap();
 	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+}
+
+#[test]
+fn person_required_reads_old_answers_and_preserves_the_page_hint() {
+	let mut problem = json!({
+		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",
+		"code":"person_required", "request_id":"one"
+	});
+	wire::<HttpProblem>(problem.clone());
+	for allowed in [false, true] {
+		problem["approvable_on_page"] = json!(allowed);
+		wire::<HttpProblem>(problem.clone());
+	}
 }
 
 const CONTRACT: &str = "ctr_01kd2yq6v8w3x5z7a9b1c2d3e4";
@@ -488,6 +501,25 @@ fn work_items_and_questions_keep_their_old_shape() {
 	item.as_object_mut().unwrap().remove("contract");
 	item["step"] = json!({"run_item_id":ITEM,"number":1,"kind":"work","name":"Write","role":"writer"});
 	wire::<WorkItem>(item);
+}
+
+#[test]
+fn reviews_and_notes_allow_older_and_newer_answers() {
+	let schema = schema_for!(WorkItem).to_value();
+	let mut item = sample(&schema, &schema, false);
+	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
+	let old: WorkItem = serde_json::from_value(item.clone()).unwrap();
+	assert!(json!(old).get("reviews").is_none() && json!(old).get("notes").is_none());
+	wire::<RelatedResult>(related.clone());
+	let reviews = json!([{"kind":"future","since":AT,"open":true}]);
+	item["reviews"] = reviews.clone();
+	related["reviews"] = reviews;
+	item["notes"] = json!([{"code":"future","detail":"Check this."}]);
+	let item: WorkItem = serde_json::from_value(item).unwrap();
+	let related: RelatedResult = serde_json::from_value(related).unwrap();
+	assert_eq!(json!(item)["reviews"][0]["kind"], "unknown");
+	assert_eq!(json!(item)["notes"][0]["code"], "unknown");
+	assert_eq!(json!(related)["reviews"][0]["kind"], "unknown");
 }
 
 #[test]
@@ -878,7 +910,7 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
-		BlockerFailed OnFailure
+		BlockerFailed OnFailure ReviewKind NoteCode
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState

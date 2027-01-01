@@ -53,6 +53,7 @@ pub struct Refusal {
 	pub errors: Vec<FieldError>,
 	pub conflict: Option<Conflict>,
 	pub limit: Option<StopReason>,
+	pub approvable_on_page: Option<bool>,
 	pub run_ended: bool,
 }
 
@@ -98,6 +99,7 @@ impl Fault {
 			errors: vec![error],
 			conflict: None,
 			limit: None,
+			approvable_on_page: None,
 			run_ended: false,
 		}))
 	}
@@ -111,6 +113,7 @@ pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
 		errors: vec![],
 		conflict: None,
 		limit: None,
+		approvable_on_page: None,
 		run_ended,
 	}))
 }
@@ -174,6 +177,7 @@ impl Refusal {
 			current: self.conflict.as_ref().map(|conflict| as_in_the_drafts(code, conflict)),
 			conflict: self.conflict,
 			limit: self.limit,
+			approvable_on_page: self.approvable_on_page,
 			run_ended: self.run_ended,
 		}
 	}

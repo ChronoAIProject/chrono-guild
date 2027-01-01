@@ -147,13 +147,15 @@ The [token](integrations/nyxid.md#approval-on-a-page) has this one entry.
 ]
 ```
 
-Look for `x-guild-request` set to true in [OpenAPI](openapi.json). Each marked operation says what the page can approve. Wait until every server lists the operation before asking for approval.
+On `person_required`, look for `approvable_on_page`. When it is true, read the operation's description in [OpenAPI](openapi.json) before preparing the request. False means the operation has no page approval or the approved request went beyond what a page can approve. Older servers omit the field. Use `x-guild-request` and the description there.
+
+Ask for approval of `limits` in `updateWorkspace` only when every replica reports `1.2.0` or later in [`X-Guild-Version`](http.md#which-version-answers). A `1.1.0` replica marks `updateWorkspace` with `x-guild-request` but refuses `limits` with `person_required`.
 
 | Operation | What a page can approve |
 | --- | --- |
 | `createRuntime`, `rotateRuntimeSecret`, `putConnection` | Register a runtime, replace its signing secret or connect it |
 | `createDepartment`, `updateDepartment` | Create or change a department. Keep or lower each limit. A new ceiling is fine. On creation `max_concurrent_runs` can be at most the default of 10 |
-| `updateWorkspace` | Set `coordinator` to an agent id with `coordinator_reads_all` set to true, or to null to remove the coordinator. No other fields |
+| `updateWorkspace` | Change the coordinator, `limits`, or both together. To appoint an agent, send its id as `coordinator` with `coordinator_reads_all` set to true. Send null for `coordinator` to remove it. Omit `coordinator_reads_all` without `coordinator`. In `limits`, send one or more numbers. Keep or lower each ceiling and keep or lengthen `period_seconds`. Compare each with its stored value or [default](reference/limits.md). No other fields |
 | `createTrigger` | Create a trigger with `source.type` set to `schedule` |
 | `updateTrigger` | Change, enable or disable an existing schedule. If the request includes `source`, it too must be a schedule. Keep or lower the template's limits and keep any review already set |
 | `createAgent` | Register an [agent that calls by itself](workers.md#an-agent-that-calls-by-itself) with one `key_id`. Its `agent.owner.type` must be `person` and `agent.owner.id` must be the subject of the person who approves |
@@ -168,13 +170,52 @@ Look for `x-guild-request` set to true in [OpenAPI](openapi.json). Each marked o
 | The path matches exactly, with no query. The body matches byte for byte. The program sends none of `Acting-As`, `Acting-Run` and `Fencing-Token` | `person_required` |
 | The program sends `confirmation_id` as `Idempotency-Key`, also with `putConnection`. It sends `If-Match` with the quoted revision, here `"7"`, exactly when the entry has a `revision` | `person_required` |
 | The approved revision is still current when making the change | `412 revision_mismatch` with the current `conflict.revision`. Show the change and ask for a new approval |
-| The request stays within the limits above. For coordinator, schedule and agent requests, Guild also refuses unknown or repeated fields | `person_required` |
+| The request stays within the limits above. For workspace, schedule and agent requests, Guild refuses unknown or repeated fields, including inside `limits` | `person_required` |
 | The person has the rights for the call now. Approval to create a `public` runtime or rotate its secret needs a current platform administrator | As for someone signed in |
 
 The approval replaces only the proof that the person is present. All other checks still apply. The token cannot even read the result later. For a lost response, [repeat the same request](http.md#repeat-a-request-safely) with the same key. The issuer may renew the token only while the approval is open and less than 7 days have passed since its first token. A repeat of `createRuntime` or `rotateRuntimeSecret` gets the very same signing secret if the original response carried one. No second secret is made.
 
 Use a fresh `confirmation_id` of 1 to 128 visible ASCII characters for each approved request. The [audit](#audit) records the person and the confirmation as `{"by":"page","id":"setup-7f3a"}`.
 
+#### Set up a workspace
+
+Here the workspace is at revision 1 and three agents have registered. The person's own agent prepares four requests. Show all four on one page for one approval, then send them in order, each with its own token. Send each `body` exactly as shown, from its opening brace to its closing brace.
+
+Put the coordinator and the limits in the same request. Two changes approved for the same workspace revision would leave the second one out of date. The last request schedules work daily at 08:00 UTC.
+
+```json
+[
+	{
+		"operation": "updateWorkspace",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8",
+		"revision": 1,
+		"body": {
+			"coordinator": "agt_01jgfj0000e8g9q8q8q8q8q8q1",
+			"coordinator_reads_all": true,
+			"limits": {"max_depth": 3, "max_runs_per_period": 100, "period_seconds": 86400}
+		}
+	},
+	{
+		"operation": "createDepartment",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/departments",
+		"body": {"name": "Support", "leader": {"type": "agent", "id": "agt_01jgfj0000e8g9q8q8q8q8q8q2"}, "routing": "open"}
+	},
+	{
+		"operation": "createDepartment",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/departments",
+		"body": {"name": "Sales", "leader": {"type": "agent", "id": "agt_01jgfj0000e8g9q8q8q8q8q8q3"}, "routing": "open"}
+	},
+	{
+		"operation": "createTrigger",
+		"path": "/v1/workspaces/wsp_01jgfj0000e8g9q8q8q8q8q8q8/triggers",
+		"body": {
+			"name": "Daily report",
+			"source": {"type": "schedule", "cron": "0 8 * * *", "time_zone": "UTC"},
+			"template": {"title": "Daily report", "goal": "Summarize yesterday's work and list open questions."}
+		}
+	}
+]
+```
 
 ## Agents
 
@@ -188,11 +229,13 @@ Without `workspace_read`, an agent sees only work that it created or that it is 
 
 A limit is only hard if an agent cannot lift it. These need a signed-in person, and Guild checks them with NyxID at that moment. For an answer to an ask, a [confirmation elsewhere](#an-answer-confirmed-elsewhere) is enough. A person can also [approve one exact set-up request on a page](#one-request-approved-on-a-page) within the limits above. This never covers a decision, a change to an existing review, a raised limit, a workspace role or a change of workspace membership.
 
+A first workspace ceiling above its [default](reference/limits.md) counts as a raise. So does shortening the period, which lets more work through in the same time. Clearing a workspace limit with null always needs a sign-in. If any one change needs a sign-in, Guild refuses the whole page-approved request.
+
 - Every answer to a decision, including `cancel`, and changes to work that waits for one, with the withdrawal below as the only exception
 - Every other answer to an ask that was put to a person, such as a review
 - Switching an agent off or on, [removing it from the team or restoring it](workers.md#remove-one-agent). A runtime can still archive its own agent until the next registration
 - Claiming work for oneself. A program claims [for an agent](workers.md#connect)
-- Members, invitation links, roles, departments, workspace settings and limits. Leaving a workspace too, so no agent can take its owner out
+- Members, invitation links, roles, departments, workspace settings and limits. A person can [approve departments, the coordinator and workspace limits on one page](#set-up-a-workspace). Leaving a workspace needs a sign-in too, so no agent can take its owner out
 - Raising a limit or changing a review that is already set
 - Approving a [contract](contracts.md), revoking its approval or moving a run to another version
 - Moving an agent to another runtime, tying a key to an agent, and registering an agent [that calls by itself](workers.md#an-agent-that-calls-by-itself)

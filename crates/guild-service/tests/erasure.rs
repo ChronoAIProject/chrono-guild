@@ -735,7 +735,10 @@ async fn their_text_goes_when_asked_and_no_other_text() -> Outcome {
 		"work_items/assignee/role",
 		"work_items/creator_ref",
 		"work_items/key",
+		"work_items/notes/detail",
+		"work_items/notes/review/reviewer/role",
 		"work_items/review/role",
+		"work_items/reviews/reviewer/role",
 		// The run fixture checks the removal of step names and closed questions in contract_runs.rs.
 		"work_items/step/name",
 	];
@@ -969,6 +972,7 @@ async fn what_changes_during_an_erasure_stays() -> Outcome {
 	guild.add().await?;
 
 	let root = person(&guild, "root");
+	let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
 	line.hold(Stall::With(SEARCH_ASKS));
 	let wanted = CreateErasure { erase_text: true, ..erase(&office, "alice") };
 	let begun = root.create_erasure(&wanted, &random()).await?.id;
@@ -981,7 +985,6 @@ async fn what_changes_during_an_erasure_stays() -> Outcome {
 	})
 	.await?;
 	let his = UpdateWorkItem { goal: Some(said(OTHERS, "goal")), ..Default::default() };
-	let revision = bob.get_work_item(id, item.id.as_str()).await?.revision;
 	bob.update_work_item(id, &item.id, revision, &his, &random()).await?;
 	line.hold(Stall::Nothing);
 	looked(&guild).await?;
