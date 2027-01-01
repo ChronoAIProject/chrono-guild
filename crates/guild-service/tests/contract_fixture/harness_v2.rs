@@ -805,6 +805,28 @@ async fn every_red_check_and_a_missing_proof_report_require_a_new_round() -> Out
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_approver_can_read_the_change_and_request_a_repair() -> Outcome {
+	let (guild, o) = with_agents(2, 4).await?;
+	let (cid, mut approval) = create(&o).await?;
+	approval.roles.insert("reader".into(), approval.roles["approver"].clone());
+	o.person.approve_contract(&o.workspace.id, &cid, 1, &approval).await?;
+	let run = Run::start(&o, &cid, true).await?;
+	run.green(&run.proposed(&"a".repeat(40)).await?).await?;
+	let [reader, breaker] = run.open([7, 8]).await?;
+	run.send(&reader, verdict(&reader, false)).await?;
+	run.open([8]).await?;
+	run.green(&[breaker]).await?;
+	let [repair] = run.open([9]).await?;
+	assert!(repair.goal.contains("Finding 7"), "{}", repair.goal);
+	let fixed = "b".repeat(40);
+	run.reviewed(&run.build(9, &fixed).await?).await?;
+	choose(&o, &run.open([11]).await?[0], "Yes").await?;
+	let merged = "c".repeat(40);
+	run.done(&run.merge(&fixed, &merged).await?, &merged).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reviewers_confirm_their_own_findings_on_the_new_commit_only() -> Outcome {
 	let (guild, o, cid) = ready().await?;
 	let (id, p) = (&o.workspace.id, &o.person);
@@ -927,6 +949,7 @@ async fn safety_needs_a_decision_for_exactly_this_commit() -> Outcome {
 async fn each_negative_trial_repeats_the_entire_path_including_the_vote() -> Outcome {
 	let (guild, o, cid) = ready().await?;
 	let run = Run::start(&o, &cid, true).await?;
+	let mut previous = None;
 	for round in 0..4 {
 		let commit = format!("{:040x}", round * 2);
 		let merged = format!("{:040x}", round * 2 + 1);
@@ -935,6 +958,15 @@ async fn each_negative_trial_repeats_the_entire_path_including_the_vote() -> Out
 		let [question] = run.open([11]).await?;
 		assert!(question.goal.contains(&commit));
 		assert_eq!(question.input.as_ref().unwrap()["commit"], commit);
+		let (id, p) = (&o.workspace.id, &o.person);
+		if let Some(earlier) = previous {
+			let yes = AnswerAsk { answer: Answer::Question { text: "Yes".into(), note: None }, usage: None };
+			let err = p.answer_ask(id, &earlier, &yes, &random()).await.unwrap_err();
+			assert_eq!(err.code(), Some(ErrorCode::AlreadyAnswered));
+			assert_eq!(run.open([11]).await?[0].id, question.id);
+		}
+		let query = AskQuery { work_item_id: Some(question.id.clone()), ..Default::default() };
+		previous = Some(p.list_asks(id, &query).await?.items.remove(0).id);
 		choose(&o, &question, "Yes").await?;
 		let trial = run.merge(&commit, &merged).await?;
 		match round {
