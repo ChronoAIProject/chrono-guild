@@ -17,8 +17,12 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 #[cfg(target_os = "linux")]
 fn main() -> Result<()> {
 	use rustix::process::{DumpableBehavior, set_dumpable_behavior};
-	set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
 	let command = std::env::args().nth(1).ok_or("expected serve, trial or measure")?;
+	if command == "judge" {
+		// Prefer killing the build over PID 1. Disabling dumps can make this file root-owned.
+		let _ = std::fs::write("/proc/self/oom_score_adj", "900");
+	}
+	set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
 	if command == "check-filter" {
 		return isolation::restrict();
 	}

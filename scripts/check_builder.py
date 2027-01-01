@@ -129,9 +129,9 @@ class Service:
 
 
 @contextlib.contextmanager
-def serve(image, folder):
+def serve(image, folder, options=OPTIONS):
     env = dict(os.environ, BUILDER_KEY=(folder / "server.key").read_text())
-    container = docker("run", "-d", *OPTIONS, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::9090",
+    container = docker("run", "-d", *options, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::9090",
                        "-v", f"{folder}/ca.pem:/certs/ca.pem:ro", "-v", f"{folder}/server.pem:/certs/server.pem:ro",
                        "-e", "BUILDER_KEY", image, "serve", env=env)
     try:
@@ -241,17 +241,11 @@ USER 65532:65532
     try:
         with serve(test, folder) as service:
             faults(service)
-        pair = folder / "pair"
-        pair.mkdir(mode=0o755)
-        for name in ("outline.json", "contract.rs"):
-            (pair / name).write_bytes((SMALL / name).read_bytes())
-        with (pair / "contract.rs").open("a") as source:
-            source.write("\n// memory\n")
         small = ["768m" if s == "3g" else s for s in OPTIONS]
-        result = docker("run", "--rm", "--network", "none", *small, "--memory-swap", "768m",
-                        "-v", f"{pair}:/input:ro", test, "trial")
-        assert json.loads(result)["outcome"] == "too_much_memory", result
-        print("kernel memory kill reported as too_much_memory")
+        with serve(test, folder, [*small, "--memory-swap", "768m"]) as service:
+            service.build((SMALL / "contract.rs").read_text() + "\n// memory\n", "too_much_memory", SMALL)
+            assert service.get("/ready")[0] == 200 and service.clean()
+            print("kernel memory kill reported as too_much_memory, service still ready")
     finally:
         docker("image", "rm", test)
 

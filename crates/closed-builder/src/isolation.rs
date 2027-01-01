@@ -79,7 +79,6 @@ pub fn restrict() -> Result<()> {
 		let value = Some(process::getrlimit(resource).maximum.unwrap_or(limit).min(limit));
 		process::setrlimit(resource, Rlimit { current: value, maximum: value })?;
 	}
-	let _ = fs::write("/proc/self/oom_score_adj", "900");
 	filter().map_err(|e| format!("cannot install seccomp filter: {e}").into())
 }
 
