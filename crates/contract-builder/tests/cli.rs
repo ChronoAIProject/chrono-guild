@@ -72,3 +72,38 @@ fn diagnostics_keep_excerpts_on_one_line() {
 	assert!(!text.contains("##[") && !text.contains('\n'));
 	assert!(text.strip_prefix("unknown field ").unwrap().chars().count() <= 80);
 }
+
+#[cfg(unix)]
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_failed_generated_table_points_to_its_outline_row() {
+	let temp = tempfile::tempdir().unwrap();
+	let shim = temp.path().join("verifier");
+	test_script::write(
+		&shim,
+		r#"
+if [ "$1" != "--version" ]; then
+    sed 's/s.0 == 2 \&\& kind/s.0 == missing_step \&\& kind/' outline.rs > changed
+    mv changed outline.rs
+fi
+exec "$PROVER" "$@""#,
+		0o700,
+	)
+	.unwrap();
+	let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/builder/tests/small");
+	let out = temp.path().join("out");
+	let result = builder()
+		.arg(source)
+		.arg(&out)
+		.env("PROVER", std::env::var_os("VERUS").unwrap_or_else(|| "verus".into()))
+		.env("VERUS", shim)
+		.output()
+		.unwrap();
+	let stderr = String::from_utf8(result.stderr).unwrap();
+	assert!(!result.status.success() && stderr.contains("missing_step"), "{stderr}");
+	assert!(stderr.contains("outline.json:8:") && !stderr.contains("outline.rs"), "{stderr}");
+}

@@ -315,6 +315,7 @@ fn false_promise_fails_in_verus_and_has_no_module() {
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(!v.proven && !v.promises[0].proven);
 	assert!(artifact.module.is_none() && v.build.is_none());
+	assert!(v.promises.iter().all(|p| serde_json::json!(p).get("reason").is_none()));
 	let p = &v.problems[0];
 	assert!(p.text.contains("postcondition"), "{p:?}");
 	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 20, 13));
@@ -336,7 +337,8 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 	let v = changed(&RUST.replace("ensures initial(n, out)", "ensures true")).version;
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
-	assert_eq!(v.problems[0].file, "outline.rs");
+	let p = &v.problems[0];
+	assert_eq!((p.file.as_str(), p.line), (PROGRAM, 27), "{p:?}");
 }
 
 #[test]
@@ -344,8 +346,13 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 fn only_a_matching_checked_proof_counts() {
 	let (v, _) = built(changed(&format!("// promise absent A second claim\n{RUST}")));
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven && !v.promises[2].proven);
+	let claims = serde_json::json!(v.promises);
+	assert!(claims[0].get("reason").is_none());
+	assert_eq!(claims[1]["reason"], "no_proof");
+	assert_eq!(claims[2]["reason"], "author_rule");
 	let (v, _) = built(changed(&RUST.replace("// promise ", "// ")));
 	assert!(v.proven && v.promises.len() == 1 && v.promises[0].id == "outline");
+	assert!(serde_json::json!(v.promises[0]).get("reason").is_none());
 }
 
 #[test]
@@ -661,7 +668,7 @@ fn both_phase_sets_prove_the_library_start_order() {
 		if code {
 			assert_eq!(v.promises[1].text, sentence("start_order").unwrap());
 		} else {
-			assert!(v.promises[1].text.contains("a first draft exactly once"));
+			assert!(v.promises[1].text.contains("the first result exactly once"));
 		}
 		assert_eq!(v.examples[0].graph.nodes.len(), if code { 4 } else { 3 });
 	}
@@ -675,6 +682,7 @@ fn empty_lemma_leaves_the_library_promise_unproven() {
 	let dir = source_dir(&outline, &rust);
 	let (v, _) = built(build(dir.path()).unwrap());
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
+	assert_eq!(serde_json::json!(v.promises[1])["reason"], "no_proof");
 }
 
 #[test]
@@ -690,7 +698,9 @@ fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
 	let v = build(dir.path()).unwrap().version;
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(!v.proven && !v.promises[0].proven);
-	assert_eq!(v.problems[0].file, "outline.rs");
+	let p = &v.problems[0];
+	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 7, 1), "{p:?}");
+	assert!(p.text.contains("start_order"), "{p:?}");
 	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
 }
 
@@ -724,18 +734,34 @@ fn narrow_types_proof_options_and_blocks() {
 }
 
 #[test]
-fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn supplier_invoice_proves_all_ten_promises_with_the_text_program() {
+	let dir = source_dir(
+		include_str!("../../../contracts/examples/supplier-invoice/outline.json"),
+		include_str!("../../../contracts/built-in/write-a-text/contract.rs"),
+	);
+	let (v, _) = built(build(dir.path()).unwrap());
+	assert!(v.proven && v.promises.len() == 10);
+	for p in v.promises {
+		assert!(p.proven && serde_json::json!(p).get("reason").is_none());
+		for word in ["draft", "writer", "reader"] {
+			assert!(!p.text.to_lowercase().contains(word), "{p:?}");
+		}
+	}
+}
+
+#[test]
+fn workflows_without_a_merge_use_neutral_sentences_and_keep_the_release_label() {
 	let (json, _) = phases(false);
 	let mut text = outline::parse(&json).unwrap();
 	let mut claims =
 		promises("// promise start_order\n// promise person_said_yes\n// promise note My own words.").unwrap();
 	outline::ids(&text, &mut claims).unwrap();
 	assert_eq!(claims[0].text, sentence("outline").unwrap());
-	assert_eq!(claims[1].text, "The run asks for a first draft exactly once, at the start.");
-	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("draft"));
+	assert_eq!(claims[1].text, "The run asks for the first result exactly once, at the start.");
+	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("result"));
 	assert_eq!(claims[3].text, "My own words.");
 
-	// A check disqualifies an outline even without a merge.
 	let mut check = text.steps[0].clone();
 	check.kind = guild_contract::contracts::StepKind::Check;
 	check.role = None;
@@ -744,7 +770,7 @@ fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
 	text.steps.push(check);
 	let mut ordinary = promises("// promise start_order").unwrap();
 	outline::ids(&text, &mut ordinary).unwrap();
-	assert_eq!(ordinary[1].text, sentence("start_order").unwrap());
+	assert_eq!(ordinary[1].text, claims[1].text);
 }
 
 #[test]
@@ -971,7 +997,8 @@ fn a_missing_outline_lemma_still_generates_a_proof_obligation() {
 	assert_eq!(v.state, VersionState::Refused);
 	assert_eq!(v.promises[0].id, "outline");
 	assert!(!v.promises[0].proven);
-	assert_eq!(v.problems[0].file, "outline.rs");
+	assert_eq!(v.problems[0].file, source::OUTLINE);
+	assert!(v.problems[0].text.contains("outline"));
 	assert!(v.problems[0].text.contains("postcondition"));
 }
 
