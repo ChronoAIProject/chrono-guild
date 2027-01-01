@@ -129,8 +129,7 @@ pub(crate) fn instructions(name: &str, role: Option<&str>, outline: &Outline) ->
 	if let Some(role) = outline.roles.iter().find(|r| Some(r.name.as_str()) == role) {
 		goal.push_str(&format!("\n\nYour role: {}.", role.name));
 		if !role.about.is_empty() {
-			goal.push(' ');
-			goal.push_str(&role.about);
+			goal.push_str(&super::orders::goal::quote(&role.about));
 		}
 	}
 	goal

@@ -16623,6 +16623,11 @@
           },
           {
             "type": "string",
+            "const": "not_approved_for_step",
+            "description": "The contract's approval does not include this agent for the step. Parts of the step can have other workers."
+          },
+          {
+            "type": "string",
             "const": "reviewer",
             "description": "It is named to review the work or something above it."
           },
@@ -19303,7 +19308,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "The newest 20 open or answered reviews, oldest first. Only in `getWorkItem` when the caller can read\nthe asks. An empty list means no reviews. An absent field says nothing about them.",
+            "description": "The newest 20 visible reviews, oldest first. Includes open or answered asks and work items that\ncheck this one. Only in `getWorkItem` when the caller can read the asks. An empty list means no\nvisible reviews. An absent field says nothing about them.",
             "maxItems": 20
           },
           "notes": {
@@ -19921,9 +19926,10 @@
       "ReviewKind": {
         "type": "string",
         "enum": [
-          "ask"
+          "ask",
+          "work_item"
         ],
-        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission. This list can grow in v1."
+        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission.\nFor `work_item`, the reviewer has separate work. Guild does not know which submission\nthey read, and the result is text, so the review has no `run_id`, `round` or `verdict`. This list can grow in v1."
       },
       "Note": {
         "type": "object",
@@ -21583,7 +21589,7 @@
             "items": {
               "$ref": "#/components/schemas/ItemReview"
             },
-            "description": "As in `getWorkItem`, the newest 20 open or answered reviews, oldest first. Absent when the caller\ncannot read the asks. Only an empty list means no reviews.",
+            "description": "As in `getWorkItem`, the newest 20 visible reviews, oldest first. Absent when the caller\ncannot read the asks. An empty list means no visible reviews.",
             "maxItems": 20
           },
           "closed": {

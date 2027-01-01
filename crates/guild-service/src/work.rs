@@ -447,7 +447,7 @@ impl Cx<'_> {
 		}
 		if to.is_terminal() {
 			// Cancel unclaimed parts before the next order checks who did this work.
-			self.close_rest(doc, note_below).await?;
+			boxed(|| self.close_rest(doc, note_below)).await?;
 			if doc.item.contract.is_some() || doc.item.step.is_some() {
 				self.contract_closed(doc, run.as_deref()).await?;
 			}
@@ -455,7 +455,7 @@ impl Cx<'_> {
 				let mut parent = self.item(parent).await?;
 				self.look_at_wait(&mut parent).await?;
 			}
-			self.tell_waiting(doc, None).await?;
+			boxed(|| self.tell_waiting(doc, None)).await?;
 		}
 		Ok(())
 	}
@@ -583,7 +583,7 @@ impl Cx<'_> {
 	}
 
 	pub async fn holder_can_return(&mut self, doc: &ItemDoc) -> Result<bool, Fault> {
-		if self.assignee_problem(doc).await?.is_some() {
+		if boxed(|| self.assignee_problem(doc)).await?.is_some() {
 			return Ok(false);
 		}
 		let holder = match &doc.item.assignee {
@@ -611,8 +611,12 @@ impl Cx<'_> {
 				return Ok(false);
 			}
 		}
-		// If a leader named this holder, the claim names the worker but
-		// the order still requires the approved department and role.
+		boxed(|| self.in_assigned_department(doc, &holder)).await
+	}
+
+	// A leader's choice names the worker on the offer and the claim.
+	// The order still requires the approved department and role.
+	async fn in_assigned_department(&mut self, doc: &ItemDoc, worker: &Party) -> Result<bool, Fault> {
 		let approved = self.step_assignment(&doc.item).await?;
 		let Some(Assignee::Department { id, role }) = approved.as_ref().or(doc.claimed_as.as_ref()) else {
 			return Ok(true);
@@ -620,8 +624,8 @@ impl Cx<'_> {
 		let department = self.department(id).await?.department;
 		Ok(department.state == Lifecycle::Active
 			&& match role {
-				Some(role) => self.who_has(id, role).await?.contains(&holder),
-				None => department.members.contains(&holder),
+				Some(role) => self.who_has(id, role).await?.contains(worker),
+				None => department.members.contains(worker),
 			})
 	}
 
@@ -639,7 +643,7 @@ impl Cx<'_> {
 			return self.hold_for_stop(doc).await;
 		}
 		if doc.must_keep_holder() {
-			if !self.holder_can_return(doc).await? {
+			if !boxed(|| self.holder_can_return(doc)).await? {
 				let why = "The holder can no longer take this work.";
 				return boxed(|| self.take_away(doc.clone(), why)).await;
 			}
@@ -668,7 +672,7 @@ impl Cx<'_> {
 			_ => false,
 		};
 		if !doc.must_keep_holder()
-			&& let Some(why) = self.assignee_problem(doc).await?
+			&& let Some(why) = boxed(|| self.assignee_problem(doc)).await?
 		{
 			return boxed(|| self.take_away(doc.clone(), why)).await;
 		}
@@ -752,9 +756,17 @@ impl Cx<'_> {
 			&& !doc.must_keep_holder()
 			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
 			&& let [party] = candidates.as_slice()
-			&& !boxed(|| self.independent_offer(doc, party)).await?
 		{
-			return boxed(|| self.take_away(doc.clone(), "This work needs an independent worker.")).await;
+			if doc.item.step.is_some()
+				&& doc.item.department_id.is_some()
+				&& !boxed(|| self.in_assigned_department(doc, party)).await?
+			{
+				let why = "The worker no longer belongs to the approved department or role.";
+				return boxed(|| self.take_away(doc.clone(), why)).await;
+			}
+			if !boxed(|| self.independent_offer(doc, party)).await? {
+				return boxed(|| self.take_away(doc.clone(), "This work needs an independent worker.")).await;
+			}
 		}
 		if !holds.is_empty() {
 			candidates.clear();
@@ -888,7 +900,7 @@ impl Cx<'_> {
 			options.push(Choice::Accept);
 		}
 		let body = AskBody::Decision { reason, options, detail };
-		let ask = self.put_ask(doc, Party::Member(to), body, None).await?;
+		let ask = boxed(|| self.put_ask(doc, Party::Member(to), body, None)).await?;
 		doc.item.waiting_for = Some(WaitFor::Decision { ask_id: ask.id });
 		if reason == StopReason::SpendPerRoot {
 			self.hold_tree(doc).await?;
@@ -1535,14 +1547,14 @@ impl Cx<'_> {
 		self.go(doc, cause, note).await
 	}
 
-	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+	async fn settled_item(&mut self, who: &Who, id: &WorkItemId) -> Result<StoredItem, Fault> {
 		boxed(|| self.settle_all()).await?;
 		let doc = self.item(id).await?;
-		let mut item = self.shown(who, doc).await?;
-		if self.call().operation.id == "createWorkItem" {
-			item.notes = self.review_notes(&item).await?;
-		}
-		Reply::json(status, &item)
+		self.shown(who, doc).await
+	}
+
+	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+		Reply::json(status, &self.settled_item(who, id).await?)
 	}
 
 	/// Called by the background worker when a lease has run out.
@@ -1771,8 +1783,9 @@ pub async fn create_checked(
 	if let Some(start) = &contract {
 		boxed(|| start.ready(cx, &who, &originator)).await?;
 	}
+	let mut targets = BTreeMap::new();
 	if let Some(checked) = &wanted.checks_id {
-		let checked = cx.seen(&who, checked, "/checks_id").await?.item;
+		let checked = cx.seen(&who, checked, "/checks_id").await?.item.bare();
 		let mut above = parent.clone();
 		while let Some(doc) = above {
 			if doc.item.id == checked.id {
@@ -1783,6 +1796,7 @@ pub async fn create_checked(
 				None => None,
 			};
 		}
+		targets.insert(checked.id, (checked.key, checked.status));
 	}
 	boxed(|| cx.check_people(&who, &originator, &wanted, None)).await?;
 	if let Some(assignee) = &wanted.assignee {
@@ -1824,10 +1838,11 @@ pub async fn create_checked(
 	wanted.blocked_by.dedup();
 	for (i, blocker) in wanted.blocked_by.iter().enumerate() {
 		let field = format!("/blocked_by/{i}");
-		let blocker = cx.seen(&who, blocker, &field).await?;
+		let blocker = cx.seen(&who, blocker, &field).await?.item.bare();
 		if let Some(parent) = &parent {
-			cx.no_loop(&blocker.item.id, &parent.item.id).await?;
+			cx.no_loop(&blocker.id, &parent.item.id).await?;
 		}
+		targets.insert(blocker.id, (blocker.key, blocker.status));
 	}
 	let place = match (&who, wanted.creator_ref.take()) {
 		(Who::Agent(agent, connection), Some(creator_ref)) => {
@@ -1851,7 +1866,11 @@ pub async fn create_checked(
 			cx.tx.put(&parent).await?;
 		}
 	}
-	boxed(|| cx.item_reply(201, &who, &id)).await
+	let mut item = boxed(|| cx.settled_item(&who, &id)).await?;
+	if cx.call().operation.id == "createWorkItem" {
+		item.notes = cx.review_notes(&who, &item, &targets).await?;
+	}
+	Reply::json(201, &item)
 }
 
 fn nobody(field: &str) -> Fault {
@@ -1907,7 +1926,7 @@ pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if visible {
 		let there = Query::default().is("item", item.id.as_str());
 		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
-		item.reviews = cx.reviews([&item.id], None).await?.remove(&item.id);
+		item.reviews = cx.reviews(&who, [&item.id], None).await?.remove(&item.id);
 	}
 	Reply::json(200, &item)
 }
@@ -2022,7 +2041,7 @@ pub async fn close_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		CloseAs::Rejected => Cause::Reject,
 	};
 	let id = doc.item.id.clone();
-	cx.close(doc, cause, Some(wanted.reason)).await?;
+	boxed(|| cx.close(doc, cause, Some(wanted.reason))).await?;
 	cx.item_reply(200, &who, &id).await
 }
 
@@ -2209,7 +2228,7 @@ pub async fn assign_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		let ask = cx.ask(&id).await?;
 		let answer =
 			Answer::Decision { choice: Choice::Reassign, assignee: wanted.assignee.clone(), note: wanted.note.clone() };
-		cx.decide(&mut doc, ask, answer, member).await?;
+		boxed(|| cx.decide(&mut doc, ask, answer, member)).await?;
 	}
 	let assignee = match wanted.assignee {
 		Some(assignee) => Some(assignee),
@@ -2281,7 +2300,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(assignee) = &assignee {
 		cx.may_give(&who, &doc, assignee).await?;
 	}
-	let answered = cx.decide(&mut doc, ask, wanted.answer, member).await?;
+	let answered = boxed(|| cx.decide(&mut doc, ask, wanted.answer, member)).await?;
 	match choice {
 		Choice::Continue => {
 			if doc.item.step.is_some() && doc.item.result.take().is_some() {
@@ -2292,7 +2311,7 @@ pub async fn answer_ask(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		Choice::Reassign => cx.give(&mut doc, assignee, note).await?,
 		Choice::Accept => cx.go(&mut doc, Cause::Approve, Some(note)).await?,
-		Choice::Cancel => cx.close(doc, Cause::Cancel, Some(note)).await?,
+		Choice::Cancel => boxed(|| cx.close(doc, Cause::Cancel, Some(note))).await?,
 		Choice::Unknown => return Err(Fault::Internal("the options were checked above".into())),
 	}
 	Reply::json(200, &answered)
@@ -2461,7 +2480,7 @@ async fn briefing(
 	}
 	let blockers = doc.item.blocked_by.iter().cloned().collect();
 	visible.extend(cx.visible_among(who, blockers).await?);
-	let reviews = cx.reviews(&visible, None).await?;
+	let reviews = cx.reviews(who, &visible, None).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;

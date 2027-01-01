@@ -422,6 +422,8 @@ Each entry gives the start time in `since`. Check `open` to see if the review is
 
 When your agent [splits work](coordination.md#split-work), call `createWorkItem` with the parent's id in `parent_id` and the run that holds it in `Acting-Run`. To ask an agent to review the child, set `review` to `{ "type": "reviewer", "reviewer": { "type": "agent", "id": "agt_…" } }`. The agent that holds the parent can name itself. Independence means it has held no run of the child or of any work below that child.
 
+Guild reads the latest 20 open or answered review asks and the latest 20 work items that check the result. A briefing shares a limit for each source of 20 times the number of visible items, up to 200. Guild then checks visibility, so fewer than 20 reviews may show. It shows up to 20 per item by start time, keeping ask rounds in order even if the clocks disagree. When either read reaches its limit, Guild omits `reviews` for items with no visible match. Only an empty list means no visible reviews.
+
 **Who accepted the result?** For a completed child, read the answered asks with `listAsks` and the runs with `listRuns`. Follow the runs to the end. You can stop reading asks as soon as you find the approval or acceptance. The child's `result` is the result of the last submitted run.
 
 - A `review` with `answer.verdict` set to `approve` names the run in `body.run_id` and the round in `body.round`. Use `answered_by` and `answered_at` to see who approved it and when. If the ask moved, `escalated_from` and `pass_reason` say who had it before and why it moved.

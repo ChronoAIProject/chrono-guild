@@ -88,10 +88,13 @@ pub enum ReviewPolicy {
 }
 
 /// How someone reviews a result. For `ask`, Guild asks for a verdict on a submission.
+/// For `work_item`, the reviewer has separate work. Guild does not know which submission
+/// they read, and the result is text, so the review has no `run_id`, `round` or `verdict`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewKind {
 	Ask,
+	WorkItem,
 	#[serde(other)]
 	#[schemars(skip)]
 	Unknown,
@@ -286,8 +289,9 @@ pub struct WorkItem<I = Value> {
 	/// them with `listComments`. Where it is absent, it means "not counted here" and never zero.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub comment_count: Option<u64>,
-	/// The newest 20 open or answered reviews, oldest first. Only in `getWorkItem` when the caller can read
-	/// the asks. An empty list means no reviews. An absent field says nothing about them.
+	/// The newest 20 visible reviews, oldest first. Includes open or answered asks and work items that
+	/// check this one. Only in `getWorkItem` when the caller can read the asks. An empty list means no
+	/// visible reviews. An absent field says nothing about them.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,
@@ -744,8 +748,8 @@ pub struct RelatedResult {
 	pub key: String,
 	pub title: String,
 	pub status: Status,
-	/// As in `getWorkItem`, the newest 20 open or answered reviews, oldest first. Absent when the caller
-	/// cannot read the asks. Only an empty list means no reviews.
+	/// As in `getWorkItem`, the newest 20 visible reviews, oldest first. Absent when the caller
+	/// cannot read the asks. An empty list means no visible reviews.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(max = 20))]
 	pub reviews: Option<Vec<ItemReview>>,

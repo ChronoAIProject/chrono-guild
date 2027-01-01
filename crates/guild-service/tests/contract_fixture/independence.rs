@@ -179,7 +179,13 @@ async fn check_list(o: &Office, parent: &WorkItem, excluded: &[usize], obstacle:
 		let may = agents.iter().find(|a| a.id == agent.id).unwrap().may_start.as_ref().unwrap();
 		let task = part(o, parent, Assignee::Agent(agent.id.clone()));
 		let created = p.create_work_item(id, &task, &random()).await;
-		assert_eq!(may.allowed, created.is_ok(), "worker {i}: {:?}", may.obstacles);
+		// A part inherits independence rules, but can have a different worker.
+		let blocked = may.obstacles.iter().any(|&o| o != StartObstacle::NotApprovedForStep && o.refuses());
+		assert_eq!(!blocked, created.is_ok(), "worker {i}: {:?}", may.obstacles);
+		if parent.step.is_none() {
+			assert_eq!(may.allowed, created.is_ok());
+			assert!(!may.obstacles.contains(&StartObstacle::NotApprovedForStep));
+		}
 		if excluded.contains(&i) {
 			assert_eq!(created.unwrap_err().code(), Some(ErrorCode::NotIndependent));
 			assert!(may.obstacles.contains(&obstacle));

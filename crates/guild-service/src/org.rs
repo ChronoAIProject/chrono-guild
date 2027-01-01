@@ -400,6 +400,8 @@ impl Cx<'_> {
 				let giver = item.given_by.take();
 				self.set_assignee(&mut item, Some(department)).await?;
 				item.given_by = giver;
+				// The previous worker's retry delay must not postpone the routing question.
+				item.ready_ms = 0;
 				item.back = Some(Back { declined_reason: None, unclaimed: true });
 				if item.item.status == Status::Waiting {
 					if item.item.result.take().is_some() {

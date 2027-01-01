@@ -487,6 +487,7 @@ fn work_items_and_questions_keep_their_old_shape() {
 
 #[test]
 fn reviews_and_notes_allow_older_and_newer_answers() {
+	wire::<ItemReview>(json!({"kind":"work_item","work_item_id":ITEM,"since":AT,"open":true,"status":"queued"}));
 	let schema = schema_for!(WorkItem).to_value();
 	let mut item = sample(&schema, &schema, false);
 	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
@@ -916,6 +917,13 @@ fn a_value_that_can_grow_reads_as_unknown() {
 			assert!(grows.contains(name.as_str()) || otherwise.contains(name.as_str()), "nobody can read a new {name}");
 		}
 	}
+}
+
+#[test]
+fn a_step_outside_the_approval_refuses_the_agent() {
+	let reason = StartObstacle::NotApprovedForStep;
+	assert_eq!(json!(reason), "not_approved_for_step");
+	assert!(reason.refuses());
 }
 
 /// v1 can allow more later, and never less.
