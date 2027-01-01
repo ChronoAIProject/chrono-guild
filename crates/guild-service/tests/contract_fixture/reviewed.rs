@@ -608,12 +608,18 @@ async fn who_may_judge_does_not_change_earlier_outlines() -> Outcome {
 async fn who_may_judge_sees_the_exit_code_alongside_a_missing_report() -> Outcome {
 	let (guild, o) = with_agents(2, 5).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;
-	for (timeout, expected) in
-		[(false, "Exit code 101. Reason: no report."), (true, "Timed out. Exit code 101. Reason: no report.")]
-	{
+	for (exit, timeout, report, expected) in [
+		(0, false, "", "no report"),
+		(101, false, "", "Exit code 101. Reason: no report."),
+		(101, true, "", "Timed out. Exit code 101. Reason: no report."),
+		(101, true, "Incomplete", "Timed out. Exit code 101."),
+	] {
 		let root = begin(&o, &cid, &approval, false, true).await?;
 		to_risks(&o, &root).await?;
-		let values = json!({"command":"safe","exit_code":101,"timed_out":timeout,"commit":COMMIT,"duration_ms":1,"output_sha256":"a".repeat(64)});
+		let mut values = json!({"command":"safe","exit_code":exit,"timed_out":timeout,"commit":COMMIT,"duration_ms":1,"output_sha256":"a".repeat(64)});
+		if !report.is_empty() {
+			values["report"] = json!(report);
+		}
 		answer(&o, &root, 10, 0, values).await?;
 		check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
 		answer(&o, &root, 18, 3, json!({"approved":false,"commit":COMMIT})).await?;
@@ -633,20 +639,22 @@ async fn both_risk_steps_require_reports_at_approval_and_start() -> Outcome {
 	for index in [9, 18] {
 		guild
 			.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+				// Use a built version without source so the outline alone controls the report requirement.
+				doc["version"]["source"] = Value::Null;
 				let steps = &mut doc["version"]["outline"]["steps"];
 				steps[9]["report"] = json!(true);
 				steps[18]["report"] = json!(true);
 				steps[index]["report"] = json!(false);
 			})
 			.await?;
-		assert_eq!(
-			p.approve_contract(id, &cid, 1, &approval).await.unwrap_err().code(),
-			Some(ErrorCode::InvalidRequest)
-		);
-		assert_eq!(
-			p.start_contract(id, &cid, &needs(false, true), &random()).await.unwrap_err().code(),
-			Some(ErrorCode::InvalidRequest)
-		);
+		for error in [
+			p.approve_contract(id, &cid, 1, &approval).await.unwrap_err(),
+			p.start_contract(id, &cid, &needs(false, true), &random()).await.unwrap_err(),
+		] {
+			let guild_client::Error::Refused(error) = error else { panic!("expected a refusal") };
+			assert_eq!(error.problem.code, ErrorCode::InvalidRequest);
+			assert_eq!(error.problem.detail, format!("/steps/{index}/report: a risk check needs a report"));
+		}
 	}
 	guild.clean().await
 }
