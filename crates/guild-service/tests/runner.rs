@@ -2912,26 +2912,45 @@ async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
 	setup.clean().await
 }
 
-/// The first claim is refused late, after another offer came. That offer does not wait until Guild repeats it.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_offer_without_room_is_taken_when_a_claim_is_refused() -> Outcome {
+/// The first claim is refused late, after this many other offers came. The last one is still wanted, and it does not
+/// wait until Guild repeats it.
+async fn takes_the_last_offer_after(gone: usize) -> Outcome {
 	let mut setup = Setup::new().await?;
 	setup.again(|settings| settings.replace("at_once = 2", "at_once = 1")).await?;
-	setup.ends_in_one_run(&setup.give(0, json!([["last", "Ready"]])).await?.id, "Ready").await?;
+	// The other agent shows that the runner listens. The end of its work looks only for its own offers.
+	setup.ends_in_one_run(&setup.give(1, json!([["last", "Ready"]])).await?.id, "Ready").await?;
 	setup.line.hold(Stall::Everything);
-	let gone = setup.give(0, json!([["last", "Never"]])).await?;
-	setup.line.hold(Stall::With(format!("{}/claim HTTP", gone.id).leak().as_bytes()));
+	let mut refused = vec![setup.give(0, json!([["last", "Never"]])).await?];
+	setup.line.hold(Stall::With(format!("{}/claim HTTP", refused[0].id).leak().as_bytes()));
+	for _ in 1..gone {
+		refused.push(setup.give(0, json!([["last", "Never"]])).await?);
+	}
 	let missed = setup.give(0, json!([["last", "Not forgotten"]])).await?;
-	// Events come in order. When the other agent has done this, the runner knows of the offer before it.
+	// Events come in order. When the other agent has done this, the runner knows of the offers before it.
 	let later = setup.give(1, json!([["last", "Later"]])).await?;
 	setup.ends_in_one_run(&later.id, "Later").await?;
 	assert_eq!(setup.read(&missed.id).await?.status, Status::Queued);
 	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
-	setup.office.person.close_work_item(&setup.office.workspace.id, &gone.id, &close, &random()).await?;
+	for item in &refused {
+		setup.office.person.close_work_item(&setup.office.workspace.id, &item.id, &close, &random()).await?;
+	}
 	setup.line.hold(Stall::Nothing);
 	setup.ends_in_one_run(&missed.id, "Not forgotten").await?;
-	assert!(setup.runs(&gone.id).await?.is_empty());
+	for item in &refused {
+		assert!(setup.runs(&item.id).await?.is_empty());
+	}
 	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_without_room_is_taken_when_a_claim_is_refused() -> Outcome {
+	takes_the_last_offer_after(1).await
+}
+
+/// More than the runner keeps in its own list.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_after_very_many_without_room_is_taken_too() -> Outcome {
+	takes_the_last_offer_after(52).await
 }
 
 /// The runner asks for most of a minute and then tells the agent that nobody knows whether it worked. The agent

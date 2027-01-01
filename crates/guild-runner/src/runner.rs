@@ -67,29 +67,39 @@ struct Active {
 struct Room {
 	/// Work that an agent has or tries to get.
 	busy: HashSet<(AgentId, WorkItemId)>,
-	/// Offers that found no room. Guild repeats them only after minutes.
-	missed: BTreeMap<AgentId, Vec<WorkItemId>>,
+	/// Offers that could not be taken. Guild repeats them only after minutes.
+	missed: BTreeMap<AgentId, Missed>,
+}
+
+#[derive(Default)]
+struct Missed {
+	items: Vec<WorkItemId>,
+	/// There were more than fit into the list. Then only Guild knows them all.
+	more: bool,
 }
 
 impl Room {
-	/// Whether the agent can take this work now. An offer without room is remembered.
+	/// Whether the agent can take this work now. An offer that it cannot take is remembered, also one for work that it
+	/// tries to get. That work can have gone to somebody else and come back since.
 	fn take(&mut self, at_once: u32, agent: &AgentId, item: &WorkItemId) -> bool {
 		let work = (agent.clone(), item.clone());
-		if self.busy.contains(&work) {
-			return false;
-		}
-		if self.busy.iter().filter(|(who, _)| who == agent).count() < at_once as usize {
+		let has_room = self.busy.iter().filter(|(who, _)| who == agent).count() < at_once as usize;
+		if has_room && !self.busy.contains(&work) {
 			return self.busy.insert(work);
 		}
 		let missed = self.missed.entry(agent.clone()).or_default();
-		if missed.len() < ENOUGH_WORK as usize && !missed.contains(item) {
-			missed.push(item.clone());
+		if !missed.items.contains(item) {
+			if missed.items.len() < ENOUGH_WORK as usize {
+				missed.items.push(item.clone());
+			} else {
+				missed.more = true;
+			}
 		}
 		false
 	}
 
 	/// Gives the room back. Returns what the agent missed since the last time.
-	fn leave(&mut self, agent: &AgentId, item: &WorkItemId) -> Vec<WorkItemId> {
+	fn leave(&mut self, agent: &AgentId, item: &WorkItemId) -> Missed {
 		self.busy.remove(&(agent.clone(), item.clone()));
 		self.missed.remove(agent).unwrap_or_default()
 	}
@@ -739,7 +749,11 @@ impl Runner {
 						Ok(page) => page,
 						Err(error) => return tracing::warn!(%agent, %error, "offers could not be listed"),
 					};
-					page.items.iter().for_each(|item| runner.start(who, id, &item.id));
+					// More than this would not fit into what the agent missed, and then a refusal would look again at once.
+					page.items
+						.iter()
+						.take((ENOUGH_WORK - seen) as usize)
+						.for_each(|item| runner.start(who, id, &item.id));
 					seen += page.items.len() as u32;
 					query.cursor = page.next_cursor;
 					if query.cursor.is_none() {
@@ -803,7 +817,11 @@ impl Runner {
 			// The end of work looks for everything that waits. After a claim that failed nobody looks.
 			if let Err(error) = claimed {
 				tracing::info!(%agent, work_item = %item, %error, "not claimed");
-				missed.iter().for_each(|item| runner.start(&agent, &workspace, item));
+				if missed.more {
+					runner.look_for(workspace, vec![agent]);
+				} else {
+					missed.items.iter().for_each(|item| runner.start(&agent, &workspace, item));
+				}
 			}
 		});
 	}
@@ -972,5 +990,46 @@ impl Runner {
 				tracing::warn!(work_item = %item, %error, "the folder stays");
 			}
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn agent(number: u32) -> AgentId {
+		format!("agt_01k6z{number:021}").try_into().unwrap()
+	}
+
+	fn work(number: u32) -> WorkItemId {
+		format!("wrk_01k6z{number:021}").try_into().unwrap()
+	}
+
+	#[test]
+	fn an_offer_that_cannot_be_taken_is_remembered_once() {
+		let (mut room, agent, other) = (Room::default(), agent(1), agent(2));
+		let (first, second) = (work(1), work(2));
+		assert!(room.take(1, &agent, &first));
+		assert!(room.take(1, &other, &second), "each agent has its own room");
+		assert!(!room.take(1, &agent, &second) && !room.take(1, &agent, &second));
+		// It can have gone to somebody else and come back while Guild refuses it.
+		assert!(!room.take(1, &agent, &first));
+		let missed = room.leave(&agent, &first);
+		assert_eq!((missed.items, missed.more), (vec![second.clone(), first.clone()], false));
+		assert!(room.take(1, &agent, &first) && room.leave(&agent, &first).items.is_empty());
+	}
+
+	#[test]
+	fn what_does_not_fit_into_the_list_is_not_forgotten() {
+		let (mut room, agent, held) = (Room::default(), agent(1), work(0));
+		assert!(room.take(1, &agent, &held));
+		let offers: Vec<_> = (1..=ENOUGH_WORK).map(work).collect();
+		for _ in 0..2 {
+			assert!(offers.iter().all(|item| !room.take(1, &agent, item)));
+		}
+		assert!(!room.missed[&agent].more);
+		assert!(!room.take(1, &agent, &work(ENOUGH_WORK + 1)));
+		let missed = room.leave(&agent, &held);
+		assert_eq!((missed.items, missed.more), (offers, true));
 	}
 }
