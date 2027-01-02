@@ -56,13 +56,20 @@ class Contract:
 		}
 
 
-def narrowed(node, target, limits):
-	"""The schema behind a reference with the limits that stand beside it."""
+def narrowed(root, node, target, limits):
+	"""The schema behind a reference with the limits that stand beside it. A value has to be allowed by both."""
 	if id(node) not in NARROWED:
-		if both := limits.keys() & target.keys() - LISTS:
-			sys.exit("Teach scripts/check_contract.py what `%s` means on both sides of a reference: %s" % (min(both), json.dumps(node)[:200]))
-		kept = {key: value for key, value in target.items() if not (key in LISTS and LISTS & limits.keys())}
-		NARROWED[id(node)] = node, {**kept, **limits}
+		lists, both = sorted(LISTS & limits.keys()), sorted(limits.keys() & target.keys() - LISTS)
+		if lists and LISTS & target.keys():
+			allowed, values = forms(root, target), limits["enum"] if "enum" in limits else [limits.get("const")]
+			values = [value for value in values if ("value", value) in allowed]
+			if len(lists) > 1 or not values:
+				both = lists
+			target = {key: value for key, value in target.items() if key not in LISTS}
+			limits = {**{key: value for key, value in limits.items() if key not in LISTS}, "enum": values}
+		if both:
+			sys.exit("Teach scripts/check_contract.py what `%s` means on both sides of a reference: %s" % (both[0], json.dumps(node)[:200]))
+		NARROWED[id(node)] = node, {**target, **limits}
 	return NARROWED[id(node)][1]
 
 
@@ -77,7 +84,7 @@ def resolve(root, node, reached=None):
 		target = root
 		for step in path:
 			target = target[step]
-		name, node = (None, narrowed(node, target, limits)) if limits else (path[-1], target)
+		name, node = (None, narrowed(root, node, target, limits)) if limits else (path[-1], target)
 	return name, node
 
 

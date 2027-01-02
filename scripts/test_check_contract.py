@@ -173,10 +173,25 @@ class Contracts(unittest.TestCase):
 				self.change(*released, parcel(fields))
 				status, said, _ = self.check()
 				self.assertEqual((status, said.strip()) if says else status, (1, says) if says else 0)
-		self.change(*released, parcel({"code": {"maxLength": 5}}))
-		status, _, advice = self.check()
-		self.assertEqual(status, 1)
-		self.assertIn("Teach scripts/check_contract.py what `maxLength` means on both sides of a reference", advice)
+		for fields, what in [({"code": {"maxLength": 5}}, "maxLength"), ({"way": {"enum": ["ship"]}}, "enum"), ({"state": {"const": "lost"}}, "const")]:
+			with self.subTest(fields):
+				self.change(*released, parcel(fields))
+				status, _, advice = self.check()
+				self.assertEqual(status, 1)
+				self.assertIn("Teach scripts/check_contract.py what `%s` means on both sides of a reference" % what, advice)
+
+	def test_a_value_has_to_be_on_both_sides_of_a_reference(self):
+		ref = lambda name: {"$ref": "#/components/schemas/" + name}
+		both = {"All": {"type": "string", "enum": ["packed", "sent"]}, "Named": {"oneOf": [{"const": "packed"}, {"const": "sent"}]}, "Packed": {"type": "string", "enum": ["packed"]}}
+		for name in ("All", "Named"):
+			with self.subTest(name):
+				parcel = lambda to: {"spec/openapi.json": {"components": {"schemas": {**both, "Parcel": {"properties": {"state": {**ref(to), "enum": ["packed", "sent"]}}}}}}}
+				self.change(parcel(name), version("1.0.0-draft.11"))
+				self.commit("v1.0.0-draft.11")
+				self.assertEqual(self.check()[0], 0)
+				self.change(parcel("Packed"), version("1.0.0-draft.11"))
+				self.assertEqual(self.check()[:2], (1, "Parcel.state: `sent` is gone\n\n"))
+				self.git("tag", "-d", "v1.0.0-draft.11")
 
 	def test_a_schema_that_it_cannot_read_is_no_pass(self):
 		same = {"type": "object", "properties": {"color": {"const": "red"}}}
