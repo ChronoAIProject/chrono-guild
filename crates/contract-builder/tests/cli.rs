@@ -78,6 +78,67 @@ fn diagnostics_keep_excerpts_on_one_line() {
 mod test_script;
 
 #[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn private_lemma_costs() {
+	const LIMIT: u64 = 30_000_000;
+	let temp = tempfile::tempdir().unwrap();
+	let shim = temp.path().join("verifier");
+	test_script::write(
+		&shim,
+		r#"set -eu
+if [ ! -f contract.rs ]; then exec "$PROVER" "$@"; fi
+cp contract.rs "$REPORT/contract.rs"
+"$PROVER" --time-expanded "$@" > "$REPORT/costs.json"
+cat "$REPORT/costs.json""#,
+		0o700,
+	)
+	.unwrap();
+	let contracts = Path::new("../../contracts");
+	let mut workflows: Vec<_> = fs::read_dir(contracts.join("built-in")).unwrap().map(|e| e.unwrap().path()).collect();
+	workflows.sort();
+	workflows.extend(["reviewed-basic", "confirm"].map(|name| contracts.join("builder/tests").join(name)));
+	let mut over = vec![];
+	for workflow in workflows {
+		let dir = tempfile::tempdir().unwrap();
+		let source = dir.path().join("source");
+		fs::create_dir(&source).unwrap();
+		for file in ["outline.json", "contract.rs"] {
+			fs::copy(workflow.join(file), source.join(file)).unwrap();
+		}
+		let status = builder()
+			.arg(source)
+			.arg(dir.path().join("out"))
+			.env("PROVER", std::env::var_os("VERUS").unwrap_or_else(|| "verus".into()))
+			.env("VERUS", &shim)
+			.env("REPORT", dir.path())
+			.status()
+			.unwrap();
+		assert!(status.success(), "{}", workflow.display());
+		let report: serde_json::Value =
+			serde_json::from_slice(&fs::read(dir.path().join("costs.json")).unwrap()).unwrap();
+		let modules = report["times-ms"]["smt"]["smt-run-module-times"].as_array().unwrap();
+		let contract = modules.iter().find(|m| m["module"] == "contract").unwrap();
+		let functions = contract["function-breakdown"].as_array().unwrap();
+		let scheduled = fs::read_to_string(dir.path().join("contract.rs")).unwrap();
+		let mut lemmas = scheduled.split("#[verifier::spinoff_prover] ").skip(1).peekable();
+		assert!(lemmas.peek().is_some(), "no private lemmas in {}", workflow.display());
+		for lemma in lemmas {
+			let name = lemma.split_whitespace().nth(2).unwrap().split('(').next().unwrap();
+			let path = format!("contract::{name}");
+			let cost = functions.iter().find(|f| f["def-path"] == path).and_then(|f| f["rlimit"].as_u64());
+			let cost = cost.unwrap_or_else(|| panic!("missing proof cost for {path}"));
+			let row = format!("{}::{name} {cost}", workflow.file_name().unwrap().to_string_lossy());
+			println!("{row}");
+			if cost > LIMIT * 2 / 3 {
+				over.push(row);
+			}
+		}
+	}
+	assert!(over.is_empty(), "private lemmas over two thirds of the resource limit: {over:?}");
+}
+
+#[cfg(unix)]
 fn fail_proof(file: &str, change: &str) -> String {
 	let temp = tempfile::tempdir().unwrap();
 	let shim = temp.path().join("verifier");
