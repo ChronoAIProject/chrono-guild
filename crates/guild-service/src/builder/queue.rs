@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use base64::{Engine as _, prelude::BASE64_URL_SAFE_NO_PAD};
 use guild_contract::builder::{Request, ResultLine};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout_at};
 
 use super::Client;
 use crate::{
@@ -10,10 +10,7 @@ use crate::{
 	background::{drained, in_time, interval, report},
 	boxed::boxed,
 	cx::Cx,
-	docs::{
-		BuildClaim, BuildPause, BuildTurnDoc, BuilderDoc, ContractDoc, ContractVersionDoc, WorkspaceDoc, within,
-		workspace_of,
-	},
+	docs::{BuildClaim, BuildPause, BuildTurnDoc, BuilderDoc, ContractDoc, ContractVersionDoc, WorkspaceDoc, within},
 	erasure::by,
 	fault::Fault,
 	store::{Query, Tx, Waiting},
@@ -54,12 +51,13 @@ async fn measure(app: &Shared) {
 
 enum Next {
 	Idle,
-	Expired(BuildClaim),
-	Send(Request),
+	Expired(String),
+	Send(Request, Instant),
 }
 
 enum End {
 	Shutdown,
+	Expired,
 	Lost,
 	Answer(ResultLine),
 }
@@ -68,15 +66,15 @@ async fn dispatch(app: &Shared, client: &Client) {
 	let mut draining = app.draining.subscribe();
 	while !*draining.borrow() {
 		let (attempt, end) = match in_time(claim(app)).await {
-			Ok(Next::Send(request)) => {
+			Ok(Next::Send(request, deadline)) => {
 				let end = tokio::select! {
 					biased;
 					() = drained(&mut draining) => End::Shutdown,
-					line = exchange(app, client, &request) => line.map_or(End::Lost, End::Answer),
+					line = exchange(app, client, &request, deadline) => line.map_or(End::Lost, End::Answer),
 				};
 				(request.attempt_id, end)
 			}
-			Ok(Next::Expired(claim)) => (claim.attempt_id, End::Lost),
+			Ok(Next::Expired(id)) => (id, End::Expired),
 			other => {
 				report("claim workflow build", other.map(|_| ()));
 				tokio::select! {
@@ -97,8 +95,9 @@ async fn dispatch(app: &Shared, client: &Client) {
 	}
 }
 
-async fn exchange(app: &Shared, client: &Client, request: &Request) -> Option<ResultLine> {
-	let reply = timeout(Duration::from_millis(ACCEPT_MS as u64), client.send(request)).await.ok()??;
+async fn exchange(app: &Shared, client: &Client, request: &Request, deadline: Instant) -> Option<ResultLine> {
+	let reply = timeout_at(deadline, client.send(request)).await.ok()??;
+	let accepted = Instant::now();
 	let id = &request.attempt_id;
 	let accept = async {
 		loop {
@@ -109,7 +108,7 @@ async fn exchange(app: &Shared, client: &Client, request: &Request) -> Option<Re
 				return Ok(false);
 			}
 			claim.image_id = Some(reply.image.clone());
-			claim.until_ms = now + BUILD_MS;
+			claim.until_ms = now + BUILD_MS - accepted.elapsed().as_millis() as i64;
 			builder.pause = None;
 			tx.put(&builder).await?;
 			match tx.commit().await {
@@ -121,17 +120,14 @@ async fn exchange(app: &Shared, client: &Client, request: &Request) -> Option<Re
 	if !in_time(accept).await.ok()? {
 		return None;
 	}
-	timeout(Duration::from_millis(BUILD_MS as u64), reply.result(id)).await.ok()?
+	timeout_at(accepted + Duration::from_millis(BUILD_MS as u64), reply.result()).await.ok()?
 }
 
 async fn claim(app: &Shared) -> Result<Next, Fault> {
 	let mut tx = app.store.begin().await?;
-	let (mut builder, now) = tx
-		.get_dated::<BuilderDoc>(BuilderDoc::KEY)
-		.await?
-		.unwrap_or_else(|| (BuilderDoc::default(), jiff::Timestamp::now().as_millisecond()));
+	let (mut builder, now) = tx.get_dated::<BuilderDoc>(BuilderDoc::KEY).await?.unwrap_or_default();
 	if let Some(claim) = builder.claim {
-		return Ok(if claim.until_ms <= now { Next::Expired(claim) } else { Next::Idle });
+		return Ok(if claim.until_ms <= now { Next::Expired(claim.attempt_id) } else { Next::Idle });
 	}
 	if builder.pause.as_ref().is_some_and(|pause| now < pause.until_ms) {
 		return Ok(Next::Idle);
@@ -141,7 +137,10 @@ async fn claim(app: &Shared) -> Result<Next, Fault> {
 		return Ok(Next::Idle);
 	};
 	let Some(files) = version.version.source else { return Ok(Next::Idle) };
-	let Some(workspace) = tx.get::<WorkspaceDoc>(head.workspace.as_str()).await? else { return Ok(Next::Idle) };
+	let deadline = Instant::now() + Duration::from_millis(ACCEPT_MS as u64);
+	let Some((workspace, now)) = tx.get_dated::<WorkspaceDoc>(head.workspace.as_str()).await? else {
+		return Ok(Next::Idle);
+	};
 	// A concurrent archive or transfer must win or lose together with the turn.
 	tx.hold(&workspace).await?;
 	let owner = workspace.workspace.owner;
@@ -162,7 +161,7 @@ async fn claim(app: &Shared) -> Result<Next, Fault> {
 	});
 	tx.put(&builder).await?;
 	tx.commit().await?;
-	Ok(Next::Send(Request { attempt_id, outline: files.outline, source: files.rust }))
+	Ok(Next::Send(Request { attempt_id, outline: files.outline, source: files.rust }, deadline))
 }
 
 async fn next(tx: &mut Tx) -> Result<Option<Waiting>, Fault> {
@@ -196,6 +195,10 @@ async fn complete(app: &Shared, attempt: &str, end: &End) -> Result<(), Fault> {
 	let mut cx = Cx::begin(app, None).await?;
 	let Some((mut builder, now)) = cx.tx.get_dated::<BuilderDoc>(BuilderDoc::KEY).await? else { return Ok(()) };
 	let Some(claim) = builder.claim.take().filter(|c| c.attempt_id == attempt) else { return Ok(()) };
+	// Acceptance can extend the same attempt between the expiry scan and this transaction.
+	if matches!(end, End::Expired) && now < claim.until_ms {
+		return Ok(());
+	}
 	if matches!(end, End::Shutdown) {
 		cx.tx.put(&builder).await?;
 		return cx.commit().await;
@@ -212,13 +215,17 @@ async fn complete(app: &Shared, attempt: &str, end: &End) -> Result<(), Fault> {
 	let Some(mut contract) = cx.tx.get::<ContractDoc>(&within(&doc.workspace_id, &doc.contract_id)).await? else {
 		return cx.commit().await;
 	};
-	cx.load_workspace(workspace_of(&claim.version)).await?;
+	// Workspace erasure removes the workspace before it sweeps the versions.
+	if cx.tx.get::<WorkspaceDoc>(doc.workspace_id.as_str()).await?.is_none() {
+		return cx.commit().await;
+	}
+	cx.load_workspace(doc.workspace_id.as_str()).await?;
 	let outcome = if let Some(image) = claim.image_id {
 		let result = match end {
 			End::Answer(line)
 				if now < claim.until_ms && line.attempt_id == attempt && line.image_id.eq_ignore_ascii_case(&image) =>
 			{
-				Some(&line.result)
+				Some(line)
 			}
 			_ => None,
 		};
@@ -232,7 +239,7 @@ async fn complete(app: &Shared, attempt: &str, end: &End) -> Result<(), Fault> {
 	contract.save(&mut cx, &["build"]).await?;
 	cx.commit().await?;
 	if doc.stopped == Some(true) {
-		tracing::warn!(attempt_id = attempt, "workflow build stopped after three builder failures");
+		tracing::warn!(attempt_id = attempt, "workflow build stopped after three attempts");
 	}
 	if outcome != "waiting" {
 		let elapsed = (BUILD_MS + now - claim.until_ms).clamp(0, BUILD_MS);

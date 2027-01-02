@@ -1,6 +1,6 @@
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use guild_contract::{
-	builder::{Outcome, Record, Refusal},
+	builder::{Outcome, Record, Refusal, ResultLine},
 	confirmation::body_digest,
 	contracts::{Problem, VersionState},
 };
@@ -35,11 +35,11 @@ impl ContractVersionDoc {
 		self.version.problems = problems;
 	}
 
-	pub(super) fn record(&mut self, image: String, result: Option<&Outcome>) -> &'static str {
+	pub(super) fn record(&mut self, image: String, line: Option<&ResultLine>) -> &'static str {
 		let tries = self.tries.unwrap_or(0) + 1;
 		self.tries = Some(tries);
 		self.built_in = Some(false);
-		match result {
+		match line.map(|l| &l.result) {
 			Some(Outcome::Built { record, module })
 				if self.matches_files(record)
 					&& record.version.state == VersionState::Built
@@ -79,7 +79,8 @@ impl ContractVersionDoc {
 			}
 			Some(why @ (Outcome::TooLong | Outcome::TooMuchMemory)) => {
 				let (text, outcome) = if matches!(why, Outcome::TooLong) {
-					("The build took more than 90 seconds.", "too_long")
+					let message = line.and_then(|l| l.message.as_deref()).filter(|m| !m.trim().is_empty());
+					(message.unwrap_or("The build reached its limit of 90 seconds."), "too_long")
 				} else {
 					("The build reached the 2 GiB memory limit.", "too_much_memory")
 				};

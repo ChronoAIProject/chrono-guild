@@ -111,10 +111,9 @@ impl Reply {
 		}
 	}
 
-	pub(super) async fn result(mut self, attempt: &str) -> Option<ResultLine> {
+	pub(super) async fn result(mut self) -> Option<ResultLine> {
 		const REPORT: usize = 256 << 10;
 		const MODULE: usize = 1 << 20;
-		let line: ResultLine = self.line(REPORT + MODULE.div_ceil(3) * 4).await?;
-		(line.attempt_id == attempt && image_id(&line.image_id).ok()? == self.image).then_some(line)
+		self.line(REPORT + MODULE.div_ceil(3) * 4).await
 	}
 }

@@ -246,6 +246,7 @@ pub struct Look(Tx);
 
 #[derive(serde::Deserialize)]
 pub(crate) struct Waiting {
+	#[serde(rename = "_id")]
 	pub workspace: guild_contract::ids::WorkspaceId,
 	pub version: String,
 	pub saved_ms: i64,

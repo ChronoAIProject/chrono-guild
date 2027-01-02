@@ -341,7 +341,7 @@ impl MongoTx {
 	}
 
 	pub(super) async fn waiting(&mut self, name: &str, skip: Option<&str>) -> Result<Vec<super::Waiting>, Fault> {
-		let mut waiting = doc! { "i.waiting": { "$exists": true } };
+		let mut waiting = doc! { "i.waiting": { "$gt": "" } };
 		if let Some(key) = skip {
 			waiting.insert("_id", doc! { "$ne": key });
 		}
@@ -349,7 +349,7 @@ impl MongoTx {
 			doc! { "$match": waiting },
 			doc! { "$sort": pair("waiting", "saved_ms") },
 			doc! { "$group": {
-				"_id": "$i.waiting", "workspace": { "$first": "$i.waiting" },
+				"_id": "$i.waiting",
 				"version": { "$first": "$_id" }, "saved_ms": { "$first": "$i.saved_ms" },
 				"count": { "$sum": 1_i64 }
 			} },

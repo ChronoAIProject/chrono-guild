@@ -59,7 +59,9 @@ impl Attempt {
 
 impl Pending {
 	fn finish(self, result: Build) {
-		let line = ResultLine { attempt_id: self.input.attempt_id, image_id: IMAGE.into(), result };
+		let message =
+			matches!(result, Build::TooLong).then(|| "The build reached 90 seconds. Split long proofs.".into());
+		let line = ResultLine { attempt_id: self.input.attempt_id, image_id: IMAGE.into(), message, result };
 		let _ = self.answer.send(line);
 	}
 
@@ -382,6 +384,34 @@ fn problem(text: &str) -> Problem {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_the_accepted_image_and_submitted_files_can_supply_a_build() -> Outcome {
+	let (mut guild, o) = setup(1).await?;
+	let mut builder = Builder::listen().await?;
+	builder.enable(&mut guild).await?;
+	let (p, id) = (&o.person, &o.workspace.id);
+	let cid = p.create_contract(id, &files("saved"), &random()).await?.id;
+	let mut different = builder.next().await?.accept();
+	different.input.source = "different".into();
+	different.build();
+	let wrong = builder.next().await?.accept();
+	let line = ResultLine {
+		attempt_id: wrong.input.attempt_id,
+		image_id: "a".repeat(40),
+		message: None,
+		result: Build::Refused { refusal: Refusal::Problems { problems: vec![problem("other image")] } },
+	};
+	assert!(wrong.answer.send(line).is_ok());
+	let next = builder.next().await?;
+	assert_eq!(next.input.source, "saved");
+	next.accept().build();
+	let v = finished(p, id, &cid, 1).await?;
+	assert_eq!(v.state, VersionState::Built);
+	assert!(v.problems.is_empty());
+	assert_eq!(guild.all("contract_versions").await?[0]["tries"], 3);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn limits_refuse_after_two_tries_and_builder_failures_stop_after_three() -> Outcome {
 	let (mut guild, o) = setup(1).await?;
 	let (p, id) = (&o.person, &o.workspace.id);
@@ -389,7 +419,7 @@ async fn limits_refuse_after_two_tries_and_builder_failures_stop_after_three() -
 	builder.enable(&mut guild).await?;
 	guild.add().await?;
 	let cid = p.create_contract(id, &files("slow"), &random()).await?.id;
-	for (n, reason) in [(1, "90 seconds"), (2, "memory")] {
+	for (n, reason) in [(1, "90 seconds. Split long proofs"), (2, "memory")] {
 		if n == 2 {
 			p.publish_contract_version(id, &cid, &files("large"), &random()).await?;
 		}
@@ -407,8 +437,12 @@ async fn limits_refuse_after_two_tries_and_builder_failures_stop_after_three() -
 	claim_state(&guild, true).await?;
 	drop(lost);
 	let wrong = builder.next().await?.accept();
-	let _ =
-		wrong.answer.send(ResultLine { attempt_id: "earlier".into(), image_id: IMAGE.into(), result: Build::TooLong });
+	let _ = wrong.answer.send(ResultLine {
+		attempt_id: "earlier".into(),
+		image_id: IMAGE.into(),
+		message: None,
+		result: Build::TooLong,
+	});
 	until("stopped", 10, async || {
 		let docs = guild.all("contract_versions").await?;
 		Ok((docs[2]["stopped"] == true).then_some(()))
@@ -502,6 +536,33 @@ async fn erasure_during_a_build_wins_even_when_the_owner_changes() -> Outcome {
 	Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_the_workspace_during_a_build_releases_the_place() -> Outcome {
+	let (mut guild, o) = setup(1).await?;
+	let mut builder = Builder::listen().await?;
+	builder.enable(&mut guild).await?;
+	let id = &o.workspace.id;
+	o.person.create_contract(id, &files("removed"), &random()).await?;
+	let pending = builder.next().await?.accept();
+	claim_state(&guild, true).await?;
+	let root = client(&guild.url, "dev-person-root");
+	let request = CreateErasure {
+		workspace_id: id.clone(),
+		member: "alice".into(),
+		erase_text: false,
+		erase_workspace: true,
+		new_owner: None,
+	};
+	root.create_erasure(&request, &random()).await?;
+	let other = space(&o.person, Owner::Person("alice".into())).await?;
+	o.person.create_contract(&other, &files("next"), &random()).await?;
+	pending.build();
+	let a = builder.next().await?;
+	assert_eq!(a.input.source, "next");
+	a.accept().build();
+	guild.clean().await
+}
+
 #[cfg(guild_builtin = "write-a-text")]
 fn text_files() -> CreateContract {
 	CreateContract::Source {
@@ -524,6 +585,7 @@ async fn authored_correction_refusal_third_rejection_and_replay_after_switching_
 	let version = finished(p, id, &cid, 1).await?;
 	assert_eq!(version.state, VersionState::Built);
 	guild.replicas[1].kill().await;
+	guild.replicas[0].kill().await;
 	guild.settings.retain(|(name, _)| !name.starts_with("GUILD_BUILDER") && *name != "GUILD_CONTRACT_BUILDS");
 	if let Ok(previous) = std::env::var("GUILD_TEST_BUILD_READER") {
 		guild.program = Some(format!("{previous}/guild"));
