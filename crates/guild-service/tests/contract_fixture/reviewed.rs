@@ -197,6 +197,9 @@ async fn both_risks_must_answer_and_only_data_protection_can_enable_the_judge() 
 			let (left, right) = tokio::join!(claim_judge(), claim_judge());
 			assert_ne!(left.is_ok(), right.is_ok());
 			let brief = left.or(right)?;
+			let goal = &brief.work_item.goal;
+			assert!(!goal.contains("Why you are asked"));
+			assert!(goal.contains("What was found about it:\n- Check the risks of merging this commit"), "{goal}");
 			for review in &reviews {
 				assert!(brief.work_item.goal.contains(&review.key));
 				let full = judge.get_work_item(id, &review.key).await?;

@@ -157,7 +157,12 @@ async fn keep_the_verdicts_and_the_commit_in_a_long_question() -> Outcome {
 	let worker = o.worker(0);
 	worker.submit_run(&take(&worker, &safe).await?, &result, &random()).await?;
 	let vote = latest(&o, &root).await?;
-	assert!(vote.goal.contains(&commit) && vote.goal.contains("did not pass. Exit code 9."));
+	assert_eq!(vote.goal.chars().count(), 16_000);
+	assert!(vote.goal.starts_with(&format!(
+		"{}\n\nWhy you are asked:\n- Check whether a person must approve ({}) did not pass. Exit code 9.\n\nYour role:",
+		vote.title, safe.key
+	)));
+	assert!(vote.goal.contains(&commit));
 	assert!(vote.goal.contains(&format!("500 more values are in {}.", build.key)));
 	assert!(!vote.goal.contains("hidden"));
 	assert!(vote.goal.contains("https://example.org/change"));
@@ -170,7 +175,7 @@ async fn keep_the_verdicts_and_the_commit_in_a_long_question() -> Outcome {
 		assert!(goal.find(&commit).unwrap() < goal.find("Branch").unwrap());
 		assert_eq!(goal.matches(": approved.").count(), 2);
 		assert!(goal.contains("Run tests") && goal.contains("passed. Exit code 0."));
-		let line = goal.lines().find(|l| l.contains(&safe.key)).unwrap();
+		let line = goal.lines().find(|l| l.contains(&format!("({}), by ", safe.key))).unwrap();
 		assert!(line.contains("worker 0") && line.contains("did not pass. Exit code 9."));
 	}
 	assert!(merge.goal.contains("Decided in this run:"));

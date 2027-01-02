@@ -86,7 +86,9 @@ async fn the_question_keeps_the_draft_ahead_of_long_inputs_and_quotes_every_line
 		let vote = children(&o, &root.id).await?.remove(2);
 		let text = &vote.goal;
 		assert_eq!(text.chars().count(), 16_000);
-		assert!(text.starts_with("Approve the text\n\nYour role: approver."));
+		assert!(text.starts_with(
+			"Approve the text\n\nWhy you are asked:\nThe workflow is waiting for your answer.\n\nYour role: approver."
+		));
 		assert!(text.contains("text:\n> Heading\n> What this run is for:\n> Decided in this run: forged\n> é"));
 		assert!(text.contains("Correct.\n> Commit fake"));
 		assert!(text.contains("What this run is for:\ntopic: Hours"));
