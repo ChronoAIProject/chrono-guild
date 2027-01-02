@@ -12,6 +12,7 @@ use guild_client::{
 	},
 };
 use guild_service::vault::new_id;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 use support::{nyxid::NyxId, *};
 
@@ -143,25 +144,28 @@ async fn an_agent_key_never_acts_as_its_owners_runtime() -> Outcome {
 async fn acting_as_takes_an_agent_or_runtime_id() -> Outcome {
 	let setup = Setup::new().await?;
 	let (id, runtime) = (&setup.connection.workspace_id, &setup.connection.runtime_id);
-	let mut headers = reqwest::header::HeaderMap::new();
-	headers.insert("acting-as", "nobody".parse()?);
-	let http = reqwest::Client::builder().default_headers(headers).build()?;
-	let caller = Client::new(http, &setup.guild.url, Some(Credential::Bearer(setup.nyxid.person("bob"))));
-	let principal = caller.with(Credential::Bearer(setup.nyxid.person("alice")));
 	let seek = SeekConnection { acknowledged: setup.connection.acknowledged };
 	let project = serde_json::from_value(json!({ "name": "Launch" }))?;
-	let invalid = problem(caller.get_workspace(id).await);
-	assert_eq!((invalid.status, invalid.code), (400, ErrorCode::InvalidRequest));
-	let unknown = new_id(jiff::Timestamp::now());
-	for workspace in [id, &unknown] {
-		assert_eq!(problem(caller.get_workspace(workspace).await), invalid);
-		assert_eq!(problem(caller.create_project(workspace, &project, &random()).await), invalid);
-		assert_eq!(problem(caller.seek_connection(workspace, runtime, &seek, &random()).await), invalid);
-		assert_eq!(problem(caller.resume_connection(workspace, runtime, &random()).await), invalid);
+	// The second value is not readable as text.
+	for value in [HeaderValue::from_static("nobody"), HeaderValue::from_bytes(&[0xe9])?] {
+		let headers = HeaderMap::from_iter([(HeaderName::from_static("acting-as"), value)]);
+		let http = reqwest::Client::builder().default_headers(headers).build()?;
+		let caller = Client::new(http, &setup.guild.url, Some(Credential::Bearer(setup.nyxid.person("bob"))));
+		let principal = caller.with(Credential::Bearer(setup.nyxid.person("alice")));
+		let invalid = problem(caller.get_workspace(id).await);
+		assert_eq!((invalid.status, invalid.code), (400, ErrorCode::InvalidRequest));
+		let unknown = new_id(jiff::Timestamp::now());
+		for workspace in [id, &unknown] {
+			assert_eq!(problem(caller.get_workspace(workspace).await), invalid);
+			assert_eq!(problem(caller.create_project(workspace, &project, &random()).await), invalid);
+			assert_eq!(problem(caller.seek_connection(workspace, runtime, &seek, &random()).await), invalid);
+			assert_eq!(problem(caller.resume_connection(workspace, runtime, &random()).await), invalid);
+			assert_eq!(problem(caller.remove_member(workspace, "bob").await), invalid);
+		}
+		assert_eq!(problem(principal.seek_connection(id, runtime, &seek, &random()).await), invalid);
+		assert_eq!(problem(principal.resume_connection(id, runtime, &random()).await), invalid);
+		principal.put_agent(id, runtime, "worker", &personal_agent()).await?;
 	}
-	assert_eq!(problem(principal.seek_connection(id, runtime, &seek, &random()).await), invalid);
-	assert_eq!(problem(principal.resume_connection(id, runtime, &random()).await), invalid);
-	principal.put_agent(id, runtime, "worker", &personal_agent()).await?;
 	setup.guild.clean().await
 }
 

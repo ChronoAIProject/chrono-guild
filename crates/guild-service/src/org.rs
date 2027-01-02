@@ -71,7 +71,7 @@ impl Cx<'_> {
 
 	/// The caller's own record, if they name themselves. This asks NyxID for no role.
 	async fn own_record(&mut self, subject: &str) -> Result<Option<MemberDoc>, Fault> {
-		if self.call().caller.subject != subject || self.header("acting-as").is_some() {
+		if self.call().caller.subject != subject || self.call().headers.contains_key("acting-as") {
 			return Ok(None);
 		}
 		self.load_workspace(self.segment("workspace_id")).await?;
