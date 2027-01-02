@@ -1095,22 +1095,36 @@ async fn replay_rejects_assignee_gone_before_the_decision_went_out() -> Outcome 
 	guild.clean().await
 }
 
+/// A step that the history does not know, in the phase of the last turn.
+async fn another_step(guild: &Guild, root: &WorkItemId) -> Outcome<(u64, Value)> {
+	let doc = guild.all("contract_runs").await?.remove(0);
+	let mut step = doc["steps"][0].clone();
+	step["item"] = json!(root);
+	step["phase"] = doc["run"]["ordered_in"].clone();
+	Ok((doc["run"]["steps"]["ordered"].as_u64().unwrap(), step))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_checks_the_question_and_phase_of_a_decision() -> Outcome {
 	let (guild, office, root) = limited_run(1).await?;
 	write(&office, &children(&office, &root).await?[0]).await?;
 	let id = &office.workspace.id;
 	let key = format!("{id}/{root}");
+	let (_, mut decision) = another_step(&guild, &root).await?;
+	decision["ask"] = json!(root.as_str().replacen("wrk_", "ask_", 1));
 	guild
 		.edit("contract_runs", &key, |doc| {
-			doc["steps"] = json!([doc["steps"][0], doc["steps"][0]]);
+			doc["steps"] = json!([doc["steps"][0], decision]);
 			doc["run"]["steps"]["ordered"] = json!(2);
 		})
 		.await?;
-	let copied = replay_with_end(&guild, &office, &root, &json!({"reason":"assignee_gone"})).await?;
-	guild.edit("contract_runs", &key, |doc| doc["steps"][1]["phase"] = doc["run"]["ordered_in"].clone()).await?;
-	let missing_question = office.person.verify_contract_run(id, &root).await?.ok;
-	assert_eq!([copied, missing_question], [false, false]);
+	assert!(replay_with_end(&guild, &office, &root, &json!({"reason":"assignee_gone"})).await?);
+	for (field, wrong) in [("phase", json!(1)), ("ask", Value::Null)] {
+		guild.edit("contract_runs", &key, |doc| doc["steps"][1][field] = wrong.clone()).await?;
+		assert!(!office.person.verify_contract_run(id, &root).await?.ok, "{field}");
+		guild.edit("contract_runs", &key, |doc| doc["steps"][1] = decision.clone()).await?;
+		assert!(office.person.verify_contract_run(id, &root).await?.ok, "{field}");
+	}
 	guild.clean().await
 }
 
@@ -1167,19 +1181,22 @@ async fn replay_checks_the_step_count_after_access_loss_and_success() -> Outcome
 	let mut accepted = vec![];
 	for (guild, office, root) in [lost_membership_run().await?, successful_run().await?] {
 		let id = &office.workspace.id;
+		let key = format!("{id}/{root}");
+		let (ordered, step) = another_step(&guild, &root).await?;
+		guild.edit("contract_runs", &key, |doc| doc["run"]["steps"]["ordered"] = json!(ordered + 1)).await?;
+		let count = office.person.verify_contract_run(id, &root).await?.ok;
 		guild
-			.edit("contract_runs", &format!("{id}/{root}"), |doc| {
-				doc["steps"] = json!([doc["steps"][0], doc["steps"][0]]);
-				let ordered = doc["run"]["steps"]["ordered"].as_u64().unwrap();
-				doc["run"]["steps"]["ordered"] = json!(ordered + 1);
+			.edit("contract_runs", &key, |doc| {
+				doc["run"]["steps"]["ordered"] = json!(ordered);
+				doc["steps"].as_array_mut().unwrap().push(step.clone());
 			})
 			.await?;
-		if office.person.verify_contract_run(id, &root).await?.ok {
-			accepted.push(office.person.get_contract_run(id, &root).await?.state);
-		}
+		accepted.push([count, office.person.verify_contract_run(id, &root).await?.ok]);
+		guild.edit("contract_runs", &key, |doc| drop(doc["steps"].as_array_mut().unwrap().pop())).await?;
+		assert!(office.person.verify_contract_run(id, &root).await?.ok);
 		guild.clean().await?;
 	}
-	assert!(accepted.is_empty(), "{accepted:?}");
+	assert_eq!(accepted, [[false, false], [false, false]]);
 	Ok(())
 }
 
