@@ -493,3 +493,41 @@ async fn approval_refuses_an_unknown_independence_rule() -> Outcome {
 	assert_eq!(error.problem.errors[0].field, "/roles/review");
 	guild.clean().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "run a closed-builder service and set GUILD_TEST_BUILDER_{URL,CA,CERT,KEY}"]
+async fn closed_builder_can_build_an_authored_workflow() -> Outcome {
+	let mut guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let o = Office::open_as(callers, Delivery::Stream, 0, 1).await?;
+	guild.settings.push(("GUILD_CONTRACT_BUILDS", "true".into()));
+	for name in ["GUILD_BUILDER_URL", "GUILD_BUILDER_CA", "GUILD_BUILDER_CERT", "GUILD_BUILDER_KEY"] {
+		guild.settings.push((name, std::env::var(name.replace("GUILD_", "GUILD_TEST_"))?));
+	}
+	guild.add().await?;
+	let id = &o.workspace.id;
+	let request = CreateContract::Source {
+		outline: include_str!("../../../contracts/builder/tests/small/outline.json").into(),
+		source: include_str!("../../../contracts/builder/tests/small/contract.rs").into(),
+	};
+	let cid = o.person.create_contract(id, &request, &random()).await?.id;
+	let version = until("closed builder result", 140, async || {
+		let v = o.person.get_contract_version(id, &cid, 1).await?;
+		Ok((v.state != VersionState::Submitted || !v.problems.is_empty()).then_some(v))
+	})
+	.await?;
+	assert_eq!(version.state, VersionState::Built);
+	assert!(!version.promises.is_empty() && !version.examples.is_empty());
+	let reader = o.person.put_member(id, "bob", &PutMember::new("Reviewer", Role::Member)).await?;
+	let roles = [
+		("writer".into(), Assignee::Member(o.workspace.escalation_contact.clone())),
+		("reader".into(), Assignee::Member(reader.id)),
+	]
+	.into();
+	let approval = ApproveContract { hash: version.hash, roles, checks: Default::default() };
+	o.person.approve_contract(id, &cid, 1, &approval).await?;
+	let start = serde_json::from_value(json!({"needs":{"draft":"A short note"}}))?;
+	let root = o.person.start_contract(id, &cid, &start, &random()).await?;
+	assert!(o.person.verify_contract_run(id, &root.id).await?.ok);
+	guild.clean().await
+}

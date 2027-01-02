@@ -44,6 +44,7 @@ pub struct App {
 	pub spend_reporters: BTreeSet<String>,
 	pub work_stats: bool,
 	pub contracts: bool,
+	pub builder: Option<crate::builder::Client>,
 	pub reviewed_contracts: bool,
 	/// Shared with NyxID. Without it, no NyxID event is accepted.
 	pub identity_secret: Option<String>,
@@ -121,6 +122,7 @@ impl App {
 			spend_reporters: BTreeSet::new(),
 			work_stats: false,
 			contracts: false,
+			builder: None,
 			reviewed_contracts: false,
 			identity_secret: None,
 			address_position: None,

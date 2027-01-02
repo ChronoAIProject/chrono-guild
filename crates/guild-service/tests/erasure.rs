@@ -2050,6 +2050,25 @@ async fn offered(guild: &Guild, office: &Office, recipient: &str) -> Outcome<Con
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn build_offers_by_an_erased_giver_go_even_when_the_text_stays() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let office = open(&guild).await?;
+	let (id, root) = (&office.workspace.id, person(&guild, "root"));
+	let cid = offered(&guild, &office, THEIRS).await?;
+	let giver = office.person.put_member(id, "bob", &PutMember::new("Reviewer", Role::Admin)).await?;
+	guild.grant(id, &cid, &giver.id, OTHERS).await?;
+	office.person.remove_member(id, "bob").await?;
+	let job = root.create_erasure(&erase(&office, "bob"), &random()).await?;
+	guild.age_erasure(&job.id).await?;
+	done(&root, &job.id).await?;
+	let grants = guild.all("contract_grants").await?;
+	assert_eq!(grants.len(), 1);
+	assert_eq!(grants[0]["recipient"], THEIRS);
+	assert!(office.person.get_contract_version(id, &cid, 1).await?.source.is_some());
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn build_records_follow_erasure_after_a_change_of_owner() -> Outcome {
 	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into()), stored_key()]).await?;
 	let office = open(&guild).await?;

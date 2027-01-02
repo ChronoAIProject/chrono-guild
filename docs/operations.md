@@ -185,15 +185,16 @@ A backup is older than some erasures, so a restored database knows people again 
 Back up the whole database. Include `contract_versions` with their build details, `builder` with the withdrawn images, `build_turns` with each owner's last turn and those of their workspaces, and `contract_grants` with one offer per version and recipient. The turn records and offers use the same sealing keys as the versions.
 
 1. **Every day, and after each erasure**, run `guild erasures export --file <file>` and store the file apart from the database. The command replaces an older file only when the new list is whole. The list has one JSON object for each erasure, with ids and times. The last line has their number, a digest and the time. It has no names and no text, so it needs no protection beyond that of a log. Each list has every erasure that was ever made here, so you need only the newest. `guild_erasure_list_age_seconds` says how old it is. Guild knows only that the command wrote it, and not whether it is still where you store it.
-2. **Stop every replica that uses the database which you replace**, and start none before step 6. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
+2. **Stop every replica that uses the database which you replace**, and start none before step 7. A replica that runs would go on writing into a database that changes under it. Then **restore the database**, together with access to the key that wraps its data keys. If others use the cluster too, restore into a separate one, because a restore in place also sets their data back.
 3. **Run `guild erasures apply --file <file>`** with the settings for the database and the keys. Without `--file`, it reads the list from the standard input. It refuses a list that was cut off or changed, that an older version of Guild wrote, or that is older than the backup, and then it has changed nothing. Otherwise it raises the event numbers of every workspace, repeats each erasure, and ends when all are done. If it stops halfway, run it again. Until every workspace has new numbers and each erasure has at least begun, no replica starts, and the message says what is missing. Running it twice does no harm.
 
    If the backup is newer than every list, as it can be after a restore to a point in time, write a list from the restored database with `guild erasures export` and apply that. Then erase again whoever was erased after the backup, because no list has them.
-   Compare `guild builder list` with the saved list. Run `guild builder withdraw <image-id>` again for each missing ID before any replica serves. Keep any additional withdrawals in the backup.
+
 4. **Read what it printed.** `workspaces with raised event numbers:` has to be the number of all workspaces. With 0, the database is empty. If the person was the only owner in the backup, the member with the highest role becomes an owner, and the command names them. If a workspace has no active member left, it says so.
-5. If you restored into a separate cluster, stop the replicas that still use the old one. Then let Guild use the new one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
-6. Empty Valkey or change `GUILD_ENVIRONMENT`, so that nothing from before the restore stays there. Then start the replicas.
-7. The database does not have what a product registered after the backup. If a product keeps its own list of runtimes, connections or agents, let it register them again.
+5. **Check image withdrawals on every restore.** Compare `guild builder list` with the saved list. Run `guild builder withdraw <image-id>` for each missing ID. Keep any additional withdrawals in the backup.
+6. If you restored into a separate cluster, stop the replicas that still use the old one. Then let Guild use the new one, or copy Guild's database back with `mongodump` and `mongorestore --drop`.
+7. Empty Valkey or change `GUILD_ENVIRONMENT`, so that nothing from before the restore stays there. Then start the replicas.
+8. The database does not have what a product registered after the backup. If a product keeps its own list of runtimes, connections or agents, let it register them again.
 
 [Practise a restore](practise-a-restore.md) goes through all of this with made-up people on your own machine. [Test a restore](deployment.md#test-a-restore) does it with a real backup, without harm to the live service.
 
@@ -251,6 +252,8 @@ An erasure always belongs to a workspace. Someone can have records outside every
 4. Wait until `getErasure` says `done`.
 
 A backup from before step 2 does not know this erasure, so `guild erasures apply` cannot repeat it. Keep the request, apart from the database, until every backup from before it is gone. After a restore in that time, do the four steps again.
+
+The same risk applies to someone who received an offer, later joined a workspace and was erased there. A backup from between the offer and the membership can restore the offer. Keep the request and repeat these steps after restoring such a backup.
 
 ## When Valkey is slow, down or empty
 

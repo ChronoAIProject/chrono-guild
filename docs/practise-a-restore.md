@@ -48,7 +48,7 @@ docker compose exec -T mongodb mongodump --port "${GUILD_TEST_MONGODB_PORT:-2820
 ls -l backup.gz
 ```
 
-## 4. Erase the person, and store the list
+## 4. Erase the person, withdraw a test image and save both lists
 
 Root is a platform administrator in the mock. The erasure takes a little more than two minutes, because Guild looks at everything a second time after two.
 
@@ -59,6 +59,8 @@ erasure=$(call root POST admin/erasures \
 until [ "$(call root GET "admin/erasures/$erasure" | jq -r .state)" = done ]; do sleep 5; done
 target/release/guild erasures export --file list
 cat list
+target/release/guild builder withdraw 0123456789abcdef0123456789abcdef01234567
+target/release/guild builder list > withdrawals
 ```
 
 The list has one line for the erasure and a last line with their number, a digest and the time.
@@ -95,6 +97,14 @@ target/release/guild keys
 
 The second command says that the documents are sealed with the current key. If `apply` stops halfway, run it again. Guild does not start until every workspace has new event numbers and every erasure of the list has at least begun, and it says what is missing.
 
+The backup also predates the withdrawal. The first command prints nothing. Reapply the saved withdrawal and check that the lists match. The final command prints nothing on success.
+
+```sh
+target/release/guild builder list
+target/release/guild builder withdraw "$(cat withdrawals)"
+target/release/guild builder list | diff withdrawals -
+```
+
 ## 7. Check, and serve again
 
 ```sh
@@ -117,7 +127,7 @@ With Valkey, give a restored database an empty one or another `GUILD_ENVIRONMENT
 ```sh
 kill %1 && wait %1
 docker compose down
-rm -f backup.gz list half live.log restored.log
+rm -f backup.gz list half withdrawals live.log restored.log
 unset GUILD_MASTER_KEYS GUILD_MOCK_KEY GUILD_MONGODB_DATABASE GUILD_MONGODB_URL GUILD_ENVIRONMENT GUILD_LISTEN
 ```
 

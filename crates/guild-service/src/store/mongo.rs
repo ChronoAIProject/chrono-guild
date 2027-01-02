@@ -340,6 +340,34 @@ impl MongoTx {
 		Ok(found)
 	}
 
+	pub(super) async fn waiting(&mut self, name: &str, skip: Option<&str>) -> Result<Vec<super::Waiting>, Fault> {
+		let mut waiting = doc! { "i.waiting": { "$exists": true } };
+		if let Some(key) = skip {
+			waiting.insert("_id", doc! { "$ne": key });
+		}
+		let pipeline = [
+			doc! { "$match": waiting },
+			doc! { "$sort": pair("waiting", "saved_ms") },
+			doc! { "$group": {
+				"_id": "$i.waiting", "workspace": { "$first": "$i.waiting" },
+				"version": { "$first": "$_id" }, "saved_ms": { "$first": "$i.saved_ms" },
+				"count": { "$sum": 1_i64 }
+			} },
+		];
+		let mut cursor = self
+			.table(name)
+			.aggregate(pipeline)
+			.with_type::<super::Waiting>()
+			.session(&mut self.session)
+			.await
+			.map_err(fault)?;
+		let mut groups = vec![];
+		while let Some(row) = cursor.next(&mut self.session).await {
+			groups.push(row.map_err(fault)?);
+		}
+		Ok(groups)
+	}
+
 	pub async fn first_by(
 		&mut self,
 		name: &str,

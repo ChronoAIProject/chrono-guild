@@ -68,6 +68,29 @@ impl MemoryTx {
 		}
 	}
 
+	pub(super) fn waiting(&self, name: &str, skip: Option<&str>) -> Result<Vec<super::Waiting>, Fault> {
+		let mut groups = BTreeMap::new();
+		for (key, row) in self.0.get(name).into_iter().flatten() {
+			if Some(key.as_str()) == skip {
+				continue;
+			}
+			let Some(workspace) = texts(&row.index, "waiting").pop() else { continue };
+			let saved_ms = number(&row.index, "saved_ms").unwrap_or_default();
+			let group = groups.entry(workspace.clone()).or_insert(super::Waiting {
+				workspace: workspace.try_into().map_err(Fault::internal)?,
+				version: key.clone(),
+				saved_ms,
+				count: 0,
+			});
+			group.count += 1;
+			if saved_ms < group.saved_ms {
+				group.version.clone_from(key);
+				group.saved_ms = saved_ms;
+			}
+		}
+		Ok(groups.into_values().collect())
+	}
+
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
 		let mut found: Vec<_> = rows.filter_map(|(key, row)| Some((key.clone(), number(&row.index, field)?))).collect();

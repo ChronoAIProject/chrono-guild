@@ -404,9 +404,27 @@ pub struct BuildStatus {
 #[derive(Default, Serialize, Deserialize)]
 pub struct BuilderDoc {
 	pub withdrawn: BTreeSet<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub claim: Option<BuildClaim>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub pause: Option<BuildPause>,
 	// A withdrawal must preserve claims written by a newer server.
 	#[serde(flatten)]
 	pub other: BTreeMap<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BuildClaim {
+	pub attempt_id: String,
+	pub version: String,
+	pub until_ms: i64,
+	pub image_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct BuildPause {
+	pub until_ms: i64,
+	pub delay_ms: i64,
 }
 
 impl BuilderDoc {
@@ -478,7 +496,7 @@ pub struct ContractRunDoc {
 }
 
 impl ContractVersionDoc {
-	fn waiting(&self) -> bool {
+	pub fn waiting(&self) -> bool {
 		self.version.state == VersionState::Submitted
 			&& self.version.source.is_some()
 			&& self.version.build.is_none()

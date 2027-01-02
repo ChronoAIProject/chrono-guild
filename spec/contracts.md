@@ -1,6 +1,6 @@
 # Contracts
 
-A contract describes how work moves from one step to the next. Its outline names the inputs, roles, limits, steps and states. A builder turns the program into a module and records which promises it proves. The server never builds the program.
+A contract describes how work moves from one step to the next. Its outline names the inputs, roles, limits, steps and states. A builder turns the program into a module and records which promises it proves. Only the separate builder compiles the program.
 
 **Availability.** With `GUILD_CONTRACTS` off, all 15 calls return `404 not_found`. They save nothing and send no event. With it on, callers can create, publish, read and approve contracts and revoke approval. Callers can [start a run](#run-the-work), read its state and graph, list its history and verify it. Moving a run is not available yet. Use `listBuiltInContracts` to see the contracts packaged with this build.
 
@@ -25,11 +25,25 @@ For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256
 
 In the outline, a `decide` step that allows work to continue names its `release` option exactly as it appears in `options`. Omit it when every answer stops the run. Such a decision requires a role marked `person` and a person to answer it. A role cannot exclude itself. Only work steps can declare `gives`, with at most 30 outputs. At most one output per step can have type `commit`. A check uses that commit to identify the result. Only a check can set `report`. Omit it when false.
 
-A version from files starts as `submitted`. You can read its files and publish a new version. This server cannot approve or run submitted source. Choose a built-in contract to start a run. A built-in version already has a build record, promises and examples and starts as `built`. A build can leave a version `built` or `refused`. Read `problems` for the file, line, column and explanation.
+### After submission
+
+A built-in copy starts as `built`. Saving files returns at once with the version in `submitted`. Read `getContractVersion` for the current state and `problems`. Repeating the save with the same key returns the original answer. Publishing another version leaves the current approval in place.
+
+[Workflow builds](../docs/deployment.md#workflow-builder) default to off. When enabled, Guild also finds earlier submissions that still have their files, have no build record and have not stopped. There is no queue limit. Archived workspaces wait until active. The owner who has waited longest since their last turn goes first. The same rule selects one of that owner's workspaces. In that workspace, Guild takes the oldest submission. An owner with a build in progress waits.
+
+Guild allows 15 seconds for acceptance. Each accepted build can take up to 90 seconds. Guild reserves the place for 120 seconds from acceptance so the result can arrive. Each owner ahead can take one turn before yours. Within an owner the same applies to workspaces. There is no fixed maximum wait.
+
+| What happened | What you see |
+| --- | --- |
+| The builder was busy, unreachable or disconnected before acceptance | `submitted`. The explanation gives the next retry time. The pause doubles from one second to at most five minutes. These retries use no attempts. |
+| The builder accepted the files and finished | `built`. Check the promises and examples before approval. Building grants no approval. |
+| The builder rejected the source, proof or module | `refused`. Read the file, line, column and explanation. The build limits are 64 KiB for the program and 1 MiB for the module. Guild still saves a larger program within the two-file limit. |
+| The build reached 90 seconds or 2 GiB | Guild retries after the first attempt. A limit reached on the second or later attempt gives `refused` with the reason. |
+| A tool failed or an accepted build lost its result | `submitted`. After three attempts Guild stops and explains the failure. Submit the files as a new version to start over. |
+
+An orderly shutdown returns the place without spending an attempt. A late answer cannot replace a later attempt or restore erased files. Build changes update the version and the contract together and emit `contract.changed` with `build` among the changed fields. The image ID, attempt count and stop flag stay in storage. There is no sharing outside the workspace.
 
 The builder always proves the outline and lists it first. A version has `proven` set to true only if it has at least one promise and every promise has a proof of the library statement for that version.
-
-Guild saves a version from files with `built_in` set to false. It waits for a build while it is `submitted`, still has its files, has no build record and has not been stopped. Guild can read a builder image ID, build status and reason, attempt count and stop flag on a stored version. Older versions and built-in copies need none of these fields. These details stay in storage. This release neither builds the files nor offers copies outside the workspace.
 
 For an unproven promise on a built version, `reason` tells you what the builder checked.
 
@@ -424,7 +438,7 @@ In `started` and `moved`, `module_sha256` is the SHA-256 digest of the module in
 
 The `facts` on an event record the checks that depend on the workspace. They contain flags and numbers for the delivery rule. A principal number identifies the same actor or owner within one run. For work and review results, the membership flag records the check at claim, even when a person accepts the result later. Guild checks a person's right to decide when they answer.
 
-Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
+Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns of built-in and authored workflows use separate workers. Each server admits one authored call per workspace owner at a time. A busy engine returns `503 unavailable`. Retry the same request. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
 
 Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
 

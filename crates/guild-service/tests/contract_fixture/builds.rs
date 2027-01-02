@@ -533,28 +533,6 @@ async fn authored_correction_refusal_third_rejection_and_replay_after_switching_
 	guild.clean().await
 }
 
-#[cfg(guild_builtin = "write-a-text")]
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "run a closed-builder service and set GUILD_TEST_BUILDER_{URL,CA,CERT,KEY}"]
-async fn closed_builder_can_build_an_authored_workflow() -> Outcome {
-	let (mut guild, o) = setup(1).await?;
-	guild.settings.push(("GUILD_CONTRACT_BUILDS", "true".into()));
-	for name in ["GUILD_BUILDER_URL", "GUILD_BUILDER_CA", "GUILD_BUILDER_CERT", "GUILD_BUILDER_KEY"] {
-		guild.settings.push((name, std::env::var(name.replace("GUILD_", "GUILD_TEST_"))?));
-	}
-	guild.add().await?;
-	let id = &o.workspace.id;
-	let cid = o.person.create_contract(id, &text_files(), &random()).await?.id;
-	let version = until("closed builder result", 140, async || {
-		let v = o.person.get_contract_version(id, &cid, 1).await?;
-		Ok((v.state != VersionState::Submitted || !v.problems.is_empty()).then_some(v))
-	})
-	.await?;
-	assert_eq!(version.state, VersionState::Built);
-	run_text(&o, &cid, version).await?;
-	guild.clean().await
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn builder_settings_are_checked_before_listening_and_errors_do_not_echo_keys() -> Outcome {
 	let guild = Guild::with(0, vec![("GUILD_CONTRACTS", "true".into())]).await?;

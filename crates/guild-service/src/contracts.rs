@@ -495,10 +495,12 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		return Err(Fault::field("/hash", "does not match this version"));
 	}
 	if version.state != VersionState::Built {
-		return Err(refuse(
-			ErrorCode::InvalidState,
-			"Only built versions can be approved. This server does not run submitted source.",
-		));
+		let detail = if cx.app.builder.is_some() {
+			"Only built versions can be approved. Check this version's build problems."
+		} else {
+			"Only built versions can be approved. This server does not run submitted source."
+		};
+		return Err(refuse(ErrorCode::InvalidState, detail));
 	}
 	assignments(cx, &Who::Member(member.clone()), &member.id, &version.outline, &wanted.roles, &wanted.checks).await?;
 	if !stored.is_catalog_version() {

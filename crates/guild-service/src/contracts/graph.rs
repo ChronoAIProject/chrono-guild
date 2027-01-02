@@ -33,7 +33,7 @@ fn node_kind(step: StepKind) -> Option<NodeKind> {
 }
 
 // Earlier builders omitted step numbers. Fill only unambiguous matches.
-pub(super) fn examples(version: &mut ContractVersion) {
+pub(crate) fn examples(version: &mut ContractVersion) {
 	let outline = &version.outline;
 	for example in &mut version.examples {
 		let graph = &mut example.graph;
