@@ -74,10 +74,35 @@ def eventually(check, seconds=10):
     raise AssertionError("condition did not become true")
 
 
+def watch_memory(container):
+    # The cgroup disappears on exit. Keep its last counters outside the builder's memory and PID limits.
+    driver = docker("info", "--format", "{{.CgroupDriver}}")
+    group = f"system.slice/docker-{container}.scope" if driver == "systemd" else f"docker/{container}"
+    mount = f"type=bind,source=/sys/fs/cgroup/{group}/memory.events,target=/events,readonly"
+    return subprocess.Popen(["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--cap-drop", "ALL",
+                             "--security-opt", "no-new-privileges", "--user", "65532:65532", "--mount", mount,
+                             "--entrypoint", "python3", IMAGE, "-c", """
+import select
+with open("/events") as events:
+    poll = select.poll()
+    poll.register(0, select.POLLIN)
+    poll.register(events, select.POLLPRI)
+    last = events.read()
+    while poll.poll()[0][0] == events.fileno():
+        try:
+            events.seek(0)
+            last = events.read()
+        except OSError:
+            break
+    print(" ".join(last.splitlines()))
+"""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+
 class Service:
     def __init__(self, container, folder):
         self.container = container
         self.folder = folder
+        self.memory = None
 
     def get(self, path):
         conn = HTTPConnection("127.0.0.1", self.admin, timeout=2)
@@ -91,10 +116,16 @@ class Service:
             conn.close()
 
     def ready(self):
+        self.memory = watch_memory(self.container)
         self.port, self.admin = [int(docker("port", self.container, str(p)).split(":")[-1]) for p in (8443, 9090)]
         eventually(lambda: self.get("/alive")[0] == 200, 30)
         assert self.get("/ready")[0] == 503
         eventually(lambda: self.get("/ready")[0] == 200, 100)
+
+    def report(self):
+        events = self.memory.communicate()[0].strip() if self.memory else ""
+        state = "{{.State.Status}} ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}}"
+        print("builder", docker("inspect", "-f", state, self.container), "memory.events", events or "unavailable")
 
     def connection(self, cert="client"):
         ctx = ssl.create_default_context(cafile=str(self.folder / "ca.pem"))
@@ -141,13 +172,20 @@ def serve(image, folder, options=OPTIONS):
     container = docker("run", "-d", *options, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::9090",
                        "-v", f"{folder}/ca.pem:/certs/ca.pem:ro", "-v", f"{folder}/server.pem:/certs/server.pem:ro",
                        "-e", "BUILDER_KEY", image, "serve", env=env)
+    service = Service(container, folder)
     try:
-        service = Service(container, folder)
         service.ready()
         yield service
+    except Exception:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            docker("wait", container, timeout=2)
+        raise
     finally:
-        logs = docker("logs", container, stderr=subprocess.STDOUT)
-        docker("rm", "-f", container)
+        try:
+            service.report()
+            logs = docker("logs", container, stderr=subprocess.STDOUT)
+        finally:
+            docker("rm", "-f", container)
         print(logs.splitlines()[-1] if logs else "no server logs")
         assert "fn start" not in logs and "Writing" not in logs and "secret_marker" not in logs
 
@@ -259,6 +297,7 @@ def restart(image, folder):
                 files = docker("run", "--rm", "--network", "none", *options, "--entrypoint", "ls", IMAGE, "-A", "/tmp")
                 if signal == "KILL":
                     assert "left" in files and "input" in files
+                    service.report()
                     docker("start", service.container)
                     service.ready()
                     assert service.clean()
@@ -312,7 +351,23 @@ def faults(service):
         print(marker, "limit stopped the build")
 
 
+def check_memory_scores(folder):
+    for options in (OPTIONS, [*OPTIONS, "--oom-score-adj=950"]):
+        with serve(IMAGE, folder, options) as service:
+            service.build((SMALL / "contract.rs").read_text(), "built", SMALL)
+            score = docker("exec", service.container, "cat", "/proc/1/oom_score_adj")
+            logs = docker("logs", service.container, stderr=subprocess.STDOUT)
+            lines = [line for line in logs.splitlines() if "oom_score_adj=" in line]
+            assert len(lines) == 1 and f"oom_score_adj={score}" in lines[0], lines
+            assert ("restart" in lines[0]) == (score != "-1000"), lines
+            docker("stop", service.container)
+            assert docker("wait", service.container, timeout=10) == "0"
+            print(f"service built the small example at oom_score_adj={score} and exited 0")
+
+
 def check(folder):
+    certificates(folder)
+    check_memory_scores(folder)
     with neighbor():
         local = json.loads(docker("run", "--rm", "--pull=never", "--network", "none", *OPTIONS, "-v",
                                   f"{TEXT.absolute()}:/input:ro", IMAGE, "trial"))
@@ -324,7 +379,6 @@ def check(folder):
                                "--tmpfs", "/opt/verus/tools:mode=777", IMAGE, "serve"], text=True, capture_output=True)
     assert writable.returncode != 0 and "writable tool path /opt/verus/tools" in writable.stderr, writable.stderr
     print("writable tool path rejected")
-    certificates(folder)
     with serve(IMAGE, folder) as service:
         idle_connection(service)
         inputs = folder / "input"
@@ -347,7 +401,7 @@ USER 56419:56419
             faults(service)
         restart(test, folder)
         small = ["768m" if s == "3g" else s for s in OPTIONS]
-        with serve(test, folder, [*small, "--memory-swap", "768m"]) as service:
+        with serve(test, folder, [*small, "--memory-swap", "768m", "--oom-score-adj=-1000"]) as service:
             service.build((SMALL / "contract.rs").read_text() + "\n// memory\n", "too_much_memory", SMALL)
             assert service.get("/ready")[0] == 200 and service.clean()
             print("kernel memory kill reported as too_much_memory, service still ready")

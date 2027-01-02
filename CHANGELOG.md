@@ -48,6 +48,7 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **Workflow builder.** [The separate service](docs/deployment.md#workflow-builder) starts with any memory kill score. Each build sets its score to `1000`. Use `--oom-score-adj=-1000` when possible so the service can report `too_much_memory` and stay ready. Without it, the service can stop and restart, and Guild retries the build.
 - **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected.
 - **[Audit](spec/security.md#audit).** A disconnected runtime's principal leaves no workspace audit entry unless they are or were a member.
 - **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.

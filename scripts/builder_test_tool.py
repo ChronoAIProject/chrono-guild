@@ -39,7 +39,7 @@ def check_isolation():
     denied(socket.socketpair, {errno.ENOSYS})
     denied(lambda: os.kill(1, 0), {errno.ENOSYS})
     denied(lambda: os.kill(-1, 0), {errno.ENOSYS})
-    assert int(Path("/proc/self/oom_score_adj").read_text()) == 900
+    assert int(Path("/proc/self/oom_score_adj").read_text()) == 1000
     assert resource.getrlimit(resource.RLIMIT_NPROC) == (64, 64)
     assert resource.getrlimit(resource.RLIMIT_FSIZE) == (512 << 20, 512 << 20)
     with open("/tmp/sparse", "wb") as file:

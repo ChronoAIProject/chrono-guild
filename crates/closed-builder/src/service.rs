@@ -133,8 +133,16 @@ pub async fn serve() -> Result<()> {
 	if IMAGE.len() != 40 || !IMAGE.bytes().all(|b| b.is_ascii_hexdigit()) {
 		return Err("build the image with a full GUILD_COMMIT".into());
 	}
+	let score = std::fs::read_to_string("/proc/self/oom_score_adj")?;
+	let score = score.trim();
+	let warning = if score == "-1000" {
+		""
+	} else {
+		" A build that exhausts container memory can also stop the service. The service then restarts."
+	};
+	eprintln!("builder oom_score_adj={score}{warning}");
 	if !std::process::Command::new("/builder").arg("check-filter").env_clear().status()?.success() {
-		return Err("seccomp or process limits unavailable".into());
+		return Err("memory kill preference, seccomp or process limits unavailable".into());
 	}
 	let tls = tls()?;
 	let state = Arc::new(Service {

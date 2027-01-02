@@ -23,9 +23,10 @@ fn main() -> Result<()> {
 		std::fs::create_dir(kit)?;
 		return contract_builder::prepare_kit(kit).map_err(|error| format!("cannot build kit: {error:?}").into());
 	}
-	if command == "judge" {
-		// Prefer killing the build over PID 1. Disabling dumps can make this file root-owned.
-		let _ = std::fs::write("/proc/self/oom_score_adj", "900");
+	if matches!(command.as_str(), "judge" | "check-filter") {
+		// Disabling dumps can make this file root-owned.
+		std::fs::write("/proc/self/oom_score_adj", "1000")
+			.map_err(|e| format!("cannot set oom_score_adj for the build: {e}"))?;
 	}
 	set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
 	if command == "check-filter" {
