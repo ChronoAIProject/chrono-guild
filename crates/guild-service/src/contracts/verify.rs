@@ -55,6 +55,12 @@ impl Replay {
 		if !got.agrees_with(&current, &recorded, &original) {
 			return None;
 		}
+		let saved = doc.steps.get(self.orders.len()..)?;
+		for (order, step) in checked.new.iter().zip(saved) {
+			if step.phase != checked.phase || step.ask.is_some() != matches!(order, Order::Decide { .. }) {
+				return None;
+			}
+		}
 		self.orders_before_turn = self.orders.len();
 		self.orders.extend(checked.new);
 		self.state = checked.state;
@@ -64,16 +70,11 @@ impl Replay {
 	}
 
 	fn end(&self, doc: &ContractRunDoc, body: &Value) -> bool {
-		if body["outcome"] != json!(doc.run.state)
-			|| doc.run.ended_at.is_none()
-			|| (doc.run.state != ContractRunState::Done && body.get("result_of").is_some())
-			|| (doc.run.state == ContractRunState::Stopped && doc.adopted.is_some())
-		{
-			return false;
-		}
 		let Ok(ended) = serde_json::from_value::<ContractEnd>(body.clone()) else { return false };
-		if doc.run.ended.as_ref().is_some_and(|saved| *saved != ended)
-			|| (ended.reason != ContractEndReason::InvalidTurn && body.get("code").is_some())
+		if body["outcome"] != json!(doc.run.state)
+			|| body.get("result_of") != doc.adopted.map(Value::from).as_ref()
+			|| doc.run.ended.as_ref().is_some_and(|saved| *saved != ended)
+			|| (body.get("code").is_some() && !matches!(&self.expected, Some(Err(code)) if ended.code == Some(*code)))
 			|| (body.get("detail").is_some()
 				&& !matches!(
 					ended.reason,
@@ -81,37 +82,49 @@ impl Replay {
 				)) {
 			return false;
 		}
-		let after_turn =
-			self.batch > 0 && self.expected.is_none() && !matches!(self.orders.last(), Some(Order::End { .. }));
-		let issued = after_turn && doc.steps.len() == self.orders.len();
-		let unissued =
-			after_turn && self.orders_before_turn < self.orders.len() && doc.steps.len() == self.orders_before_turn;
-		match (ended.reason, doc.run.state) {
-			(ContractEndReason::InvalidTurn, ContractRunState::Failed) => {
-				matches!(&self.expected, Some(Err(code)) if body.get("code").is_none() || ended.code == Some(*code))
+		self.matches_run(doc, Some(ended.reason))
+	}
+
+	fn matches_run(&self, doc: &ContractRunDoc, reason: Option<ContractEndReason>) -> bool {
+		use ContractEndReason::*;
+		use ContractRunState::*;
+
+		let orders = self.orders.len();
+		let last = self.orders.last();
+		let after_turn = self.batch > 0 && self.expected.is_none() && !matches!(last, Some(Order::End { .. }));
+		let new_orders = after_turn && self.orders_before_turn < orders;
+		let (state, ordered, adopted) = match reason {
+			None if after_turn && doc.run.ended.is_none() => (Running, orders, None),
+			Some(InvalidTurn) if matches!(self.expected, Some(Err(_))) => (Failed, orders, None),
+			Some(AccessLost) if !self.events.is_empty() && matches!(self.expected, Some(Ok(_))) => {
+				(Failed, orders, None)
 			}
-			(ContractEndReason::AssigneeGone, ContractRunState::Stopped) => {
-				issued
-					&& matches!(self.orders.last(), Some(Order::Decide { .. }))
-					&& self.events.len() + 1 == self.orders.len()
-					&& !self.events.iter().any(|e| e.order.0 as usize == self.orders.len())
+			Some(OrderRefused) if new_orders && !self.events.is_empty() => (Failed, self.orders_before_turn, None),
+			Some(WorkLimit) if new_orders => (Failed, self.orders_before_turn, None),
+			Some(TimeLimit) if after_turn => (Failed, orders, None),
+			Some(Closed) if after_turn => (Canceled, orders, None),
+			Some(AssigneeGone)
+				if after_turn
+					&& matches!(last, Some(Order::Decide { .. }))
+					&& self.events.len() + 1 == orders
+					&& !self.events.iter().any(|e| e.order.0 as usize == orders) =>
+			{
+				(Stopped, orders, None)
 			}
-			(ContractEndReason::AccessLost, ContractRunState::Failed) => {
-				!self.events.is_empty() && matches!(self.expected, Some(Ok(_)))
-			}
-			(ContractEndReason::OrderRefused, ContractRunState::Failed) => unissued && !self.events.is_empty(),
-			(ContractEndReason::WorkLimit, ContractRunState::Failed) => unissued,
-			(ContractEndReason::TimeLimit, ContractRunState::Failed)
-			| (ContractEndReason::Closed, ContractRunState::Canceled) => issued,
-			(ContractEndReason::Contract, state) if self.expected.is_none() => match self.orders.last() {
-				Some(Order::End { outcome: Outcome::Done, of: Some(q) }) => {
-					state == ContractRunState::Done && body["result_of"] == q.0
-				}
-				Some(Order::End { outcome: Outcome::Stopped, of: None }) => state == ContractRunState::Stopped,
-				_ => false,
+			Some(Contract) if self.expected.is_none() => match last {
+				Some(Order::End { outcome: Outcome::Done, of: Some(q) }) => (Done, orders, Some(q.0)),
+				Some(Order::End { outcome: Outcome::Stopped, of: None }) => (Stopped, orders, None),
+				_ => return false,
 			},
-			_ => false,
-		}
+			_ => return false,
+		};
+		let open = if reason.is_some() { 0 } else { ordered - self.events.len() };
+		doc.run.state == state
+			&& doc.run.ended_at.is_some() == reason.is_some()
+			&& doc.run.steps.ordered as usize == ordered
+			&& doc.steps.len() + usize::from(reason == Some(Contract)) == ordered
+			&& doc.run.steps.open as usize == open
+			&& doc.adopted == adopted
 	}
 
 	fn deliver(&mut self, doc: &ContractRunDoc, outline: &Outline, body: &Value) -> Option<Vec<u8>> {
@@ -206,16 +219,7 @@ impl Replay {
 	}
 
 	fn complete(&self, doc: &ContractRunDoc) -> bool {
-		let open = if self.ended { 0 } else { self.orders.len().saturating_sub(self.events.len()) };
-		self.ended == doc.run.ended_at.is_some()
-			&& (self.ended
-				|| (doc.run.ended.is_none()
-					&& self.expected.is_none()
-					&& !matches!(self.orders.last(), Some(Order::End { .. }))
-					&& doc.run.state == ContractRunState::Running))
-			&& doc.run.steps.open as usize == open
-			&& doc.run.steps.ordered as usize
-				== doc.steps.len() + usize::from(matches!(self.orders.last(), Some(Order::End { .. })))
+		(self.ended || self.matches_run(doc, None))
 			&& self.batch == doc.batches.len()
 			&& self.events.len() == doc.events.len()
 			&& self.phase == doc.run.ordered_in
