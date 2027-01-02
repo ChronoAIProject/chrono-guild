@@ -1262,6 +1262,7 @@ pub async fn disconnect(cx: &mut Cx<'_>, runtime_id: &RuntimeId) -> Result<(), F
 
 /// The connection in the path, for the runtime's own principal or a signed-in admin.
 pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault> {
+	cx.acting_as()?;
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
 	let own = cx.own_runtime(&runtime_id).await.is_ok();
@@ -1270,7 +1271,10 @@ pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault>
 	if own {
 		cx.actor = Actor::Runtime(runtime_id);
 	} else {
-		cx.enter_as(Role::Admin).await?;
+		cx.enter_as(Role::Admin).await.map_err(|fault| match fault {
+			Fault::Refused(refusal) if refusal.code == ErrorCode::Unauthenticated => not_found(),
+			other => other,
+		})?;
 		cx.need_person()?;
 		cx.runtime_app_refused = false;
 	}
