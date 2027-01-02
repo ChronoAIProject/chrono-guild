@@ -562,14 +562,17 @@ async fn a_bad_batch_creates_no_child_even_if_its_first_order_fits() -> Outcome 
 async fn a_cut_during_the_history_write_leaves_the_previous_turn_intact() -> Outcome {
 	let line = Line::listening(mongodb_port()).await?;
 	let mut guild = Guild::with(
-		2,
+		1,
 		vec![
 			("GUILD_CONTRACTS", "true".into()),
 			("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)),
 		],
 	)
 	.await?;
-	guild.settings.clear();
+	guild.settings.retain(|(name, _)| *name != "GUILD_MONGODB_URL");
+	guild.add().await?;
+	let writer = client(&guild.replicas[0].url, "dev-person-alice");
+	let reader = client(&guild.replicas[1].url, "dev-person-alice");
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
 	let office = Office::open_as(callers, Delivery::Stream, 3, 2).await?;
 	let cid = approve(&guild, &office, steps()).await?;
@@ -588,6 +591,8 @@ async fn a_cut_during_the_history_write_leaves_the_previous_turn_intact() -> Out
 				.then_some(()))
 		})
 		.await?;
+		let checked = reader.verify_contract_run(id, &root.id).await?;
+		assert!(checked.ok && checked.head.number == 2, "{checked:?}");
 		line.set(false);
 		assert_eq!(guild.all("contract_history").await?.len(), 2);
 		assert_eq!(guild.all("work_items").await?.len(), 2);
@@ -598,9 +603,11 @@ async fn a_cut_during_the_history_write_leaves_the_previous_turn_intact() -> Out
 		Outcome::Ok(())
 	};
 	let body = draft();
-	let ((), _) = tokio::try_join!(cut, async { Outcome::Ok(person.submit_run(&held, &body, &key).await) })?;
+	let ((), _) = tokio::try_join!(cut, async { Outcome::Ok(writer.submit_run(&held, &body, &key).await) })?;
+	follows(&office, &root.id).await?;
 	until("the repeated answer", 20, async || Ok(person.submit_run(&held, &body, &key).await.ok())).await?;
 	assert_eq!(person.get_contract_run(id, &root.id).await?.head.number, 4);
+	follows(&office, &root.id).await?;
 	assert_eq!(children(&office, &root.id).await?.len(), 3);
 	guild.clean().await
 }
@@ -958,6 +965,116 @@ async fn replay_rejects_assignee_gone_before_the_decision_went_out() -> Outcome 
 	follows(&office, &root).await?;
 	legacy_end(&guild, &office, &root, "work_limit").await?;
 	assert!(!replay_with_end(&guild, &office, &root, &json!({"reason":"assignee_gone"})).await?);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_the_question_and_phase_of_a_decision() -> Outcome {
+	let (guild, office, root) = limited_run(1).await?;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	let id = &office.workspace.id;
+	let key = format!("{id}/{root}");
+	guild
+		.edit("contract_runs", &key, |doc| {
+			doc["steps"] = json!([doc["steps"][0], doc["steps"][0]]);
+			doc["run"]["steps"]["ordered"] = json!(2);
+		})
+		.await?;
+	let copied = replay_with_end(&guild, &office, &root, &json!({"reason":"assignee_gone"})).await?;
+	guild.edit("contract_runs", &key, |doc| doc["steps"][1]["phase"] = doc["run"]["ordered_in"].clone()).await?;
+	let missing_question = office.person.verify_contract_run(id, &root).await?.ok;
+	assert_eq!([copied, missing_question], [false, false]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_the_issued_steps_of_a_running_run() -> Outcome {
+	let (guild, office, root) = limited_run(1).await?;
+	let id = &office.workspace.id;
+	follows(&office, &root).await?;
+	let key = format!("{id}/{root}");
+	guild.edit("contract_runs", &key, |doc| doc["steps"][0]["phase"] = json!(2)).await?;
+	let wrong_phase = office.person.verify_contract_run(id, &root).await?.ok;
+	guild
+		.edit("contract_runs", &key, |doc| {
+			doc["steps"] = json!([]);
+			doc["run"]["steps"]["ordered"] = json!(0);
+		})
+		.await?;
+	let missing_step = office.person.verify_contract_run(id, &root).await?.ok;
+	assert_eq!([wrong_phase, missing_step], [false, false]);
+	guild.clean().await
+}
+
+async fn successful_run() -> Outcome<(Guild, Office, WorkItemId)> {
+	let (guild, office) = setup(1).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = office.person.start_contract(id, &cid, &start(3), &random()).await?.id;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	assert_eq!(office.person.get_contract_run(id, &root).await?.state, ContractRunState::Done);
+	follows(&office, &root).await?;
+	Ok((guild, office, root))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_the_step_count_after_access_loss_and_success() -> Outcome {
+	let mut accepted = vec![];
+	for (guild, office, root) in [lost_membership_run().await?, successful_run().await?] {
+		let id = &office.workspace.id;
+		guild
+			.edit("contract_runs", &format!("{id}/{root}"), |doc| {
+				doc["steps"] = json!([doc["steps"][0], doc["steps"][0]]);
+				let ordered = doc["run"]["steps"]["ordered"].as_u64().unwrap();
+				doc["run"]["steps"]["ordered"] = json!(ordered + 1);
+			})
+			.await?;
+		if office.person.verify_contract_run(id, &root).await?.ok {
+			accepted.push(office.person.get_contract_run(id, &root).await?.state);
+		}
+		guild.clean().await?;
+	}
+	assert!(accepted.is_empty(), "{accepted:?}");
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_the_adopted_result_after_a_work_limit_and_success() -> Outcome {
+	let (guild, office, root) = limited_run(1).await?;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	follows(&office, &root).await?;
+	let id = &office.workspace.id;
+	guild.edit("contract_runs", &format!("{id}/{root}"), |doc| doc["adopted"] = json!(1)).await?;
+	let failed = office.person.verify_contract_run(id, &root).await?.ok;
+	guild.clean().await?;
+	let (guild, office, root) = successful_run().await?;
+	let id = &office.workspace.id;
+	guild.edit("contract_runs", &format!("{id}/{root}"), |doc| doc["adopted"] = json!(2)).await?;
+	let done = office.person.verify_contract_run(id, &root).await?.ok;
+	assert_eq!([failed, done], [false, false]);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_the_run_after_each_step() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = office.person.start_contract(id, &cid, &start(1), &random()).await?.id;
+	follows(&office, &root).await?;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	follows(&office, &root).await?;
+	let items = children(&office, &root).await?;
+	let review = submit(json!({"approved":true,"commit":"a".repeat(40)}));
+	for (i, answer) in [report(), review].into_iter().enumerate() {
+		let worker = office.worker(i);
+		let held = take(&worker, &items[i + 1]).await?;
+		worker.submit_run(&held, &answer, &random()).await?;
+		follows(&office, &root).await?;
+	}
+	choose(&office, &children(&office, &root).await?[3], "Publish").await?;
+	assert_eq!(office.person.get_contract_run(id, &root).await?.state, ContractRunState::Done);
+	follows(&office, &root).await?;
 	guild.clean().await
 }
 
@@ -1562,8 +1679,7 @@ async fn a_later_batch_rechecks_assignments_before_issuing_any_order() -> Outcom
 	guild.clean().await
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> Outcome {
+async fn lost_membership_run() -> Outcome<(Guild, Office, WorkItemId)> {
 	use guild_client::contract::org::{PutMember, Role};
 	let (guild, office) = setup(1).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
@@ -1576,7 +1692,13 @@ async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> O
 	person.remove_member(id, "bob").await?;
 	person.submit_run(&held, &draft(), &random()).await?;
 	ended(&office, &root.id, "access_lost", "membership").await?;
-	legacy_end(&guild, &office, &root.id, "access_lost").await?;
+	Ok((guild, office, root.id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn losing_membership_is_distinct_from_losing_the_right_to_give_work() -> Outcome {
+	let (guild, office, root) = lost_membership_run().await?;
+	legacy_end(&guild, &office, &root, "access_lost").await?;
 	guild.clean().await
 }
 
