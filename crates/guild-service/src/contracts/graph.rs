@@ -304,38 +304,51 @@ fn open_point(
 	saved: &OrderedStep,
 	item: &StoredItem,
 	step: &StepOutline,
-) -> Result<Option<Value>, Fault> {
-	let point = match what {
+	source: StoppedOrder,
+) -> Result<Option<OpenPoint>, Fault> {
+	let point = |reason| OpenPoint { reason, findings: None, cut: None, report: None, source };
+	let open = match what {
 		Some(What::Failed) | None => {
-			let reason = item.failure.as_ref().map_or_else(|| word(item.status), |f| f.message.clone());
-			json!({"reason":reason})
+			point(item.failure.as_ref().map_or_else(|| word(item.status), |f| f.message.clone()))
 		}
 		Some(What::Decided { choice, .. }) => {
 			let answer = step.options.get(choice.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
 			if step.release.as_ref() == Some(answer) {
 				return Ok(None);
 			}
-			json!({"reason":answer})
+			point(answer.clone())
 		}
 		Some(what @ (What::Reviewed { approved: false, .. } | What::Checked { passed: false, .. })) => {
 			match evidence(what, saved, item, step, None).ok_or_else(invalid)?.1 {
 				Evidence::Review { findings, cut, .. } => {
-					json!({"reason":"changes requested","findings":findings,"cut":cut})
+					OpenPoint { findings: Some(findings), cut: Some(cut), ..point("changes requested".into()) }
 				}
 				Evidence::Check { reason, report, timed_out, exit_code, .. } => {
 					let reason = reason.unwrap_or_else(|| exit_description(timed_out, exit_code.into()));
-					let mut point = json!({"reason":reason});
-					if let Some(report) = report {
-						point["report"] = json!(report);
-					}
-					point
+					OpenPoint { report, ..point(reason) }
 				}
 				_ => return Err(invalid()),
 			}
 		}
 		_ => return Ok(None),
 	};
-	Ok(Some(point))
+	Ok(Some(open))
+}
+
+fn push_if_fits<T: serde::Serialize>(
+	entries: &mut Vec<T>,
+	entry: T,
+	budget: &mut usize,
+	omitted: &mut u32,
+) -> Result<(), Fault> {
+	let size = serde_json::to_vec(&entry).map_err(Fault::internal)?.len() + 1;
+	if size > *budget {
+		*omitted += 1;
+	} else {
+		*budget -= size;
+		entries.push(entry);
+	}
+	Ok(())
 }
 
 pub(crate) async fn stopped_result(cx: &mut Cx<'_>, who: &Who, root: &StoredItem) -> Result<Option<Submission>, Fault> {
@@ -373,22 +386,6 @@ pub(crate) async fn stopped_result(cx: &mut Cx<'_>, who: &Who, root: &StoredItem
 		if !merged && (!seen.insert(step.number) || saved.subject.as_ref().is_some_and(|s| released.contains(&s.of))) {
 			continue;
 		}
-		let mut point = if merged {
-			json!({})
-		} else if let Some(point) = open_point(what, saved, item, step)? {
-			point
-		} else {
-			continue;
-		};
-		point["step"] = json!(step.name);
-		point["order"] = json!(n);
-		point["key"] = json!(item.key);
-		point["work_item_id"] = json!(item.id);
-		point["item"] = json!(format!("{prefix}/work-items/{}", item.id));
-		if let Some(run) = &saved.run_id {
-			point["run_id"] = json!(run);
-			point["log"] = json!(format!("{prefix}/runs/{run}/log"));
-		}
 		let commit = if merged {
 			item.result.as_ref().and_then(|r| super::orders::revision(r, &step.gives).0)
 		} else {
@@ -398,30 +395,33 @@ pub(crate) async fn stopped_result(cx: &mut Cx<'_>, who: &Who, root: &StoredItem
 				.filter(|s| s.of.parse().is_ok_and(|q: u32| items.contains_key(&q)))
 				.and_then(|s| s.commit.as_deref())
 		};
-		if let Some(commit) = commit {
-			point["commit"] = json!(commit);
-		}
-		let size = point.to_string().len() + 1;
-		if size > budget {
-			omitted += 1;
-			continue;
-		}
-		budget -= size;
+		let source = StoppedOrder {
+			step: step.name.clone(),
+			order: n,
+			key: item.key.clone(),
+			work_item_id: item.id.clone(),
+			item: format!("{prefix}/work-items/{}", item.id),
+			run_id: saved.run_id.clone(),
+			log: saved.run_id.as_ref().map(|run| format!("{prefix}/runs/{run}/log")),
+			commit: commit.map(str::to_owned),
+		};
 		if merged {
-			merges.push(point);
-		} else {
-			points.push(point);
+			push_if_fits(&mut merges, source, &mut budget, &mut omitted)?;
+		} else if let Some(point) = open_point(what, saved, item, step, source)? {
+			push_if_fits(&mut points, point, &mut budget, &mut omitted)?;
 		}
 	}
 	points.reverse();
 	merges.reverse();
-	let mut output = json!({"open_points":points,"merges":merges,"partial":items.len()!=doc.steps.len()});
-	if omitted > 0 {
-		output["omitted"] = json!(omitted);
-	}
+	let output = StoppedResult {
+		open_points: points,
+		merges,
+		partial: items.len() != doc.steps.len(),
+		omitted: (omitted > 0).then_some(omitted),
+	};
 	Ok(Some(Submission {
 		summary: "The run stopped. See the open points and earlier merges.".into(),
-		output: Some(output),
+		output: Some(json!(output)),
 	}))
 }
 

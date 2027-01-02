@@ -108,13 +108,7 @@ async fn start(
 	let stream = stream::once(async move { Ok::<_, Infallible>(Bytes::from(first)) }).chain(stream::once(async move {
 		let _slot = permit;
 		let (line, usage) = build::run(input, start).await;
-		let outcome = match line.result {
-			Outcome::Built { .. } => "built",
-			Outcome::Refused { .. } => "refused",
-			Outcome::TooLong => "too_long",
-			Outcome::TooMuchMemory => "too_much_memory",
-			Outcome::ToolFault | Outcome::Unknown => "tool_fault",
-		};
+		let outcome = build::outcome(&line.result);
 		let elapsed = start.elapsed();
 		let mut metrics = service.metrics.lock().unwrap();
 		*metrics.counts.entry(outcome).or_default() += 1;

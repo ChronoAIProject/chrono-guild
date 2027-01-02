@@ -84,7 +84,7 @@ A move that is not in this table answers `invalid_state`.
 | `working` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent |
 | `working` | `restart` | `queued` | Whoever may send guidance, move the agent or remove it |
 | `working` | `limit_reached` | `waiting` | Guild |
-| `waiting` | `resume` | `queued` | Guild when the wait ends, the runtime that paused, or a signed-in person |
+| `waiting` | `resume` | `queued` | Guild when the wait ends, the runtime that paused, or a signed-in person. For a time pause, the originator, the department leader, an admin or the agent holding the parent can also send guidance with `restart` |
 | `waiting` | `reassign` | `queued` | The originator, the department leader, an admin or the agent that holds the parent. A signed-in person if a decision is open |
 | `waiting` | `permanent_failure` | `failed` | Guild when the holder can no longer continue work with `on_failure` set to `end` |
 | `waiting` | `approve` | `completed` | The person who accepts the last result when Guild stopped |

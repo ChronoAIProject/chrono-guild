@@ -192,6 +192,25 @@ fn chains_are_bounded_before_parsing() {
 }
 
 #[test]
+fn only_the_builder_can_schedule_proofs_separately() {
+	let source = RUST
+		.replace("pub proof fn one_order", "// é proof fn ignored\nproof fn lemma() {} pub proof fn one_order")
+		.replace('\n', "\r\n");
+	let names = syntax::parse(&source).unwrap();
+	let scheduled = names.schedule(&source);
+	let attribute = "#[verifier::spinoff_prover] ";
+	assert!(
+		scheduled
+			.contains(&format!("// é proof fn ignored\r\n{attribute}proof fn lemma() {{}} pub proof fn one_order"))
+	);
+	assert_eq!(scheduled.matches(attribute).count(), 1);
+	assert_eq!(scheduled.replace(attribute, ""), source);
+	assert!(syntax::parse(&scheduled).is_err());
+	assert_eq!(names.source_column(19, 10 + attribute.len() as u32), 10);
+	assert_eq!(names.source_column(20, 10), 10);
+}
+
+#[test]
 fn coverage_layout_is_checked_before_tools() {
 	for (before, after, line) in [
 		("]\nverus! {", "] verus! {", 8),

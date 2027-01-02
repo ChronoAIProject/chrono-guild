@@ -224,7 +224,7 @@ pub(super) fn check_graph(graph: &ContractGraph, orders: &[Order], answers: &[Ev
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
 	assert_eq!(v.hash, "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb");
-	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
+	assert_eq!(digest(&wasm), "991180af3a3f131f81f7d395e75f3f47e48ab7ce94274cbc6c41bb274a0da89e");
 	let logic = v.build.as_ref().unwrap().logic_sha256.as_ref().unwrap();
 	assert_eq!(logic.len(), 64);
 	let edited = changed(&format!("{RUST}\n// author note\n"));
@@ -968,7 +968,7 @@ fn the_kit_checks_concrete_histories() {
 	] {
 		fs::write(root.join(file), text).unwrap();
 	}
-	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default()).unwrap();
+	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default(), None).unwrap();
 }
 
 #[test]

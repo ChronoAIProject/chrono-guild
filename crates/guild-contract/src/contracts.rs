@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+	ask::StopReason,
 	common::{Actor, Assignee, Party, Revision, Timestamp},
 	ids::*,
 	org::Lifecycle,
@@ -448,6 +449,10 @@ pub struct ContractRun {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContractEnd {
 	pub reason: ContractEndReason,
+	/// Only for `work_limit`. One of `depth`, `children` or `descendants`.
+	/// Runs that ended before this field was added omit it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub limit: Option<StopReason>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub code: Option<InvalidTurnCode>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,6 +472,51 @@ growing_enum!(ContractEndReason {
 growing_enum!(InvalidTurnCode { TooMuchComputing, TooMuchMemory, StepNotAllowed });
 
 growing_enum!(ContractRunState { Running, Stopped, Done, Failed, Canceled });
+
+/// The output of a delegated contract run that stopped, as returned by `getWorkItem`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedResult {
+	pub open_points: Vec<OpenPoint>,
+	pub merges: Vec<StoppedOrder>,
+	/// True when the caller cannot see every step.
+	pub partial: bool,
+	/// Number of entries left out to keep the output within 64 KiB.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub omitted: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenPoint {
+	pub reason: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 500))]
+	pub findings: Option<String>,
+	/// Present with `findings`. True if Guild shortened them.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cut: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
+	pub report: Option<String>,
+	#[serde(flatten)]
+	pub source: StoppedOrder,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedOrder {
+	pub step: String,
+	pub order: u32,
+	pub key: String,
+	pub work_item_id: WorkItemId,
+	/// Path to the work item.
+	pub item: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run_id: Option<RunId>,
+	/// Path to the run log when there is a run.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub log: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub commit: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Head {

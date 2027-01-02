@@ -8365,7 +8365,7 @@
           "Runs"
         ],
         "summary": "Send a message about work that is under way",
-        "description": "It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher.",
+        "description": "Only the worker may send to `requester`. An agent that sends because it holds another work item names that run in `Acting-Run`. The originator, the department leader or an admin may set `restart` for `worker` to end an active run or a pause until a time. Only for that pause, the agent holding the parent may also set `restart`. Other waits continue. At `max_messages` Guild refuses the message and leaves the work as it is. The work item's originator, its department leader, or an admin. Also its worker, the agent that created it, the agent that holds its parent, and an agent that holds a work item with the same parent. To send guidance to the worker, a person needs the role `member` or higher.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -8424,7 +8424,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Guidance"
+                  "$ref": "#/components/schemas/SentGuidance"
                 }
               }
             }
@@ -14403,6 +14403,181 @@
         ],
         "description": "This list can grow in v1."
       },
+      "StoppedResult": {
+        "type": "object",
+        "properties": {
+          "open_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenPoint"
+            }
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoppedOrder"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when the caller cannot see every step."
+          },
+          "omitted": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Number of entries left out to keep the output within 64 KiB.",
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "open_points",
+          "merges",
+          "partial"
+        ],
+        "description": "The output of a delegated contract run that stopped, as returned by `getWorkItem`."
+      },
+      "OpenPoint": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "findings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "cut": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present with `findings`. True if Guild shortened them."
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-max-bytes": 2048
+          },
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reason",
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
+      },
+      "RunId": {
+        "type": "string",
+        "description": "Identifies one claim of a work item and the attempt that follows.",
+        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "StoppedOrder": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
+      },
       "ConfirmedAnswer": {
         "type": "object",
         "additionalProperties": false,
@@ -15288,7 +15463,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -15619,7 +15794,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -16150,11 +16325,6 @@
           }
         ],
         "description": "What the spend belongs to. This list can grow in v1."
-      },
-      "RunId": {
-        "type": "string",
-        "description": "Identifies one claim of a work item and the attempt that follows.",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "StartFor": {
         "description": "The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it, or `new` for work without a parent.",
@@ -17434,7 +17604,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -17714,7 +17884,7 @@
             ],
             "format": "uint32",
             "minimum": 0,
-            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,\nexcept a wait for children.",
+            "description": "Times one work item may go back to the queue with no attempt counted. These are a release with\n`counts` false, a decline, an offer nobody took, a restart of an active run and a pause that\nno person ended, except a wait for children. A message with `restart` that ends a time pause\ncounts unless a signed-in person sent it.",
             "maximum": 100
           },
           "max_unclaimed_seconds": {
@@ -20284,7 +20454,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends.\nFor a run that ended as `stopped` with delegation on, `getWorkItem` returns\nthe root's output as described by `StoppedResult`."
           }
         },
         "required": [
@@ -22575,6 +22745,118 @@
         ],
         "description": "Part of a run's log."
       },
+      "SentGuidance": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/GuidanceId"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "from": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "from_work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item that the sender held. To answer a sender with the same parent, send guidance on it."
+          },
+          "to": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent it is put to. `recipient` says it too, and also names someone who is no agent."
+          },
+          "recipient": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Party"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who it is put to. Absent when it is for whoever works on the work item. If someone else is named here,\nthe message is not for you."
+          },
+          "text": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GuidanceState"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The run that took it. Absent when the agent took it outside a run."
+          },
+          "created_at": {
+            "$ref": "#/components/schemas/Timestamp"
+          },
+          "effect": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuidanceEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Treat a missing effect as unknown. Older servers omit it, as does a reply to a requester\nwithout a run that accepts guidance."
+          }
+        },
+        "required": [
+          "id",
+          "work_item_id",
+          "from",
+          "text",
+          "state",
+          "created_at"
+        ],
+        "description": "The reply to `sendGuidance`. Only this reply includes the effect."
+      },
+      "GuidanceEffect": {
+        "oneOf": [
+          {
+            "type": "string",
+            "const": "woken",
+            "description": "The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds."
+          },
+          {
+            "type": "string",
+            "const": "told",
+            "description": "A run that accepts guidance has the message pending."
+          },
+          {
+            "type": "string",
+            "const": "restarted",
+            "description": "The active run ended. The work is on offer at once or after a return delay of at most 10 seconds."
+          },
+          {
+            "type": "string",
+            "const": "next_start",
+            "description": "Guild saved the message for the next run, if there is one. The pause or run may have ended.\nRead the work item's `status` and `holds` to see what keeps it from starting."
+          }
+        ],
+        "description": "What sending a message did at the time of the request. This list can grow in v1."
+      },
       "SendGuidance": {
         "type": "object",
         "additionalProperties": false,
@@ -22590,14 +22872,14 @@
           },
           "restart": {
             "type": "boolean",
-            "description": "Ends the active run and offers the work item again with this guidance. Refused for an active run with\n`on_failure` set to `end`.",
+            "description": "For `worker`, end the active run or a pause until a time. Other waits continue.\nGuild refuses to restart an active run with `on_failure` set to `end`.",
             "default": false
           }
         },
         "required": [
           "text"
         ],
-        "description": "Reaches an active run that accepts guidance. Otherwise it waits for the next briefing."
+        "description": "Sends a message to the worker or the requester."
       },
       "Recipient": {
         "oneOf": [
@@ -29057,6 +29339,17 @@
         "properties": {
           "reason": {
             "$ref": "#/components/schemas/ContractEndReason"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StopReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for `work_limit`. One of `depth`, `children` or `descendants`.\nRuns that ended before this field was added omit it."
           },
           "code": {
             "anyOf": [

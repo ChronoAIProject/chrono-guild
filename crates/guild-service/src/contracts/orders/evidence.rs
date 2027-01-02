@@ -12,6 +12,7 @@ use super::{super::turn, *};
 pub(super) struct Notes {
 	pub author: Option<String>,
 	pub run_id: Option<RunId>,
+	pub when_clear: Option<&'static str>,
 	pub findings: Vec<Finding>,
 	pub earlier: Vec<String>,
 	/// Its text, its key and where a worker finds it.
@@ -25,8 +26,14 @@ pub(super) struct Finding {
 	pub text: String,
 	pub key: String,
 	pub source: String,
-	pub green: bool,
+	pub problem: Option<String>,
 	pub reported: bool,
+}
+
+impl Finding {
+	pub(super) fn green(&self) -> bool {
+		self.problem.is_none()
+	}
 }
 
 impl Notes {
@@ -47,7 +54,7 @@ impl Notes {
 			if finding.reported {
 				details.push_str("\nReport:");
 				details.push_str(&finding.text);
-			} else if (!finding.green || self.show_reviews) && !finding.text.is_empty() {
+			} else if (!finding.green() || self.show_reviews) && !finding.text.is_empty() {
 				details.push_str("\nFindings:");
 				details.push_str(&goal::shorten(&finding.text, 500, &finding.source));
 			}
@@ -62,17 +69,20 @@ fn finding(
 	by: Option<&str>,
 	run_id: Option<&RunId>,
 ) -> Result<Finding, Fault> {
-	let (verdict, green) = match what {
-		What::Checked { passed, .. } => (if *passed { "passed" } else { "did not pass" }, *passed),
-		What::Reviewed { approved, .. } => (if *approved { "approved" } else { "not approved" }, *approved),
-		What::Failed if item.status == Status::Canceled => ("canceled", false),
-		What::Failed if item.status == Status::Rejected => ("rejected", false),
-		What::Failed => ("could not run", false),
+	let (verdict, problem) = match what {
+		What::Checked { passed: true, .. } => ("passed", None),
+		What::Checked { passed: false, .. } => ("did not pass", Some("did not pass")),
+		What::Reviewed { approved: true, .. } => ("approved", None),
+		What::Reviewed { approved: false, .. } => ("not approved", Some("requested changes")),
+		What::Failed if item.status == Status::Canceled => ("canceled", Some("was canceled")),
+		What::Failed if item.status == Status::Rejected => ("rejected", Some("was rejected")),
+		What::Failed => ("could not run", Some("could not run")),
 		_ => return Err(invalid()),
 	};
 	let by = by.map_or_else(|| "no worker reported".into(), |name| format!("by {name}"));
 	let key = item.key.clone();
 	let mut line = format!("- {} ({key}), {by}: {verdict}.", step.name);
+	let mut extra = String::new();
 	let mut reported = false;
 	let text = if item.status == Status::Failed
 		&& let Some(why) = &item.failure
@@ -87,20 +97,22 @@ fn finding(
 			&& let Some(values) = values
 			&& let Some(exit) = values["exit_code"].as_u64()
 		{
-			line.push(' ');
-			line.push_str(&exit_description(values["timed_out"] == true, exit));
+			extra.push(' ');
+			extra.push_str(&exit_description(values["timed_out"] == true, exit));
 		}
 		let report = values.filter(|_| step.kind == StepKind::Check).and_then(report).filter(|s| !s.trim().is_empty());
 		reported = report.is_some();
 		if step.report && !reported {
-			line.push_str(" Reason: no report.");
+			extra.push_str(" Reason: no report.");
 		}
 		let findings = values.and_then(|v| v["findings"].as_str()).filter(|s| !s.is_empty());
 		goal::quote(report.or(findings).unwrap_or(&result.summary))
 	} else {
 		String::new()
 	};
-	Ok(Finding { line, text, key, source: goal::source(item), green, reported })
+	line.push_str(&extra);
+	let problem = problem.map(|why| format!("- {} ({key}) {why}.{extra}", step.name));
+	Ok(Finding { line, text, key, source: goal::source(item), problem, reported })
 }
 
 fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &NodeSubject) -> Result<String, Fault> {
@@ -115,8 +127,13 @@ fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &
 	Ok(line)
 }
 
-fn vote_input(outline: &Outline) -> &str {
-	outline.reviewed.as_ref().map_or("ask_before_merge", |profile| &profile.vote_input)
+fn vote_input<'a>(outline: &'a Outline, state: &StateOutline) -> Option<&'a str> {
+	let declared = outline.reviewed.as_ref().map(|profile| profile.vote_input.as_str());
+	match outline.library_phase(state)? {
+		"Merging" => Some(declared.unwrap_or("ask_before_merge")),
+		"Deciding" if state.next.iter().any(|edge| phase(outline, edge.to) == Some("Merging")) => declared,
+		_ => None,
+	}
 }
 
 fn phase(outline: &Outline, number: u32) -> Option<&str> {
@@ -254,7 +271,8 @@ impl ContractRunDoc {
 		let original = self.steps.get(target).ok_or_else(invalid)?;
 		let question = next.kind == StepKind::Decide;
 		let work = next.kind == StepKind::Work;
-		let stage = self.run.ordered_in.and_then(|p| phase(outline, p));
+		let state = outline.states.iter().find(|s| Some(s.number) == self.run.ordered_in);
+		let stage = state.and_then(|s| outline.library_phase(s));
 		let merging = stage == Some("Merging");
 		let extended = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
 		let mut notes = Notes { show_reviews: extended && (merging || stage == Some("Judging")), ..Notes::default() };
@@ -336,23 +354,37 @@ impl ContractRunDoc {
 				notes.findings.push(finding(step, what, &item.item, by.as_deref(), saved.run_id.as_ref())?);
 			}
 		}
-		let vote = vote_input(outline);
+		if matches!(stage, Some("Repairing" | "Judging")) {
+			notes.findings.sort_by_key(Finding::green);
+		}
+		let vote = state.and_then(|s| vote_input(outline, s));
 		if work
+			&& merging
 			&& notes.decisions.is_empty()
 			&& subject.commit.is_some()
 			&& self.run.steps.open == 0
+			&& let Some(vote) = vote
 			&& needs[vote] == false
-			&& merging
 			&& safety.len() == if extended { 2 } else { 1 }
-			&& notes.findings.iter().all(|f| f.green)
+			&& notes.findings.iter().all(Finding::green)
 		{
 			let check = safety.into_values().collect::<Vec<_>>().join(" and ");
 			notes.decisions.push(format!(
 				"No person has to approve: {check} passed for this commit, and the run was started with {vote} = no."
 			));
 		}
-		if question && next.release.is_none() {
-			notes.earlier = self.earlier_rounds(cx, &orders, &events, target).await?;
+		if question {
+			notes.when_clear = match stage {
+				Some("PlanDecision") => Some("The plan is waiting for your answer."),
+				_ if notes.findings.is_empty() => None,
+				Some("Deciding") if next.release.is_some() && vote.is_some_and(|name| needs[name] == true) => {
+					Some("Every check and review that ran passed, and this run asks before every merge.")
+				}
+				_ => Some("Every check and review of this result passed. This workflow asks a person here."),
+			};
+			if next.release.is_none() {
+				notes.earlier = self.earlier_rounds(cx, &orders, &events, target).await?;
+			}
 		}
 		Ok(notes)
 	}
@@ -548,6 +580,7 @@ impl Cx<'_> {
 			let prior = self.item(&doc.steps[i].item).await?;
 			goal::result_fields(&prior.item, label, &mut fields);
 		}
+		let first_finding = fields.len();
 		for event in answers {
 			let i = event.order.0 as usize - 1;
 			let saved = &doc.steps[i];
@@ -573,6 +606,9 @@ impl Cx<'_> {
 			let source = std::mem::take(&mut found.source);
 			fields.push(goal::finding_field(found, source));
 		}
+		if matches!(phase(outline, doc.steps[index].phase), Some("Repairing" | "Judging")) {
+			goal::negative_first(&mut fields[first_finding..]);
+		}
 		let own = goal::source(item);
 		goal::supplement(&mut item.goal, &own, fields, references);
 		Ok(())
@@ -585,13 +621,18 @@ mod tests {
 	use guild_contract_kit::kit::{Role, Step};
 
 	#[test]
-	fn merge_uses_the_outlines_vote_input() {
+	fn a_vote_input_only_explains_a_decision_that_leads_to_a_merge() {
 		let mut outline: Outline = serde_json::from_value(json!({
-			"name":"Edit","roles":[],"needs":[],"commands":[],"states":[],"steps":[],
+			"name":"Edit","roles":[],"needs":[],"commands":[],"steps":[],
+			"states":[
+				{"number":1,"name":"Deciding","steps":[1],"next":[{"to":2}]},
+				{"number":2,"name":"Merge","phase":"Merging","steps":[2],"next":[]}
+			],
 			"limits":{"steps":56,"at_once":3,"days":1}
 		}))
 		.unwrap();
-		assert_eq!(vote_input(&outline), "ask_before_merge");
+		assert_eq!(vote_input(&outline, &outline.states[0]), None);
+		assert_eq!(vote_input(&outline, &outline.states[1]), Some("ask_before_merge"));
 		outline.reviewed = Some(Reviewed {
 			replans: 2,
 			repairs: 3,
@@ -600,7 +641,10 @@ mod tests {
 			delegate_input: None,
 			replan_choice: None,
 		});
-		assert_eq!(vote_input(&outline), "vote");
+		assert_eq!(vote_input(&outline, &outline.states[0]), Some("vote"));
+		assert_eq!(vote_input(&outline, &outline.states[1]), Some("vote"));
+		outline.states[0].next.clear();
+		assert_eq!(vote_input(&outline, &outline.states[0]), None);
 	}
 
 	#[test]

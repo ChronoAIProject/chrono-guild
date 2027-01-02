@@ -540,8 +540,9 @@ ceilings! {
 	#[schemars(range(min = 1, max = 20))]
 	max_attempts: u32,
 	/// Times one work item may go back to the queue with no attempt counted. These are a release with
-	/// `counts` false, a decline, an offer nobody took, a restart, and a pause that no person ended,
-	/// except a wait for children.
+	/// `counts` false, a decline, an offer nobody took, a restart of an active run and a pause that
+	/// no person ended, except a wait for children. A message with `restart` that ends a time pause
+	/// counts unless a signed-in person sent it.
 	#[schemars(range(min = 0, max = 100))]
 	max_returns: u32,
 	/// Seconds that work for agents alone may stay unclaimed, also while its agent is paused or switched off.

@@ -26,8 +26,23 @@ To save them after a successful trial, run
 
 For `refused`, read `refusal.problems` for one-based file locations. A refusal
 after parsing the outline also gives the version record under `refusal`.
-The other outcomes indicate a time limit, memory limit or tool failure.
+For `too_long`, read `message`. The builder stops after 90 seconds.
+Split long proofs into smaller lemmas so the two workers can check them
+separately. Keep the lemmas private and call them from the public proof.
+The other outcomes indicate a memory limit or tool failure.
 Only a successful build returns a module. The result omits the source files.
+
+These times cover five builds of each example on Linux with two arm64
+processors and 3 GiB of memory. They exclude container startup.
+[Run the same measurements](deployment.md#workflow-builder) on your machine.
+
+| Workflow | Time per build |
+| --- | --- |
+| Write a text | 2.2 to 2.6 seconds |
+| Supplier invoice | 2.2 to 2.7 seconds |
+| Chrono Harness Engineering | 8.9 to 13.2 seconds |
+| Reviewed plan | 9.1 to 13.4 seconds |
+| Chrono Harness Engineering version 2 | 13.7 to 15.8 seconds |
 
 ## Adapt a proven workflow
 
@@ -198,6 +213,9 @@ The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before
 - Proofs can use `int`, `nat`, `Seq`, `Set`, `seq!`, `set!`, closures, quantifiers, views,
   triggers, assertions, `reveal` and `hide`. Use ordinary proof blocks without selecting a prover.
   The parser checks proof bodies and attributes too. Verus and Rust must still accept the file.
+- A single proof can reach its resource limit before the 90 seconds expire.
+  Give a difficult assertion its own `by {}` block. See how the
+  [confirmation example](../contracts/builder/tests/confirm/contract.rs) proves permission to merge.
 
 ## Confirm a merge
 
@@ -418,13 +436,17 @@ file's SHA-256 in lowercase hexadecimal. The library field gives the workspace v
 SHA-256 over the other logical files, generated tables, checks, adapter, tool versions,
 coverage checker and compiler arguments. It leaves out how many threads the linker uses, because the
 module is the same with any number. A proof-only change can change this field.
-`logic_sha256` hashes only the files sent to Verus (library, generated tables and wrappers, then
-the author's file) with SHA-256 in that order, prefixing each file name and then each file's contents
-with its own unsigned 8-byte big-endian byte count.
+`logic_sha256` covers the files sent to Verus, first the shared kit and then
+the workflow crate. The builder adds a scheduling attribute to each private
+proof after it checks the author's syntax. The logic hash includes those
+attributes. The source hash covers the original text. Each file name and then
+each file's contents have their own unsigned 8-byte big-endian length prefix.
 
 Verus runs with `--no-cheating`. The builder checks the parsed function names and runs
-[the coverage check](../scripts/check_proofs.py) on the whole logical crate. Rust compiles
-that same source with unsafe code forbidden. Only the [adapter](../contracts/builder/adapter.rs)
+[the coverage check](../scripts/check_proofs.py) on each whole crate. The image
+stores the kit's proof data and compiled library read-only. The repository
+command builds the same kit in a temporary directory. Rust compiles the same
+source with unsafe code forbidden. Only the [adapter](../contracts/builder/adapter.rs)
 assigns export names. Two fresh builds must agree byte for byte.
 
 The [example host](../crates/contract-builder/src/examples.rs) loads the module in the

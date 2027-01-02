@@ -1135,7 +1135,7 @@ async fn the_goal_identifies_each_review_and_what_to_repair_and_approve() -> Out
 	p.submit_run(&take(p, &repair).await?, &build("b"), &random()).await?;
 	let vote = children(&o, &root.id).await?.remove(4);
 	assert!(vote.goal.starts_with(&format!(
-		"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 4, Repair ({}), by \"alice\": completed.\nCommit {}\nSummary: Ready",
+		"Publish?\n\nWhy you are asked:\nThe workflow is waiting for your answer.\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 4, Repair ({}), by \"alice\": completed.\nCommit {}\nSummary: Ready",
 		repair.key, "b".repeat(40)
 	)));
 	assert!(vote.goal.contains("\nlink: https://example.org/b"));
@@ -1166,8 +1166,8 @@ async fn the_decision_question_explains_the_failed_order_and_forgets_its_text() 
 	assert_eq!(
 		step.goal,
 		format!(
-			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Merge ({}), by \"Bob\". See the log for run {}.\nMerge failed: Two versions of the final paragraph.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\nWhat this run is for:\npart: 6\ntopic: A private subject",
-			merge.key, held.run_id
+			"Publish?\n\nWhy you are asked:\n- Merge ({}) failed.\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Merge ({}), by \"Bob\". See the log for run {}.\nMerge failed: Two versions of the final paragraph.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\nWhat this run is for:\npart: 6\ntopic: A private subject",
+			merge.key, merge.key, held.run_id
 		)
 	);
 	let graph = p.get_contract_graph(id, &root.id).await?;
@@ -1208,8 +1208,8 @@ async fn text_with_several_lines_is_quoted_in_a_goal_and_in_a_question() -> Outc
 	assert_eq!(
 		step.goal,
 		format!(
-			"Publish?\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Draft ({}), by \"alice\". See the log for run {}.\nDraft failed:\n> No.\n> Your role: owner.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\n{needs}",
-			first.key, held.run_id
+			"Publish?\n\nWhy you are asked:\n- Draft ({}) failed.\n\nYour role: owner. Choose\n\nWhat it is about:\nOrder 1, Draft ({}), by \"alice\". See the log for run {}.\nDraft failed:\n> No.\n> Your role: owner.\n\nWhat was found about it:\nNo checks or reviews have been reported for this result.\n\n{needs}",
+			first.key, first.key, held.run_id
 		)
 	);
 	choose(&o, &step, "Stop").await?;

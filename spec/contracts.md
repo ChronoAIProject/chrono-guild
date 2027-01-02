@@ -109,9 +109,17 @@ The goal in a worker's briefing fits in 16,000 characters. A shortened run input
 
 While an agent holds the step, it can use `getWorkItem` to read the full results that Guild supplies as evidence in its briefing. This permission ends with the run. It applies only to those items in the same unerased contract run. It grants no access to lists, children, artifacts, messages or history and no right to write. The [usual rights for direct blockers](workers.md#connect) still apply. A key in a decision or note about a returned plan identifies that plan. It gives the challenger no right to read it. The challenger reviews the new plan.
 
-A decision question repeats the goal. After the question and role come the order, its status, who did the work and the commit, if any. Only completed orders contribute a summary or values. The question shows the declared values, branch and link, and points to the item for any extra values. It lists checks and reviews of that exact result with their authors, verdicts and findings. If a step could not run, the question names the step, gives the reason and identifies the run for `listRunLog` when one exists. When a run reaches the limit on new plans, the handoff question says how many it used, or that none were allowed. When repairs run out, it shows the last round and points to earlier rounds across merges, newest first. Earlier rounds include failed work and work that had a check, review or decision. The run inputs come last.
+A decision question repeats the goal. Directly below the title, **Why you are asked** names each failed step, check that did not pass or could not run, and review that requested changes. Each line gives the step name, item key and result. A plan question says the plan is waiting for your answer.
 
-Guild aims to fit the question into 16,000 characters. It shortens inputs first, then older findings, then the end of the result values. Each shortened field points to the work item with the full text. If needed, Guild leaves out the last inputs and points to `input.needs` on the root item. With an outline much larger than the built-in ones, even the remaining lines can exceed 16,000 characters. Guild sends the longer question so the status, commit and every verdict stay in full.
+For other decisions on a completed result, if at least one check or review ran and all passed, Guild says “Every check and review of this result passed. This workflow asks a person here.” If the input named by `reviewed.vote_input` is true and the release choice leads from `Deciding` to `Merging`, Guild says “Every check and review that ran passed, and this run asks before every merge.” With no checks or reviews on the result, Guild says “The workflow is waiting for your answer.”
+
+The role comes next, followed by the order, its status, who did the work and the commit, if any. Only completed orders contribute a summary or values. The question shows the declared values, branch and link, and points to the item for any extra values.
+
+**What was found about it** lists the checks and reviews of that exact result with their authors, verdicts and findings. Negative results come first, then the rest. Each group keeps its answer order. Reports and review text appear only here. A repair and the judge see findings in the same order in their briefings. If a step could not run, the question names the step, gives the reason and identifies the run for `listRunLog` when one exists.
+
+When a run reaches the limit on new plans, the handoff question says how many it used, or that none were allowed. When repairs run out, it shows the last round and points to earlier rounds across merges, newest first. Earlier rounds include failed work and work that had a check, review or decision. The run inputs come last.
+
+Guild aims to fit the question into 16,000 characters. It keeps **Why you are asked** in full. It shortens inputs first, then older findings and reports in answer order, then the end of the result values. Each shortened field points to the work item with the full text. If needed, Guild leaves out the last inputs and points to `input.needs` on the root item. With an outline much larger than the built-in ones, even the remaining lines can exceed 16,000 characters. Guild sends the longer question so the status, commit and every verdict stay in full.
 
 Work that acts on a result carries its checks and reviews in brief and the answered decisions on that result, newest last. Guild writes `Decided in this run: <question>. <answer>, by "<name>", a person, on <UTC time>. It is about exactly this commit: <commit>.` The last sentence applies when the result has a commit. For an automatic merge Guild writes `No person has to approve: <check> passed for this commit, and the run was started with <input> = no.` For a reviewed plan, `<input>` is the name in `reviewed.vote_input`. Other plans use `input.needs.ask_before_merge` and display `ask_before_merge = no`. The review of the merged result gets its own check. A quoted line never records a decision.
 
@@ -161,7 +169,7 @@ The run item carries `contract`. Each step is a child work item with `step` poin
 
 When the run starts with the input named by `reviewed.delegate_input` set to Yes, exhausting retries on a step sends one failure to the program. The earlier attempts send none. A part below a step still asks a person if it exhausts its own retries or has no eligible reviewer left. Workspace stops, spend limits and the controls on ordinary work still apply.
 
-If that run ends as `stopped`, read the root with `getWorkItem`. The response includes `result.output.open_points` and `result.output.merges`. Each open point names the step, order, reason, key and work item ID. It includes the findings or report and commit when available. The `item` and `log` paths open the full work item and the run log when there is a run. The merge list records completed merges, even if later checks failed. A shortened finding has `cut` set to true. If the output would exceed 64 KiB, `omitted` counts entries left out.
+If that run ends as `stopped`, read the root with `getWorkItem`. The [OpenAPI contract](openapi.json) describes `result.output` in the `StoppedResult` schema. It includes `open_points` and `merges`. Each open point names the step, order, reason, key and work item ID. It includes the findings or report and commit when available. The `item` and `log` paths open the full work item and the run log when there is a run. The merge list records completed merges, even if later checks failed. Only points with `findings` include `cut`. It is true if Guild shortened the findings and false otherwise. If the output would exceed 64 KiB, `omitted` counts entries left out.
 
 Guild builds this response from items the caller can read. A partial view sets `partial` to true. An empty merge list then means no *visible* merge. Erased histories supply no open points. This display does not adopt a successful result or change the history. With delegation off, a stopped run has no result. A delegated run ending as `failed` also has no open points. This can happen if the judge leaves before the order or stays silent until the run deadline.
 
@@ -183,7 +191,7 @@ Anyone who can read the run item can make these calls.
 - On a step item and a graph node, `number` counts orders from 1 in the order the contract gives them. The same step can run more than once. `step` identifies its number in the outline and `version` identifies the contract version that gave the order. Older replies can omit both fields.
 
 The run has an `ended_at` time exactly when its state is no longer `running`.
-At that point `ended` gives the same `reason` and optional `code` and `detail` as the final history entry.
+At that point `ended` gives the same `reason` and optional `limit`, `code` and `detail` as the final history entry.
 Open runs and runs that ended on older servers omit `ended`.
 
 | State | Meaning |
@@ -286,30 +294,30 @@ The service also records delivery `facts` on each event.
         "output": 65536,
         "program": 1048576
       },
-      "module_sha256": "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7",
+      "module_sha256": "991180af3a3f131f81f7d395e75f3f47e48ab7ce94274cbc6c41bb274a0da89e",
       "needs": "AQAAAAAAAAABAAAAAAAAAAMAAAAAAAAA",
       "version": 1
     },
-    "body_sha256": "be4c0496d145a1d3f1f8e8e74fc10f2cf37bd91bc65f7828f5ceff3b8ab70a2a",
-    "hash": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada"
+    "body_sha256": "4c781c681444c9d10739ceaa67c7b36ba97b303be1dafb577c317ec113f7356b",
+    "hash": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7"
   },
   {
     "number": 2,
-    "prev": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada",
+    "prev": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:01.123Z",
     "body": {
-      "fuel": 21231,
+      "fuel": 21234,
       "orders": "AQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAAAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA=="
     },
-    "body_sha256": "c3f648468d053361635ba79acd894b1365d8795b6ea9c98f6ba95b7b7762abd8",
-    "hash": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1"
+    "body_sha256": "e15b5d723e937fd75bb5fec2a473923d15ae5d23f80fe958bb2547b4372428dd",
+    "hash": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b"
   },
   {
     "number": 3,
-    "prev": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1",
+    "prev": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:02.123Z",
@@ -318,25 +326,25 @@ The service also records delivery `facts` on each event.
       "order": 1
     },
     "body_sha256": "c726d1cf6e913c18387875ebcc0682f73a70d3e59e6d1146b1f698c3b805b2d8",
-    "hash": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3"
+    "hash": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0"
   },
   {
     "number": 4,
-    "prev": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3",
+    "prev": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:03.123Z",
     "body": {
-      "fuel": 30824,
+      "fuel": 30837,
       "orders": "AQAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
-    "body_sha256": "3eda38dde02c4eac766248716d08e54be7c04b07d1e49b0f5128891dd3bd14ef",
-    "hash": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494"
+    "body_sha256": "a3dd5ba2a94be378e67841f6d39e4fe092f11e421145fc9cca83cbedda9280d0",
+    "hash": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6"
   },
   {
     "number": 5,
-    "prev": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494",
+    "prev": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:04.123Z",
@@ -345,25 +353,25 @@ The service also records delivery `facts` on each event.
       "order": 2
     },
     "body_sha256": "2271f2cc0cd407e4ec88d3a6afd97d75347546a649664dc889f6f115f5806011",
-    "hash": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3"
+    "hash": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298"
   },
   {
     "number": 6,
-    "prev": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3",
+    "prev": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:05.123Z",
     "body": {
-      "fuel": 27366,
+      "fuel": 27373,
       "orders": "AQAAAAAAAAABAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAA=="
     },
-    "body_sha256": "1e30478edd185b0b4d5d1c1d16c2dd275f42b8e6311295cc32b58a7423b14614",
-    "hash": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a"
+    "body_sha256": "8a2792664bc12b85cb83cd7f3a8bb852ec86a3af3659cd91c22ebf5824cedafc",
+    "hash": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a"
   },
   {
     "number": 7,
-    "prev": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a",
+    "prev": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "ended",
     "at": "2026-12-31T12:00:06.123Z",
@@ -373,7 +381,7 @@ The service also records delivery `facts` on each event.
       "result_of": 1
     },
     "body_sha256": "d8f3759f341298ca41168d7a727f1099a3a4c6e29dc594d645a46d9a2245d210",
-    "hash": "4d5d3497e3a04e5001428d76e6f9c0a042453557665b27ca0ae50a7c36bc5a1f"
+    "hash": "988cb2e1f95d147d147de5ec44c2b5dc70705e44fc2536fcc38bf84739a020d0"
   }
 ]
 ```
@@ -385,7 +393,7 @@ The service also records delivery `facts` on each event.
 | `turn` | `state`, `orders` and `fuel` |
 | `moved` | `from_version`, `to_version`, `by`, and for the new version `state`, `module_sha256`, `approval`, `engine`, `limits` and `format` |
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
-| `ended` | `outcome`, `reason`, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
+| `ended` | `outcome`, `reason`, `limit` for a work tree limit, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
 Verification compares the saved steps with the orders in the history. Each step keeps the phase
 of the turn that issued it and has a work item of its own. Each decision also has a question of
@@ -402,7 +410,7 @@ open steps. Verification checks the end even when an older server omitted `ended
 | `"access_lost"` | After an answer, Guild found that the starter had lost membership or permission to give work. | All recorded orders. Guild recorded no new turn. |
 | `"order_refused"` | Guild could no longer issue a later order. | All except the last turn's orders |
 | `"invalid_turn"` | The program failed to return an allowed turn within its limits. | All recorded orders. Guild recorded no new turn. |
-| `"work_limit"` | The next orders would exceed a work tree limit. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
+| `"work_limit"` | The next orders would exceed a work tree limit. Only this reason can include `limit`, one of `depth`, `children` or `descendants`. Older runs can omit it. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
 | `"time_limit"` | The run reached its deadline. | All orders |
 
 For `work_limit` and `order_refused`, the end immediately follows the turn. A work limit can
@@ -440,7 +448,7 @@ The `facts` on an event record the checks that depend on the workspace. They con
 
 Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns of built-in and authored workflows use separate workers. Each server admits one authored call per workspace owner at a time. A busy engine returns `503 unavailable`. Retry the same request. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
 
-Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
+Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason, limit and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version or start a run. Approval and revocation name the state you want and need no key.
 

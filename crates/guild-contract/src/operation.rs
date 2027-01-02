@@ -1139,9 +1139,9 @@ pub const OPERATIONS: &[Operation] = &[
 		"Send a message about work that is under way",
 	)
 	.acting_run()
-	.notes("It reaches a running turn and never starts one. With `to` set to `requester`, only the worker may call this. An agent that sends because it holds another work item names that run in `Acting-Run`. Only the originator, the leader or an admin may set `restart`. At `max_messages` the call is refused and the run goes on.")
+	.notes("Only the worker may send to `requester`. An agent that sends because it holds another work item names that run in `Acting-Run`. The originator, the department leader or an admin may set `restart` for `worker` to end an active run or a pause until a time. Only for that pause, the agent holding the parent may also set `restart`. Other waits continue. At `max_messages` Guild refuses the message and leaves the work as it is.")
 	.body(of::<SendGuidance>)
-	.created(of::<Guidance>)
+	.created(of::<SentGuidance>)
 	.errors(&[E::InvalidState, E::LimitReached]),
 	op(
 		"takeGuidance",
