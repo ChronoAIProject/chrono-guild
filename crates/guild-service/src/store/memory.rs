@@ -68,6 +68,29 @@ impl MemoryTx {
 		}
 	}
 
+	pub(super) fn waiting(&self, name: &str, skip: Option<&str>) -> Result<Vec<super::Waiting>, Fault> {
+		let mut groups = BTreeMap::new();
+		for (key, row) in self.0.get(name).into_iter().flatten() {
+			if Some(key.as_str()) == skip {
+				continue;
+			}
+			let Some(workspace) = texts(&row.index, "waiting").pop() else { continue };
+			let saved_ms = number(&row.index, "saved_ms").unwrap_or_default();
+			let group = groups.entry(workspace.clone()).or_insert(super::Waiting {
+				workspace: workspace.try_into().map_err(Fault::internal)?,
+				version: key.clone(),
+				saved_ms,
+				count: 0,
+			});
+			group.count += 1;
+			if saved_ms < group.saved_ms {
+				group.version.clone_from(key);
+				group.saved_ms = saved_ms;
+			}
+		}
+		Ok(groups.into_values().collect())
+	}
+
 	pub fn first_by(&self, name: &str, field: &'static str, query: &Query) -> Vec<(String, i64)> {
 		let rows = self.0.get(name).into_iter().flatten().filter(|(key, row)| query.fits(key, row));
 		let mut found: Vec<_> = rows.filter_map(|(key, row)| Some((key.clone(), number(&row.index, field)?))).collect();
@@ -88,4 +111,21 @@ impl MemoryTx {
 			}
 		}
 	}
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn waiting_counts_only_unclaimed_submissions_and_selects_the_oldest_in_each_workspace() {
+	let store = Memory::default();
+	let mut tx = store.begin().await;
+	let table = tx.0.entry("contract_versions").or_default();
+	let a = "wsp_00000000000000000000000001";
+	let b = "wsp_00000000000000000000000002";
+	for (key, workspace, saved) in [("a", a, 4), ("b", a, 1), ("c", b, 3), ("d", a, 2)] {
+		let index = vec![("waiting", workspace.into()), ("saved_ms", i64::from(saved).into())];
+		table.insert(key.into(), Row { plain: false, index, body: String::new() });
+	}
+	let groups = tx.waiting("contract_versions", Some("b")).unwrap();
+	let heads = groups.iter().map(|g| (g.workspace.as_str(), g.version.as_str(), g.count)).collect::<Vec<_>>();
+	assert_eq!(heads, [(a, "d", 2), (b, "c", 1)]);
 }

@@ -86,6 +86,23 @@ A failed proof refuses the version. Proven promises, refused versions and older 
 have no `reason`. The proofs cover the order of work. They cannot tell whether the
 invoice is correct.
 
+## Submit the files
+
+Send the original outline and Rust text with [createContract or publishContractVersion](../spec/contracts.md#after-submission).
+Guild saves them as `submitted` and returns immediately. Check `getContractVersion` for changes.
+When [builds](deployment.md#workflow-builder) are off, the files stay on record.
+When builds resume, owners take turns, then each owner's active workspaces take turns.
+Guild builds the oldest waiting version in the chosen workspace first.
+
+Allow up to 15 seconds for the builder to accept each request and 90 seconds to build.
+Guild waits up to 120 seconds after acceptance for a result. The queue and retries add time.
+A busy or unreachable builder can delay a build indefinitely. Check `problems` for the next retry time.
+An archived workspace waits until active again.
+
+- For `built`, read the promises and examples. Ask a workspace owner or admin to approve the version and its assignments.
+- For `refused`, follow the explanation in `problems`. Fix the indicated source or proof, or reduce the program to 64 KiB and its module to 1 MiB. If the build hits 90 seconds or 2 GiB on its first attempt, Guild tries once more before refusing it.
+- If `submitted` says the builder failed, Guild retries automatically. After three attempts the message says it stopped. Submit a new version to try again. The earlier files remain available.
+
 ## Try the example
 
 These steps run the repository tools directly. Use them only with trusted sources.

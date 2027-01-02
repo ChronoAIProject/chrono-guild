@@ -146,6 +146,14 @@ run `cargo test -p guild-service --test contract_runs either_server_can_save -- 
 Both servers save versions in one database. The older server rewrites a version before the new
 server starts again and finds all the waiting versions.
 
+The `builds` tests use two servers and a builder that answers over mutual TLS.
+Set `GUILD_TEST_BUILD_READER` to the directory with a `guild` binary that reads build
+records to exercise rollback with that binary. Otherwise the test uses a server with builds off.
+To try the [real builder](deployment.md#workflow-builder), start it and set
+`GUILD_TEST_BUILDER_URL`, `GUILD_TEST_BUILDER_CA`, `GUILD_TEST_BUILDER_CERT` and
+`GUILD_TEST_BUILDER_KEY` to the corresponding client settings. Run
+`cargo test -p guild-service --test contracts closed_builder_can_build -- --ignored`.
+
 The [contract runtime](decisions/0014-program-engine.md) has its own tests. They need no service or database.
 Run these commands at the repository root with the pinned Rust toolchain.
 

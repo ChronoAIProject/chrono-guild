@@ -9,6 +9,13 @@ use crate::{
 	store::{Store, Tx},
 };
 
+mod client;
+mod queue;
+mod result;
+
+pub use client::Client;
+pub(crate) use queue::work;
+
 fn image_id(id: &str) -> Result<String, &'static str> {
 	if id.len() != 40 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
 		return Err("Use the full 40 hexadecimal digits of the builder image commit.");
@@ -30,13 +37,13 @@ pub async fn withdraw(store: &Store, id: &str) -> Result<(String, bool), String>
 		loop {
 			let mut tx = store.begin().await?;
 			let mut builder = tx.get::<BuilderDoc>(BuilderDoc::KEY).await?.unwrap_or_default();
-			if !builder.withdrawn.insert(id.clone()) {
-				return Ok(false);
+			let changed = builder.withdrawn.insert(id.clone());
+			if changed {
+				tx.put(&builder).await?;
 			}
-			tx.put(&builder).await?;
 			match tx.commit().await {
 				Err(Fault::Conflict) => tokio::time::sleep(Duration::from_millis(20)).await,
-				result => return result.map(|()| true),
+				result => return result.map(|()| changed),
 			}
 		}
 	};

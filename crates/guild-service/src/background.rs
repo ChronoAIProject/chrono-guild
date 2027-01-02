@@ -106,6 +106,7 @@ pub async fn work(app: Shared, served: oneshot::Receiver<()>) {
 		() = app.keys.ready() => {}
 		_ = &mut served => return app.shards.leave().await,
 	}
+	let builds = app.builder.as_ref().map(|_| tokio::spawn(crate::builder::work(app.clone())));
 	let sweep = tokio::spawn(watch_missed(app.clone(), sender.clone()));
 	let (no_more_news, over) = oneshot::channel::<()>();
 	let news = tokio::spawn(watch_news(app.clone(), sender.clone(), over));
@@ -150,6 +151,9 @@ pub async fn work(app: Shared, served: oneshot::Receiver<()>) {
 	if !leaving {
 		sweep.abort();
 		app.shards.leave().await;
+	}
+	if let Some(builds) = builds {
+		let _ = builds.await;
 	}
 	let _ = sweep.await;
 	announce(&app, &sender, app.wakes.now()).await;

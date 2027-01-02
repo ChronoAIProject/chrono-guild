@@ -68,6 +68,22 @@ pub struct Shared {
 	#[arg(long, env = "GUILD_CONTRACTS", num_args = 0..=1, default_missing_value = "true",
 		action = clap::ArgAction::Set, default_value_t = false)]
 	contracts: bool,
+	/// Build submitted versions with a separate workflow builder.
+	#[arg(long, env = "GUILD_CONTRACT_BUILDS", num_args = 0..=1, default_missing_value = "true",
+		action = clap::ArgAction::Set, default_value_t = false)]
+	contract_builds: bool,
+	/// HTTPS origin of the builder, including its port.
+	#[arg(long, env = "GUILD_BUILDER_URL", hide_env_values = true)]
+	builder_url: Option<String>,
+	/// File with the builder's PEM certificate authority.
+	#[arg(long, env = "GUILD_BUILDER_CA", hide_env_values = true)]
+	builder_ca: Option<PathBuf>,
+	/// File with Guild's PEM client certificate and any intermediates.
+	#[arg(long, env = "GUILD_BUILDER_CERT", hide_env_values = true)]
+	builder_cert: Option<PathBuf>,
+	/// File with Guild's PEM client private key.
+	#[arg(long, env = "GUILD_BUILDER_KEY", hide_env_values = true)]
+	builder_key: Option<PathBuf>,
 	/// Enable new reviewed versions and runs once every server and runner supports them.
 	#[arg(long, env = "GUILD_REVIEWED_CONTRACTS", num_args = 0..=1, default_missing_value = "true",
 		action = clap::ArgAction::Set, default_value_t = false)]
@@ -80,6 +96,21 @@ pub struct Shared {
 }
 
 impl Shared {
+	fn builder(&self) -> Result<Option<builder::Client>, String> {
+		if !self.contract_builds {
+			return Ok(None);
+		}
+		if !self.contracts {
+			return Err("GUILD_CONTRACT_BUILDS requires GUILD_CONTRACTS.".into());
+		}
+		Ok(Some(builder::Client::new(
+			self.builder_url.as_deref().ok_or("GUILD_CONTRACT_BUILDS requires GUILD_BUILDER_URL.")?,
+			self.builder_ca.as_deref().ok_or("GUILD_CONTRACT_BUILDS requires GUILD_BUILDER_CA.")?,
+			self.builder_cert.as_deref().ok_or("GUILD_CONTRACT_BUILDS requires GUILD_BUILDER_CERT.")?,
+			self.builder_key.as_deref().ok_or("GUILD_CONTRACT_BUILDS requires GUILD_BUILDER_KEY.")?,
+		)?))
+	}
+
 	pub fn stop_delay(&self, usual: Duration) -> Duration {
 		self.stop_delay_seconds.map_or(usual, |seconds| Duration::from_secs(seconds.into()))
 	}
@@ -538,6 +569,7 @@ pub struct Mock {
 
 impl Serve {
 	pub async fn open(self) -> Result<App, String> {
+		let builder = self.shared.builder()?;
 		let filled = |name: &str, value: String| {
 			let value = value.trim().to_owned();
 			if value.is_empty() { Err(format!("{name} is empty")) } else { Ok(value) }
@@ -631,6 +663,7 @@ impl Serve {
 		tracing::info!(count = app.runtime_apps.len(), "Apps listed in GUILD_NYXID_RUNTIME_APPS");
 		app.work_stats = self.shared.work_stats.unwrap_or(false);
 		app.contracts = self.shared.contracts;
+		app.builder = builder;
 		app.reviewed_contracts = self.shared.reviewed_contracts;
 		app.limit(self.shared.limits.limits(&DEFAULTS));
 		app.share(Some(valkey), self.shared.max_replicas);
@@ -661,6 +694,7 @@ async fn connect(valkey: &Valkey) {
 impl Shared {
 	#[cfg(feature = "mock")]
 	pub async fn mock(self, identity: Identity, key: Option<&str>) -> Result<App, String> {
+		let builder = self.builder()?;
 		let key = match (key, &self.mongodb_url) {
 			(Some(text), _) => guild_service::vault::mock_key(text),
 			(None, None) => guild_service::vault::random(),
@@ -680,6 +714,7 @@ impl Shared {
 		let mut app = App::new(store, identity, keys, PushPolicy::Local);
 		app.work_stats = self.work_stats.unwrap_or(true);
 		app.contracts = self.contracts;
+		app.builder = builder;
 		app.reviewed_contracts = self.reviewed_contracts;
 		// One person often stands for everybody in the tests of a product.
 		let endless = Limits {
@@ -729,6 +764,10 @@ fn contracts_default_to_off() {
 	let defaults = Options::try_parse_from(["test"]).unwrap().settings;
 	assert!(!defaults.contracts);
 	assert!(!defaults.reviewed_contracts);
+	assert!(defaults.builder().unwrap().is_none());
+	let enabled = Options::try_parse_from(["test", "--contracts", "--contract-builds"]).unwrap().settings;
+	assert!(matches!(enabled.builder(), Err(why) if why.contains("GUILD_BUILDER_URL")));
+	assert!(Options::try_parse_from(["test", "--contract-builds", "invalid"]).is_err());
 	assert!(Options::try_parse_from(["test", "--reviewed-contracts"]).unwrap().settings.reviewed_contracts);
 	assert!(Options::try_parse_from(["test", "--reviewed-contracts", "invalid"]).is_err());
 	assert!(Options::try_parse_from(["test", "--contracts"]).unwrap().settings.contracts);

@@ -7,7 +7,7 @@ fn stored_key() -> (&'static str, String) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn withdrawal_takes_a_full_commit_and_repeats_safely() -> Outcome {
-	let guild = Guild::with(1, vec![stored_key()]).await?;
+	let mut guild = Guild::with(1, vec![stored_key()]).await?;
 	let image = "ab".repeat(20);
 	for wrong in ["ab".repeat(19), "g".repeat(40), "a".repeat(41)] {
 		assert!(!guild.command(&["builder", "withdraw", &wrong]).await?.0);
@@ -15,8 +15,15 @@ async fn withdrawal_takes_a_full_commit_and_repeats_safely() -> Outcome {
 	assert_eq!(guild.command(&["builder", "list"]).await?, (true, String::new()));
 	let first = guild.command(&["builder", "withdraw", &image.to_uppercase()]).await?;
 	assert_eq!(first, (true, format!("Withdrew {image}.\n")));
+	let line = Line::listening(mongodb_port()).await?;
+	guild.settings.push(("GUILD_MONGODB_URL", format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port)));
 	let again = guild.command(&["builder", "withdraw", &image]).await?;
 	assert_eq!(again, (true, format!("{image} was already withdrawn.\n")));
+	guild.settings.pop();
+	let commands = line.heard();
+	let read = commands.iter().find(|cmd| cmd.what == "find builder").unwrap();
+	assert!(read.transaction.is_some());
+	assert!(commands.iter().any(|cmd| cmd.what == "commitTransaction" && cmd.transaction == read.transaction));
 	assert_eq!(guild.command(&["builder", "list"]).await?, (true, format!("{image}\n")));
 	guild.edit("builder", "all", |doc| doc["claims"] = json!([42])).await?;
 	let (two, three) = ("b".repeat(40), "c".repeat(40));
@@ -202,7 +209,8 @@ async fn either_server_can_save_then_the_old_one_can_take_over_and_rewrite_a_ver
 	let before = client(&guild.replicas[1].url, "dev-person-alice");
 	assert_eq!(before.get_contract_version(id, &cid, 1).await?, first);
 	before.publish_contract_version(id, &cid, &files(), &random()).await?;
-	assert_eq!(office.person.get_contract_version(id, &cid, 2).await?.source, first.source);
+	let current = client(&guild.replicas[0].url, "dev-person-alice");
+	assert_eq!(current.get_contract_version(id, &cid, 2).await?.source, first.source);
 	guild.replicas[0].kill().await;
 	let table = guild.data().await?.collection::<Document>("contract_versions");
 	let key = format!("{id}/{cid}/0000000001");

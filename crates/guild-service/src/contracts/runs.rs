@@ -11,7 +11,10 @@ use guild_contract::{
 use guild_contract_kit::wire::FORMAT_VERSION;
 use program_engine::{BlockingPool, Engine, Export, Limits};
 use serde_json::json;
-use std::sync::LazyLock;
+use std::{
+	collections::HashSet,
+	sync::{LazyLock, Mutex},
+};
 
 use super::{graph, turn};
 use crate::{
@@ -29,20 +32,68 @@ static POOL: LazyLock<BlockingPool> = LazyLock::new(|| {
 	BlockingPool::new(workers, workers).expect("bounded engine pool")
 });
 
-#[derive(Clone, Copy)]
 pub(super) enum Workload {
 	Live,
+	Authored(String),
 	Replay,
 }
 
+static IN_ENGINE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+impl Drop for Workload {
+	fn drop(&mut self) {
+		if let Self::Authored(owner) = self {
+			IN_ENGINE.lock().unwrap().remove(owner);
+		}
+	}
+}
+
 impl Workload {
-	fn pool(self) -> &'static BlockingPool {
+	fn live(cx: &Cx<'_>, version: &ContractVersionDoc) -> Result<Self, Fault> {
+		if version.is_catalog_version() {
+			return Ok(Self::Live);
+		}
+		Self::authored(owner_key(&cx.workspace().workspace.owner))
+	}
+
+	fn authored(owner: String) -> Result<Self, Fault> {
+		if !IN_ENGINE.lock().unwrap().insert(owner.clone()) {
+			return Err(unavailable("This owner's workflow engine is busy."));
+		}
+		Ok(Self::Authored(owner))
+	}
+
+	fn pool(&self) -> &'static BlockingPool {
+		static AUTHORED: LazyLock<BlockingPool> = LazyLock::new(|| BlockingPool::new(2, 2).expect("authored workers"));
 		static REPLAY: LazyLock<BlockingPool> = LazyLock::new(|| BlockingPool::new(1, 0).expect("one replay worker"));
 		match self {
 			Self::Live => &POOL,
+			Self::Authored(_) => &AUTHORED,
 			Self::Replay => &REPLAY,
 		}
 	}
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn one_owner_cannot_occupy_another_owners_or_a_built_in_place() {
+	let first = Workload::authored("first".into()).unwrap();
+	assert!(Workload::authored("first".into()).is_err());
+	let (release, wait) = std::sync::mpsc::channel();
+	let (start, started) = tokio::sync::oneshot::channel();
+	let occupied = tokio::spawn(first.pool().run(move || {
+		let _place = first;
+		start.send(()).unwrap();
+		let _ = wait.recv();
+	}));
+	started.await.unwrap();
+	let other = Workload::authored("second".into()).unwrap();
+	assert!(other.pool().run(|| ()).await.is_ok());
+	assert!(Workload::Live.pool().run(|| ()).await.is_ok());
+	assert!(Workload::authored("first".into()).is_err());
+	release.send(()).unwrap();
+	occupied.await.unwrap().unwrap();
+	assert!(Workload::authored("first".into()).is_ok());
 }
 
 #[cfg(test)]
@@ -212,10 +263,12 @@ pub async fn start(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if let Some(doc) = &version {
 		super::check_profile(cx, &doc.version.outline)?;
 		if doc.version.state == VersionState::Submitted {
-			return Err(refuse(
-				ErrorCode::InvalidState,
-				"This server does not run submitted source. Choose a built-in contract.",
-			));
+			let detail = if cx.app.builder.is_some() {
+				"Only built and approved versions can run. Check this version's build problems."
+			} else {
+				"This server does not run submitted source. Choose a built-in contract."
+			};
+			return Err(refuse(ErrorCode::InvalidState, detail));
 		}
 	}
 	let approval = contract
@@ -254,6 +307,7 @@ pub async fn start(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 
 pub async fn begin(cx: &mut Cx<'_>, who: &Who, mut root: ItemDoc, start: Start) -> Result<(), Fault> {
 	let Start { version, approval, needs, .. } = start;
+	let workload = Workload::live(cx, &version)?;
 	let v = version.version;
 	let build = v.build.ok_or_else(invalid)?;
 	root.wake_ms = Some(cx.now_ms() + i64::from(v.outline.limits.days) * 86_400_000);
@@ -292,7 +346,7 @@ pub async fn begin(cx: &mut Cx<'_>, who: &Who, mut root: ItemDoc, start: Start) 
 		started["logic_sha256"] = json!(hash);
 	}
 	doc.append(cx, ChainKind::Started, started).await?;
-	let result = doc.call(Workload::Live, version.module, Export::Start, needs).await?;
+	let result = doc.call(workload, version.module, Export::Start, needs).await?;
 	match turn::check_answer(&v.outline, None, &[], &[], result) {
 		Ok((turn, run)) => doc.apply(cx, who, &mut root, &v.outline, turn, run.steps).await,
 		Err(code) => doc.invalid_turn(cx, &mut root, code).await,
@@ -326,6 +380,7 @@ impl ContractRunDoc {
 		let answer = workload
 			.pool()
 			.run(move || {
+				let _place = workload;
 				let module = engine.load(&wasm)?;
 				engine.call(&module, export, &input, limits)
 			})
@@ -536,7 +591,7 @@ impl ContractRunDoc {
 		let state = BASE64.decode(&self.state).map_err(|_| invalid())?;
 		let input = turn::input(&self.needs, &state, &event).ok_or_else(invalid)?;
 		events.push(event);
-		let result = self.call(Workload::Live, version.module, Export::Next, input).await?;
+		let result = self.call(Workload::live(cx, &version)?, version.module, Export::Next, input).await?;
 		let (turn, run) = match turn::check_answer(outline, self.run.ordered_in, &orders, &events, result) {
 			Ok(answer) => answer,
 			Err(code) => return boxed(|| self.invalid_turn(cx, root, code)).await,

@@ -244,6 +244,15 @@ enum Change {
 /// Whoever acts on it checks it again in the transaction that acts.
 pub struct Look(Tx);
 
+#[derive(serde::Deserialize)]
+pub(crate) struct Waiting {
+	#[serde(rename = "_id")]
+	pub workspace: guild_contract::ids::WorkspaceId,
+	pub version: String,
+	pub saved_ms: i64,
+	pub count: i64,
+}
+
 impl Deref for Look {
 	type Target = Tx;
 
@@ -650,6 +659,14 @@ impl Tx {
 		let limit = query.limit.unwrap_or(usize::MAX);
 		let skip = if query.newest { found.len().saturating_sub(limit) } else { 0 };
 		found.into_values().skip(skip).take(limit).collect()
+	}
+
+	pub(crate) async fn waiting(&mut self, skip: Option<&str>) -> Result<Vec<Waiting>, Fault> {
+		let name = crate::docs::ContractVersionDoc::NAME;
+		match &mut self.backend {
+			Backend::Memory(tx) => tx.waiting(name, skip),
+			Backend::Mongo(tx) => tx.waiting(name, skip).await,
+		}
 	}
 
 	/// The stored documents with the smallest numbers in this field, as many as the query allows. Returns their

@@ -122,6 +122,11 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_CONTRACTS` | No | Off by default, including in the mock. Enable [contracts](../spec/contracts.md) only after every replica supports runs. Finish or cancel all runs before disabling contracts or rolling back |
+| `GUILD_CONTRACT_BUILDS` | No | Off by default. Requires `GUILD_CONTRACTS`. Enable the [workflow builder](#workflow-builder) after upgrading every reader |
+| `GUILD_BUILDER_URL` | With builds | HTTPS origin including the port, normally 8443. Omit the path, credentials, query and fragment |
+| `GUILD_BUILDER_CA` | With builds | File with the dedicated PEM authority certificates for both sides |
+| `GUILD_BUILDER_CERT` | With builds | File with Guild's PEM client certificate followed by intermediates |
+| `GUILD_BUILDER_KEY` | With builds | File with the matching PEM private key. Make it readable only by Guild |
 | `GUILD_REVIEWED_CONTRACTS` | No | Off by default, including in the mock. With `GUILD_CONTRACTS` on, upgrade every server and runner first, then set this to `true` on every server. This enables the [version 2 workflow](contracts/chrono-harness-engineering.md) and other outlines with `reviewed`. Turn it off again to hide them from the catalog and refuse new versions and starts. Keep contracts enabled until all such runs finish or are canceled. [Before rolling back](../CHANGELOG.md#120), restore earlier approvals or revoke them. |
 | `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
@@ -131,9 +136,9 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_LISTEN`, `GUILD_METRICS_LISTEN` | No | The defaults are `0.0.0.0:8080` and `0.0.0.0:9090` |
 | `GUILD_LOG` | No | The log level. The default is `info`. Logs go to standard output as one JSON object per line, with the text in `message`. Successful health and readiness checks appear only at `debug` |
 
-Upgrade every replica to a version that reads [workflow build records and offers](../spec/contracts.md) before a later release starts writing them. An older replica can drop these fields when it rewrites a version. Guild rebuilds the search fields for versions saved before or during the upgrade, including saves by an older replica. This release has no build or sharing switch.
+Upgrade every replica to a version that reads [workflow build records and offers](../spec/contracts.md#after-submission) before enabling builds anywhere. Finish any key change before the upgrade. Start no key change until every replica can read build turns and offers. An older server can report sealing complete without checking those records. Older writers can drop the image ID on a rewrite. If it is missing, publish the files again and approve the new build. Guild rebuilds the search fields for earlier saves. Any enabled replica can take submissions saved on any other replica. Sharing remains unavailable.
 
-To return from a release that writes those records, disable sharing and building first. Finish or cancel runs of authored versions. This release still enforces [image withdrawals](operations.md#withdraw-a-builder-image). Go back further only if no authored builds, build turns or offers remain. Finish or cancel all contract runs and turn off `GUILD_CONTRACTS` on every replica first.
+To return to the reader version, disable builds everywhere and finish or cancel runs of authored versions. The reader still enforces [image withdrawals](operations.md#withdraw-a-builder-image). Go back further only if no authored builds, build turns or offers remain. Finish or cancel all contract runs and turn off `GUILD_CONTRACTS` on every replica first.
 
 To package a built-in contract, copy the builder’s four files to `contracts/built-in/<key>/{outline.json,contract.rs,contract.wasm,version.json}` and rebuild the service. Use 1 to 64 lowercase ASCII letters, digits, hyphens or underscores for the key. The build checks the files against the record. Keep the same catalog on every replica. A workspace copies the module when it adopts the version, so updating the catalog leaves existing runs on their original module. Each call has a limit of 25 million fuel units.
 
@@ -455,7 +460,7 @@ Go through these seven parts from top to bottom. Go through them again after a c
 | # | Do | Check |
 | --- | --- | --- |
 | 22 | [Seal the text](#seal-the-text-of-work), if the database is older than sealing | The log has no line `work, messages and names are stored as plain text` |
-| 23 | Store the output of `guild erasures export` every day, apart from the database | The newest stored list is less than a day old, and the number in its last line is the number of erasures in `listErasures`. `guild_erasure_list_age_seconds` is below 86400 |
+| 23 | Store `guild erasures export` daily and `guild builder list` after each withdrawal, apart from the database | The saved withdrawals include every withdrawn image. The newest erasure list is less than a day old, and the number in its last line is the number of erasures in `listErasures`. `guild_erasure_list_age_seconds` is below 86400 |
 | 24 | [Test a restore](#test-a-restore) | Each of its steps gave the named result. What was lost and the time it took are written down and within the target |
 | 25 | Set up the [alerts](operations.md#alerts), also the one from outside | Each one has somebody who gets it. A test message reaches them |
 
@@ -489,6 +494,7 @@ Send many requests to `<url>/v1/me`, each with another made-up agent key and ano
 - **They belong to the database service,** which makes and deletes them on its own schedule. Guild does neither.
 - **A backup from before an erasure still knows the person until that backup ends.** In the live database, an [erasure](operations.md#erase-a-person) is complete within 30 days. If you want the same for the backups, shorten the schedule of your service. That holds for everything in the cluster.
 - **Store the list of erasures every day,** apart from the database and for longer than the oldest backup. `guild erasures export --file <file>` writes it, and leaves the older file alone if it fails.
+- **Save the output of `guild builder list`** outside the database after every withdrawal. Keep it for longer than the oldest backup.
 - **Names and text in a backup are sealed,** so reading them needs the outside key too. Ids, states and times stay readable, and so does everything in a backup from before you [sealed the text](#seal-the-text-of-work).
 
 ### Test a restore
@@ -503,7 +509,7 @@ To see that a restore forgets someone, put a test person into a workspace, wait 
 2. **Start no replica on it.** `guild serve` would send pushes to real products, fire schedules and end leases a second time. The commands below start nothing.
 3. Give a shell the settings for the restored database and for the key. These are `GUILD_MONGODB_URL`, `GUILD_KEY_PROVIDER`, and `GUILD_KMS_KEY` or `GUILD_MASTER_KEYS`. **Check that the address is not the one of the live database.** Check the name of the database too. The commands take an empty database for a new one and report no mistake. Steps 4 and 6 show that the data is there.
 4. Run `guild erasures apply --file <file>`. It opens every data key first, so it fails if the key does not fit the backup. It says `workspaces with raised event numbers:` and their number, which is 0 if the database is empty. It ends with `erasures repeated:` and their number, and with the time of the list. A list with no erasures still tests the key and the numbers.
-5. Run `guild keys`. It must say `sealed with the current key`.
+5. Run `guild keys`. It must say `sealed with the current key`. Compare `guild builder list` with the saved withdrawals and [reapply missing withdrawals](operations.md#restore-a-backup).
 6. Take the `_id` of a work item from the restored database and run `guild show --kind work_items --key <_id> --by <your name>`. It must print the title as readable text.
 7. Run `guild show --kind members --key <workspace>/<subject> --by <your name>` for the test person that you erased. It must find nothing.
 8. Note how long all this took, and how far back the newest moment is that you could have restored. That is how long you are away and what you lose in a real restore. Compare both with the target. Then delete the copy.
@@ -513,6 +519,7 @@ With the image, the commands look like this. `restore.env` holds the settings. T
 ```sh
 docker run --rm --env-file restore.env -v "$PWD/list:/list:ro" <image> erasures apply --file /list
 docker run --rm --env-file restore.env <image> keys
+docker run --rm --env-file restore.env <image> builder list
 ```
 
 **With a cloud key, run the commands as a workload that has Guild's own identity.** Nobody else may use the key.
@@ -541,9 +548,21 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 
 ## Workflow builder
 
-Guild does not contact this service yet. Deploy it separately to try
-[closed builds](decisions/0017-builder.md). One copy accepts one build at a
-time. There is no queue or shared state. Use one dedicated Linux container
+Deploy the [closed builder](decisions/0017-builder.md) separately. Update it before
+upgrading servers that accept a new outline field. Set the four `GUILD_BUILDER_*`
+settings above and enable `GUILD_CONTRACT_BUILDS`. Guild checks the URL, certificates
+and private key at startup. The builder can be offline at startup.
+Guild holds one place across all replicas. The builder accepts one build at a time.
+
+On enabled replicas, `/metrics` reports the number of waiting versions in
+`guild_contract_builds_waiting` and their oldest age in `guild_contract_builds_oldest_seconds`.
+These gauges include archived workspaces and exclude the current claim. Read them once
+across replicas. Sum `guild_contract_builds_total` by `outcome` across replicas.
+The outcomes are `built`, `refused`, `too_long`, `too_much_memory` and `tool_fault`.
+The histogram `guild_contract_build_seconds` measures time since acceptance.
+For a stopped build, match the attempt ID in the warning with the builder log.
+
+Use one dedicated Linux container
 with its own PID namespace, two CPUs and 3 GiB of memory. Use the normal
 container seccomp profile, drop all capabilities and set no new privileges.
 Run the entry point directly as 56419:56419, PID 1. Do not add an init
