@@ -44,6 +44,8 @@ A built-in that follows an earlier version names the earlier key in `replaces`. 
 
 The name and built-in key describe how the contract started. Publishing a version keeps both. The `q` filter matches all the words in the contract name, ignoring case and allowing part of a word.
 
+When a contract is `archived`, `publishContractVersion`, `approveContract` and `startContract` return `409 invalid_state`. You can still read the contract and its versions, revoke approval and finish runs in progress. Exact repeats of publish and start with the same [idempotency key](http.md#repeat-a-request-safely) replay their saved replies.
+
 Every version has a valid outline. If Guild cannot read the outline, it returns `invalid_request` with field errors and creates no version. A state's `name` is what people see and cannot be blank. If the state uses a library block with a different name, give that block's name in `phase` (up to 100 characters). For example, a state called `Writing` can use the `Building` block. Omit `phase` to look up the block by `name`. Each library block can belong to only one state.
 
 With contracts enabled, [`GUILD_REVIEWED_CONTRACTS`](../docs/deployment.md) controls new reviewed versions and runs. It defaults to off. In that state, `listBuiltInContracts` omits reviewed entries. `createContract` and `publishContractVersion` refuse a reviewed built-in or source outline, and `startContract` refuses a reviewed version. These calls return `invalid_state`. Runs already in progress keep accepting claims and answers. Exact repeats still replay their saved responses.
@@ -168,7 +170,7 @@ Anyone who can read the run item can make these calls.
 | `getContractRun` | The version, run state, step counts, reason for ending and latest history entry number and hash |
 | `getContractGraph` | The steps, how they depend on each other, who does them, what they wait for and the evidence for each result |
 | `listContractHistory` | A page of entries. Each contains the hash of the previous entry. After erasure `erased` is true, the body is absent and its hash remains |
-| `verifyContractRun` | Whether each entry follows the chain, differs or has an erased body |
+| `verifyContractRun` | Whether each entry follows the chain, differs or needs a version or body that Guild erased |
 
 ### Read the counts and state
 
@@ -217,7 +219,7 @@ The graph sets `partial` when the caller cannot see all steps or the saved progr
 
 ## Check the history
 
-For an event that answers work, a check or a review, `listContractHistory` includes `evidence` alongside `body` if the caller can see the child and the run has not been erased. It uses the graph's values, check verdict and report, or review verdict and findings. Review findings stop at 500 characters with `cut` set to true if more follows. Read the work item for the full findings. Guild adds evidence only to the response. Exclude it when computing the hashes.
+For an event that answers work, a check or a review, `listContractHistory` includes `evidence` alongside `body` if the caller can see the child and neither the run nor its version has been erased. It uses the graph's values, check verdict and report, or review verdict and findings. Review findings stop at 500 characters with `cut` set to true if more follows. Read the work item for the full findings. Guild adds evidence only to the response. Exclude it when computing the hashes.
 
 A person's decision has no separate `evidence` in the history. The event already records the choice and who made it. The person picks one of the listed options and the event has no comment field.
 
@@ -432,7 +434,9 @@ In `started` and `moved`, `module_sha256` is the SHA-256 digest of the module in
 
 The `facts` on an event record the checks that depend on the workspace. They contain flags and numbers for the delivery rule. A principal number identifies the same actor or owner within one run. For work and review results, the membership flag records the check at claim, even when a person accepts the result later. Guild checks a person's right to decide when they answer.
 
-Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
+Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if Guild erased its version or a body it needs. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
+
+For a version built from files, Guild can erase the publisher's text before it cancels the run or removes history bodies. As soon as it erases the version, the graph sets `partial` to true and shows only the start. History remains readable without evidence. Verification reports `erased` for intact entries and sets `ok` to false. A missing version or a change unrelated to erasure still gives `differs`. A worker's answer during this interval gets `409 invalid_state` and adds no history entry.
 
 Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason, limit and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
 

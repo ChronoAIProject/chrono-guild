@@ -48,6 +48,8 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **[Archived contracts](spec/contracts.md#choose-a-version).** Publishing a version, approving one or starting a run returns `409 invalid_state`. Reads, revocation, runs in progress and saved replies to exact repeats still work.
+- **[Erased versions](spec/contracts.md#check-the-history).** Once Guild erases a version built from files, the graph shows only the start and history omits evidence. Verification reports `erased` even before Guild clears the history bodies.
 - **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected.
 - **[Audit](spec/security.md#audit).** A disconnected runtime's principal leaves no workspace audit entry unless they are or were a member.
 - **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.

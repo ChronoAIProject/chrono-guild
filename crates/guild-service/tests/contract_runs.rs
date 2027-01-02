@@ -132,6 +132,38 @@ use guild_client::{
 };
 
 #[tokio::test(flavor = "multi_thread")]
+async fn archiving_blocks_new_contract_versions_approvals_and_runs() -> Outcome {
+	use guild_client::contract::org::Lifecycle;
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let approved = person.get_contract_version(id, &cid, 1).await?.approval.unwrap();
+	let approval = ApproveContract { hash: approved.hash, roles: approved.roles, checks: approved.checks };
+	let files = CreateContract::Source { outline: outline().to_string(), source: "fn start() {}".into() };
+	let (publish_key, start_key) = (random(), random());
+	let version = person.publish_contract_version(id, &cid, &files, &publish_key).await?;
+	let root = person.start_contract(id, &cid, &start(3), &start_key).await?;
+	guild.edit("contracts", &format!("{id}/{cid}"), |doc| doc["contract"]["state"] = json!("archived")).await?;
+
+	assert_eq!(person.get_contract(id, &cid).await?.state, Lifecycle::Archived);
+	assert_eq!(person.publish_contract_version(id, &cid, &files, &publish_key).await?, version);
+	assert_eq!(person.start_contract(id, &cid, &start(3), &start_key).await?, root);
+	let publish = person.publish_contract_version(id, &cid, &files, &random()).await;
+	let approve = person.approve_contract(id, &cid, 1, &approval).await;
+	let start = person.start_contract(id, &cid, &start(3), &random()).await;
+	for error in [publish.unwrap_err(), approve.unwrap_err(), start.unwrap_err()] {
+		assert_eq!(error.status().unwrap().as_u16(), 409);
+		assert_eq!(error.code(), Some(ErrorCode::InvalidState));
+	}
+	person.revoke_contract_approval(id, &cid, 1).await?;
+	assert!(person.get_contract_version(id, &cid, 1).await?.approval.is_none());
+	write(&office, &children(&office, &root.id).await?[0]).await?;
+	assert_eq!(person.get_contract_run(id, &root.id).await?.state, ContractRunState::Done);
+	follows(&office, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn missing_or_changed_modules_cannot_start_a_run() -> Outcome {
 	let (guild, office) = setup(1).await?;
 	let id = &office.workspace.id;
@@ -897,6 +929,76 @@ async fn replay_follows_stops_and_detects_a_changed_body() -> Outcome {
 	assert!(!result.ok);
 	assert_eq!(result.entries[5].result, VerificationResult::Differs);
 	assert_eq!(result.head, run.head);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_erased_contract_version_precedes_run_cleanup() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = person.start_contract(id, &cid, &start(1), &random()).await?.id;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	let worker = office.worker(0);
+	let check = take(&worker, &children(&office, &root).await?[1]).await?;
+	let mut history = person.list_contract_history(id, &root, &PageQuery::default()).await?.items;
+	assert!(history.iter().any(|e| e.evidence.is_some()));
+	person.revoke_contract_approval(id, &cid, 1).await?;
+	let key = format!("{id}/{cid}/0000000001");
+	guild
+		.edit("contract_versions", &key, |doc| {
+			doc.as_object_mut().unwrap().remove("module");
+			doc.as_object_mut().unwrap().remove("image_id");
+			let version = &mut doc["version"];
+			version.as_object_mut().unwrap().remove("source");
+			version.as_object_mut().unwrap().remove("build");
+			version["state"] = json!("refused");
+			version["outline"] = json!({
+				"name":"Erased", "limits":version["outline"]["limits"],
+				"needs":[], "roles":[], "commands":[], "steps":[], "states":[]
+			});
+		})
+		.await?;
+
+	let rejected = worker.submit_run(&check, &report(), &random()).await.unwrap_err();
+	assert_eq!(rejected.status().unwrap().as_u16(), 409);
+	assert_eq!(rejected.code(), Some(ErrorCode::InvalidState));
+	let graph = person.get_contract_graph(id, &root).await?;
+	assert!(graph.partial && graph.edges.is_empty());
+	assert_eq!(graph.contract.name, "Erased");
+	assert_eq!(graph.nodes.len(), 1);
+	assert_eq!(graph.nodes[0].kind, NodeKind::Start);
+	for entry in &mut history {
+		entry.evidence = None;
+	}
+	assert_eq!(person.list_contract_history(id, &root, &PageQuery::default()).await?.items, history);
+	let verified = person.verify_contract_run(id, &root).await?;
+	assert!(!verified.ok);
+	assert_eq!(verified.entries.len(), history.len());
+	assert!(verified.entries.iter().all(|e| e.result == VerificationResult::Erased));
+
+	guild.edit("contract_versions", &key, |doc| doc["version"]["hash"] = json!("0".repeat(64))).await?;
+	let mismatch = person.verify_contract_run(id, &root).await?;
+	assert!(!mismatch.ok);
+	assert_eq!(mismatch.entries[0].result, VerificationResult::Differs);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_or_missing_contract_version_still_differs() -> Outcome {
+	use mongodb::bson::{Document, doc};
+	let (guild, office, root) = successful_run().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let run = person.get_contract_run(id, &root).await?;
+	let key = format!("{id}/{}/0000000001", run.contract_id);
+	guild.edit("contract_versions", &key, |doc| doc["version"]["state"] = json!("refused")).await?;
+	let changed = person.verify_contract_run(id, &root).await?;
+	assert!(!changed.ok);
+	assert_eq!(changed.entries[0].result, VerificationResult::Differs);
+	guild.data().await?.collection::<Document>("contract_versions").delete_one(doc! {"_id":key}).await?;
+	let missing = person.verify_contract_run(id, &root).await?;
+	assert!(!missing.ok);
+	assert_eq!(missing.entries[0].result, VerificationResult::Differs);
 	guild.clean().await
 }
 

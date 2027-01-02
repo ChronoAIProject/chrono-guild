@@ -181,11 +181,6 @@ impl Replay {
 				if body_digest(&module) != doc.module_sha256
 					|| wire::decode_start(&input).is_none()
 					|| doc.approval.hash != doc.run.hash
-					|| !runs::built(&version.version)
-					|| version.version.number != doc.run.version
-					|| version.contract_id != doc.run.contract_id
-					|| version.version.hash != doc.run.hash
-					|| version.version.build.as_ref().is_none_or(|b| b.module_sha256 != doc.module_sha256)
 					|| body["version"] != doc.run.version
 					|| body["module_sha256"] != doc.module_sha256
 					|| body["logic_sha256"]
@@ -249,14 +244,13 @@ pub async fn verify(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	// request could take the worker between two turns and interrupt this one.
 	static PLACE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 	let _place = PLACE.try_acquire().map_err(|_| unavailable("The contract verifier is busy."))?;
-	let key = ContractVersionDoc::key_for(&doc.workspace_id, &doc.run.contract_id, doc.run.version);
-	let version: Option<ContractVersionDoc> = cx.tx.get(&key).await?;
+	let version = doc.recorded_version(cx).await?;
 	let query = Query::default().is("workspace", doc.workspace_id.as_str()).is("root", doc.run.work_item_id.as_str());
 	let entries = cx.tx.find::<ContractEntryDoc>(query).await?;
 	let mut answer = Verification { ok: true, head: doc.run.head.clone(), entries: vec![] };
 	let mut replay = Replay::default();
 	let mut previous = "0".repeat(64);
-	let mut prefix = Follows;
+	let mut prefix = if version.as_ref().is_some_and(ContractVersionDoc::text_erased) { Erased } else { Follows };
 	for (i, record) in entries.iter().enumerate() {
 		let e = &record.entry;
 		let number = i as u64 + 1;

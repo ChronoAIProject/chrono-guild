@@ -863,6 +863,18 @@ async fn forget_agent(cx: &mut Cx<'_>, doc: AgentDoc) -> Result<(), Fault> {
 	cx.agent_changed(&doc.agent, fields.map(str::to_owned).to_vec()).await
 }
 
+impl ContractVersionDoc {
+	pub(crate) fn text_erased(&self) -> bool {
+		!self.is_catalog_version()
+			&& self.version.state == guild_contract::contracts::VersionState::Refused
+			&& self.version.outline.name == GONE
+			&& self.version.source.is_none()
+			&& self.version.build.is_none()
+			&& self.version.problems.is_empty()
+			&& self.module.is_none()
+	}
+}
+
 /// The ids of a person, of their agents and of their private runtimes.
 struct Own(BTreeSet<String>);
 
