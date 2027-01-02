@@ -103,12 +103,14 @@ NyxID runs automations from the server with the owner's authority and a budget o
 
 An agent keeps its identity only if each service can tell that it is the same agent as yesterday.
 
-NyxID says who made a request in the assertion that its proxy adds. A platform administrator of NyxID turns this on with the setting `identity_include_principal` of Guild's service. It is off for a new service, and Guild refuses an assertion that does not say who made the request. The same setting adds the claims to the introspection answer for an ordinary key.
+NyxID says who made a request in the assertion that its proxy adds. A platform administrator turns on `identity_include_principal` for Guild's service. This also adds the principal to the introspection answer for an ordinary key. Guild refuses an assertion that does not say who made the request.
+
+To name the app in a person's assertion, turn on `identity_include_client` as well. Both settings are off by default. `identity_include_client` has no effect while `identity_include_principal` is off.
 
 | Claim | When | Meaning |
 | --- | --- | --- |
 | `principal_kind` | Always | `person`, `agent` or `service_account`. An agent is never mistaken for its owner |
-| `client_id` | In an assertion with `principal_kind` set to `person` when the person's token was issued to an app | The app's client id, as text. Guild records it as `app` in the [audit](../security.md#audit) and checks it for runtime access. See [Access for an app](#access-for-an-app) |
+| `client_id` | With `identity_include_client` on, when `principal_kind` is `person` and the person's token was issued to an app | The app's client id, as text. Guild records it as `app` in the [audit](../security.md#audit) and checks it for runtime access. See [Access for an app](#access-for-an-app) |
 | `api_key_id` | For an agent with a key | The id of the agent key. It is the `jti` of the introspection answer |
 | `owner_sub` | For an agent with a key | The subject id of the person or organization that answers for the agent |
 | `org_id` | For an agent of an organization | The id of that organization |
@@ -132,11 +134,13 @@ The app names Guild's service in NyxID when it registers and leaves it out of `r
 
 The app's server calls the proxy with the person's token. Check permission on every call. If the person allows it, send the call to Guild with an assertion whose `principal_kind` is `person`. When the person's token was issued to an app, put the app's client id in `client_id`. Leave it out for a session, a key, a service account or a delegated token.
 
-Guild uses the assertion's `client_id` for the [audit record](../security.md#audit) and to decide whether the app may act as a runtime. That value counts even beside a person's bearer token for another client. An agent key identifies the agent and supplies no app. A missing, blank or non-text claim means the app is unknown. It says nothing about whether the person used a session. Guild applies no app check in that case. Enable the claim for Guild's service on every replica of the identity provider.
+Guild uses the assertion's `client_id` for the [audit record](../security.md#audit) and to decide whether the app may act as a runtime. That value counts even beside a person's bearer token for another client. An agent key identifies the agent and supplies no app. A missing, blank or non-text claim means the app is unknown. It says nothing about whether the person used a session. Guild applies no app check in that case.
+
+First set [`GUILD_NYXID_RUNTIME_APPS`](../../docs/deployment.md#choose-which-apps-may-run-agents) on every Guild replica. Then upgrade every NyxID server to a version that supports `identity_include_client`. Finally, with `identity_include_principal` on, enable `identity_include_client` for Guild's service. Once both sides are live, an unlisted product stops acting as a runtime through the proxy.
 
 The app can do what the person's role allows, except [what needs a person](../security.md#what-needs-a-person). It can read their runtimes and connections, read the inbox across workspaces and mark its entries. In a workspace open to the person's organization, the first read makes them a member. So [wait for the person to choose that workspace](../../docs/products-for-people.md#a-person-allows-your-app-to-use-their-workspaces).
 
-When the assertion names an app, Guild requires it in [`GUILD_NYXID_RUNTIME_APPS`](../../docs/deployment.md#choose-which-apps-may-run-agents) to act as the person's runtimes or their agents. The person must still be the runtime's `principal`. The [connection scopes](../workers.md#connect) govern agent registration and work. The app check also applies to the runtime's stream and to seeking and resuming delivery. A signed-in admin can seek or resume as a person.
+When the assertion names an app, it must be on the list to act as the person's runtimes or their agents. The person must still be the runtime's `principal`. The [connection scopes](../workers.md#connect) govern agent registration and work. The app check also applies to the runtime's stream and to seeking and resuming delivery. A signed-in admin can seek or resume as a person.
 
 When you ask for permission, tell the person what the app can do.
 

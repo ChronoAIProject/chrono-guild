@@ -147,7 +147,13 @@ If the runner uses the NyxID proxy as its address for Guild, also put its client
 
 ### Choose which apps may run agents
 
-Set `GUILD_NYXID_RUNTIME_APPS` on every Guild replica before you enable the [app id in signed identities](../spec/integrations/nyxid.md#access-for-an-app). Include each product that needs to act as a runtime through the proxy. A listed app still needs the runtime's principal and the right connection scopes. The list has no effect on requests that name no app. Check that every replica of the identity provider sends the app id and that the setting for Guild's service is on.
+To include the [app id in signed identities](../spec/integrations/nyxid.md#access-for-an-app), follow these steps in order.
+
+1. Set `GUILD_NYXID_RUNTIME_APPS` on every Guild replica. Include the client id of each product that needs to act as a runtime through the proxy. The list starts empty.
+2. Upgrade every identity provider server to a version that supports `identity_include_client`.
+3. Turn on `identity_include_principal` and then `identity_include_client` for Guild's service. Both are off by default. `identity_include_client` has no effect while `identity_include_principal` is off.
+
+Check that every identity provider server sends `client_id` in the assertion for a person using an app. Once both sides are live, an unlisted product stops acting as a runtime through the proxy. A listed app still needs the runtime's principal and the right connection scopes. The list has no effect on requests that name no app.
 
 At startup each replica logs how many distinct apps it lists. When it refuses an app as a runtime, it logs the app id and the operation with `GUILD_NYXID_RUNTIME_APPS`. A signed-in admin can still seek or resume delivery on the same request.
 
