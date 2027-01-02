@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 fn builder() -> Command {
 	Command::new(env!("CARGO_BIN_EXE_contract-builder"))
@@ -77,13 +77,39 @@ fn diagnostics_keep_excerpts_on_one_line() {
 #[path = "../../../scripts/test_script.rs"]
 mod test_script;
 
+fn private_lemmas(scheduled: &str) -> BTreeSet<String> {
+	use verus_syn::{File, FnMode, Item, Visibility};
+
+	let mut names = BTreeSet::new();
+	for item in verus_syn::parse_file(scheduled).unwrap().items {
+		let Item::Macro(block) = item else { continue };
+		if !block.mac.path.is_ident("verus") {
+			continue;
+		}
+		for item in block.mac.parse_body::<File>().unwrap().items {
+			let Item::Fn(f) = item else { panic!("expected a function in verus!") };
+			let private_proof = matches!(f.sig.mode, FnMode::Proof(_)) && matches!(f.vis, Visibility::Inherited);
+			let markers = f
+				.attrs
+				.iter()
+				.filter(|a| a.path().segments.iter().map(|s| &s.ident).eq(["verifier", "spinoff_prover"]))
+				.count();
+			let name = f.sig.ident;
+			assert_eq!(markers, usize::from(private_proof), "wrong number of solver markers on {name}");
+			if private_proof {
+				assert!(names.insert(name.to_string()), "duplicate private lemma {name}");
+			}
+		}
+	}
+	names
+}
+
 fn check_lemma_costs(workflow: &str, scheduled: &str, functions: &[serde_json::Value]) -> Vec<String> {
 	const LIMIT: u64 = 30_000_000;
 	let mut failures = vec![];
-	let mut lemmas = scheduled.split("#[verifier::spinoff_prover] ").skip(1).peekable();
-	assert!(lemmas.peek().is_some(), "no private lemmas in {workflow}");
-	for lemma in lemmas {
-		let name = lemma.split_whitespace().nth(2).unwrap().split('(').next().unwrap();
+	let lemmas = private_lemmas(scheduled);
+	assert!(!lemmas.is_empty(), "no private lemmas in {workflow}");
+	for name in lemmas {
 		let path = format!("contract::{name}");
 		let cost = functions.iter().find(|f| f["def-path"] == path).and_then(|f| f["rlimit"].as_u64());
 		let Some(cost) = cost else {
@@ -113,6 +139,19 @@ fn a_comment_in_a_proof_declaration_cannot_hide_its_cost() {
 	functions[1]["rlimit"] = 20_000_001.into();
 	assert!(!check_lemma_costs("confirm", source, &functions).is_empty());
 	assert!(!check_lemma_costs("confirm", source, &functions[..1]).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "duplicate private lemma prefix")]
+fn private_lemma_names_must_be_unique() {
+	let proof = "#[verifier::spinoff_prover] proof fn prefix() {}";
+	private_lemmas(&format!("verus! {{ {proof} {proof} }}"));
+}
+
+#[test]
+#[should_panic(expected = "wrong number of solver markers on prefix")]
+fn each_private_lemma_needs_its_own_marker() {
+	private_lemmas("verus! { proof fn prefix() {} }");
 }
 
 #[cfg(unix)]
