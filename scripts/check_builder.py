@@ -312,7 +312,18 @@ def faults(service):
         print(marker, "limit stopped the build")
 
 
+def check_memory_protection():
+    for command, score, reason in [("check-filter", "1000", "oom_score_adj"),
+                                   ("judge", "1000", "oom_score_adj"),
+                                   ("serve", "0", "--oom-score-adj=-1000")]:
+        result = subprocess.run(["docker", "run", "--rm", "--network", "none", *OPTIONS,
+                                 "--oom-score-adj", score, IMAGE, command], capture_output=True, text=True)
+        assert result.returncode != 0 and reason in result.stderr, (command, result.returncode, result.stderr)
+    print("builder rejected an unprotected service and a build that cannot set its memory kill preference")
+
+
 def check(folder):
+    check_memory_protection()
     with neighbor():
         local = json.loads(docker("run", "--rm", "--pull=never", "--network", "none", *OPTIONS, "-v",
                                   f"{TEXT.absolute()}:/input:ro", IMAGE, "trial"))
