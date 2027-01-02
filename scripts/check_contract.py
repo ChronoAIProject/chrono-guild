@@ -51,23 +51,25 @@ class Contract:
 		}
 
 
-def resolve(root, node):
+def resolve(root, node, reached=None):
 	"""The node behind a reference, and its name."""
 	name, node = None, ANYTHING if node is True else node
 	while "$ref" in node:
 		path = node["$ref"].split("/")[1:]
+		if reached is not None and path[:2] == ["components", "schemas"]:
+			reached.add(path[2])
 		name, node = path[-1], root
 		for step in path:
 			node = node[step]
 	return name, node
 
 
-def forms(root, node):
+def forms(root, node, reached=None):
 	"""Every form that a value can have: one of the listed values, a kind of object, or a type."""
-	name, node = resolve(root, node)
+	name, node = resolve(root, node, reached)
 	found = []
 	for choice in node.get("oneOf") or node.get("anyOf") or []:
-		found += forms(root, choice).items()
+		found += forms(root, choice, reached).items()
 	for value in node.get("enum", [node["const"]] if "const" in node else []):
 		found.append((("value", value), node))
 	if not found:
@@ -84,16 +86,20 @@ class Comparison:
 	def __init__(self, old, new):
 		self.old, self.new = old, new
 		self.breaks, self.seen, self.inside = {}, set(), []
+		self.reached = set()
 		for name, (address, operation) in old.operations.items():
 			self.operation(name, address, operation)
-		for name in old.api["components"]["schemas"]:
-			if name not in new.api["components"]["schemas"]:
-				self.found(name, name, "is gone")
 		for name, event in old.events.items():
 			if name in new.events:
 				self.schema(name, name, event, new.events[name], event, new.events[name], sent=False)
 			else:
 				self.found("the event " + name, name, "is gone")
+		# Guild reads these two in a token. ConfirmedRequest also uses `else`, which this check does not handle.
+		for name, before in old.api["components"]["schemas"].items():
+			if name not in new.api["components"]["schemas"]:
+				self.found(name, name, "is gone")
+			elif name not in self.reached and name not in ("ConfirmedAnswer", "ConfirmedRequest"):
+				self.api_schema(name, name, before, new.api["components"]["schemas"][name], sent=False)
 		for case in old.vectors:
 			if case not in new.vectors:
 				self.found("signing/vectors.json", case["name"], "`%s` has changed or is gone" % case["name"])
@@ -134,7 +140,7 @@ class Comparison:
 			self.content(name, "the body", before, after or {}, sent=True)
 		for status, before in old["responses"].items():
 			if status in new["responses"]:
-				before, after = resolve(self.old.api, before)[1], resolve(self.new.api, new["responses"][status])[1]
+				before, after = resolve(self.old.api, before, self.reached)[1], resolve(self.new.api, new["responses"][status])[1]
 				self.content(name, "the answer " + status, before, after, sent=False)
 				for header in before.get("headers", {}):
 					if header not in after.get("headers", {}):
@@ -159,7 +165,7 @@ class Comparison:
 
 	def schema(self, place, name, old_root, new_root, old, new, sent):
 		"""`sent` is whether callers write it. Otherwise they read it, and then it must not get wider either."""
-		(old_name, old), (new_name, new) = resolve(old_root, old), resolve(new_root, new)
+		(old_name, old), (new_name, new) = resolve(old_root, old, self.reached), resolve(new_root, new)
 		if old_name and old_name == new_name:
 			place = name = old_name
 		pair = (id(old), id(new), sent)
@@ -167,7 +173,7 @@ class Comparison:
 			return
 		self.seen.add((place, *pair))
 		self.inside.append(pair)
-		before, after = forms(old_root, old), forms(new_root, new)
+		before, after = forms(old_root, old, self.reached), forms(new_root, new)
 		if old.get(COMPLETE) and not new.get(COMPLETE):
 			self.found(place, name, "can grow now, and it was complete")
 		for form, was in before.items():
