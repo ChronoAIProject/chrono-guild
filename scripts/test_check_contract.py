@@ -137,6 +137,47 @@ class Contracts(unittest.TestCase):
 		self.git("tag", "-d", "v1.10.0", "v1.9.3")
 		self.assertIn("Everything in v1.2.0 is still there", self.check()[1])
 
+	def test_a_schema_on_its_own_counts_wherever_it_stands(self):
+		text = {"type": "string"}
+		order = {"type": "object", "properties": {"id": text, "item": text}, "required": ["id", "item"]}
+		report = lambda name: {"type": "object", "properties": {"orders": {"type": "array", "items": {"$ref": "#/components/schemas/" + name}}}}
+		schemas = lambda patch: {"spec/openapi.json": {"components": {"schemas": patch}}}
+		for names in (("Report", "Order"), ("Order", "Report")):
+			with self.subTest(names):
+				parts = {"Report": report("Order"), "Order": order}
+				released = schemas({name: parts[name] for name in names}), version("1.0.0-draft.11")
+				self.change(*released)
+				self.commit("v1.0.0-draft.11")
+				self.assertEqual(self.check()[0], 0)
+				self.change(*released, schemas({"Copy": order, "Report": report("Copy")}))
+				self.assertEqual(self.check()[0], 0)
+				self.change(*released, schemas({"Copy": order, "Report": report("Copy"), "Order": {"properties": {"item": None}, "required": ["id"]}}))
+				self.assertEqual(self.check()[:2], (1, "Order.item: is gone\n\n"))
+				self.git("tag", "-d", "v1.0.0-draft.11")
+
+	def test_limits_beside_a_reference_count(self):
+		parcel = lambda fields: {"spec/openapi.json": {"components": {"schemas": {"Code": {"type": "string", "maxLength": 9}, "Parcel": {"properties": fields}}}}}
+		code = {"$ref": "#/components/schemas/Code"}
+		released = parcel({"code": code}), version("1.0.0-draft.11")
+		self.change(*released)
+		self.commit("v1.0.0-draft.11")
+		for fields, says in [
+			({"state": {"description": "Another text", "default": "sent"}}, None),
+			({"state": {"enum": ["packed", "sent"]}}, None),
+			({"state": {"enum": ["packed"]}}, "Parcel.state: `sent` is gone"),
+			({"state": {"const": "sent"}}, "Parcel.state: `packed` is gone"),
+			({"code": {"pattern": "^a"}}, "Parcel.code: has another `pattern` now"),
+			({"inside": {"items": {"pattern": "^a"}}}, "Parcel.inside: has another `pattern` now"),
+		]:
+			with self.subTest(fields):
+				self.change(*released, parcel(fields))
+				status, said, _ = self.check()
+				self.assertEqual((status, said.strip()) if says else status, (1, says) if says else 0)
+		self.change(*released, parcel({"code": {"maxLength": 5}}))
+		status, _, advice = self.check()
+		self.assertEqual(status, 1)
+		self.assertIn("Teach scripts/check_contract.py what `maxLength` means on both sides of a reference", advice)
+
 	def test_a_schema_that_it_cannot_read_is_no_pass(self):
 		same = {"type": "object", "properties": {"color": {"const": "red"}}}
 		for schema, why in [

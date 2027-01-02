@@ -26,6 +26,11 @@ COMPLETE = "x-complete"
 KNOWN.add(COMPLETE)
 
 ANYTHING = {}
+# Beside a reference, these say nothing about the value. Everything else there narrows it.
+WORDS = {"title", "description", "default"}
+LISTS = {"const", "enum", "oneOf", "anyOf"}
+# The comparison knows a schema by its `id`, so each narrowed one is made once and kept together with its reference.
+NARROWED = {}
 # The field that tells the kinds of an object apart.
 TAGS = ("type", "kind", "event_type")
 
@@ -51,16 +56,28 @@ class Contract:
 		}
 
 
+def narrowed(node, target, limits):
+	"""The schema behind a reference with the limits that stand beside it."""
+	if id(node) not in NARROWED:
+		if both := limits.keys() & target.keys() - LISTS:
+			sys.exit("Teach scripts/check_contract.py what `%s` means on both sides of a reference: %s" % (min(both), json.dumps(node)[:200]))
+		kept = {key: value for key, value in target.items() if not (key in LISTS and LISTS & limits.keys())}
+		NARROWED[id(node)] = node, {**kept, **limits}
+	return NARROWED[id(node)][1]
+
+
 def resolve(root, node, reached=None):
-	"""The node behind a reference, and its name."""
+	"""The node behind a reference, and its name. It has no name if the reference narrows it."""
 	name, node = None, ANYTHING if node is True else node
 	while "$ref" in node:
 		path = node["$ref"].split("/")[1:]
 		if reached is not None and path[:2] == ["components", "schemas"]:
 			reached.add(path[2])
-		name, node = path[-1], root
+		limits = {key: value for key, value in node.items() if key != "$ref" and key not in WORDS}
+		target = root
 		for step in path:
-			node = node[step]
+			target = target[step]
+		name, node = (None, narrowed(node, target, limits)) if limits else (path[-1], target)
 	return name, node
 
 
@@ -94,11 +111,13 @@ class Comparison:
 				self.schema(name, name, event, new.events[name], event, new.events[name], sent=False)
 			else:
 				self.found("the event " + name, name, "is gone")
+		# What these schemas reach themselves does not count, because then their order would decide.
+		used = frozenset(self.reached)
 		# Guild reads these two in a token. ConfirmedRequest also uses `else`, which this check does not handle.
 		for name, before in old.api["components"]["schemas"].items():
 			if name not in new.api["components"]["schemas"]:
 				self.found(name, name, "is gone")
-			elif name not in self.reached and name not in ("ConfirmedAnswer", "ConfirmedRequest"):
+			elif name not in used and name not in ("ConfirmedAnswer", "ConfirmedRequest"):
 				self.api_schema(name, name, before, new.api["components"]["schemas"][name], sent=False)
 		for case in old.vectors:
 			if case not in new.vectors:
