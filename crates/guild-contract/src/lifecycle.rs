@@ -177,7 +177,11 @@ const WHO: &[(Status, Cause, &str)] = &[
 	(Status::Working, Cause::Reassign, PLANNER),
 	(Status::Working, Cause::Restart, "Whoever may send guidance, move the agent or remove it"),
 	(Status::Working, Cause::LimitReached, GUILD),
-	(Status::Waiting, Cause::Resume, "Guild when the wait ends, the runtime that paused, or a signed-in person"),
+	(
+		Status::Waiting,
+		Cause::Resume,
+		"Guild when the wait ends, the runtime that paused, or a signed-in person. For a time pause, the originator, the department leader, an admin or the agent holding the parent can also send guidance with `restart`",
+	),
 	(Status::Waiting, Cause::Reassign, DECIDER),
 	(Status::Waiting, Cause::PermanentFailure, LOST_HOLDER),
 	(Status::Waiting, Cause::Approve, "The person who accepts the last result when Guild stopped"),

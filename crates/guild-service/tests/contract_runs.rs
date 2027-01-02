@@ -370,6 +370,11 @@ fn report() -> Submit {
 		"commit":"a".repeat(40),"timed_out":false,"argv_sha256":"4".repeat(64),"output_bytes":11}))
 }
 
+fn why(question: &WorkItem, reason: &str) {
+	let (opening, _) = question.goal.split_once("\n\nYour role:").unwrap();
+	assert_eq!(opening, format!("{}\n\nWhy you are asked:\n{reason}", question.title));
+}
+
 async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome<AskId> {
 	let id = &office.workspace.id;
 	let query = AskQuery { work_item_id: Some(step.id.clone()), ..Default::default() };
@@ -770,6 +775,7 @@ async fn replay_checks_a_deadline_after_the_first_order_went_out() -> Outcome {
 		json!({"reason":"work_limit"}),
 		json!({"reason":"order_refused"}),
 		json!({"reason":"time_limit","detail":"extra"}),
+		json!({"reason":"time_limit","limit":"depth"}),
 	] {
 		if replay_with_end(&guild, &office, &root.id, &summary).await? {
 			accepted.push(summary);
@@ -943,6 +949,8 @@ async fn erasing_the_author_removes_bodies_and_keeps_the_chain() -> Outcome {
 	write(&office, &children(&office, &refused.id).await?[0]).await?;
 	ended(&office, &refused.id, "order_refused", "reader").await?;
 	register(&office, 1, json!({})).await?;
+	workspace_limits(&office, json!({"max_depth":0})).await?;
+	let limited = person.start_contract(id, &cid, &start(1), &random()).await?;
 	let before = person.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
 	let admin = client(&guild.url, "dev-person-root");
 	let other = client(&guild.url, "dev-person-bob");
@@ -976,6 +984,8 @@ async fn erasing_the_author_removes_bodies_and_keeps_the_chain() -> Outcome {
 	assert_eq!(other.get_contract_run(id, &continuing.id).await?.state, ContractRunState::Stopped);
 	let run = other.get_contract_run(id, &refused.id).await?;
 	assert_eq!(json!(run)["ended"], json!({"reason":"order_refused"}));
+	let run = other.get_contract_run(id, &limited.id).await?;
+	assert_eq!(json!(run)["ended"], json!({"reason":"work_limit","limit":"depth"}));
 	for kind in ["work_items", "contract_runs", "contract_versions", "contract_history", "asks"] {
 		let data = serde_json::to_string(&guild.all(kind).await?)?;
 		for gone in ["A private subject", "Publish?", "Short note", "Drafting", "Publish a note"] {
@@ -1069,11 +1079,44 @@ async fn limited_run(orders: u32) -> Outcome<(Guild, Office, WorkItemId)> {
 	Ok((guild, office, root.id))
 }
 
+async fn work_limit(office: &Office, root: &WorkItemId, limit: &str) -> Outcome {
+	let (id, person) = (&office.workspace.id, &office.person);
+	let run = person.get_contract_run(id, root).await?;
+	assert_eq!(run.state, ContractRunState::Failed);
+	assert_eq!(json!(run)["ended"], json!({"reason":"work_limit","limit":limit}));
+	let history = person.list_contract_history(id, root, &PageQuery::default()).await?;
+	let end = history.items.last().unwrap();
+	assert_eq!(end.kind, ChainKind::Ended);
+	let body = end.body.as_ref().unwrap();
+	assert_eq!(body["reason"], "work_limit");
+	assert_eq!(body.get("limit"), Some(&json!(limit)));
+	follows(office, root).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_accepts_a_children_limit() -> Outcome {
+	let (guild, office, root) = limited_run(0).await?;
+	let summary = json!({"reason":"work_limit","limit":"children"});
+	assert!(replay_with_end(&guild, &office, &root, &summary).await?);
+	work_limit(&office, &root, "children").await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_accepts_an_older_work_limit_but_rejects_an_unrelated_limit() -> Outcome {
+	let (guild, office, root) = limited_run(0).await?;
+	let summary = json!({"reason":"work_limit"});
+	assert!(replay_with_end(&guild, &office, &root, &summary).await?);
+	let wrong = json!({"reason":"work_limit","limit":"handoffs"});
+	assert!(!replay_with_end(&guild, &office, &root, &wrong).await?);
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_checks_a_first_turn_that_could_not_issue_orders() -> Outcome {
 	let (guild, office, root) = limited_run(0).await?;
 	assert!(children(&office, &root).await?.is_empty());
-	follows(&office, &root).await?;
+	work_limit(&office, &root, "depth").await?;
 	legacy_end(&guild, &office, &root, "work_limit").await?;
 	let mut accepted = vec![];
 	for reason in ["order_refused", "time_limit", "closed"] {
@@ -1089,7 +1132,7 @@ async fn replay_checks_a_first_turn_that_could_not_issue_orders() -> Outcome {
 async fn replay_rejects_assignee_gone_before_the_decision_went_out() -> Outcome {
 	let (guild, office, root) = limited_run(1).await?;
 	write(&office, &children(&office, &root).await?[0]).await?;
-	follows(&office, &root).await?;
+	work_limit(&office, &root, "descendants").await?;
 	legacy_end(&guild, &office, &root, "work_limit").await?;
 	assert!(!replay_with_end(&guild, &office, &root, &json!({"reason":"assignee_gone"})).await?);
 	guild.clean().await
@@ -1904,20 +1947,29 @@ async fn approve_engineering(office: &Office) -> Outcome<(ContractId, ContractVe
 }
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_earlier_workspace_copy_starts_continues_and_replays_with_its_original_build() -> Outcome {
-	let (guild, office, cid, version) = engineering().await?;
-	let (id, person) = (&office.workspace.id, &office.person);
-	let original = "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7";
-	let proof = "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8";
-	assert_eq!(version.build.unwrap().module_sha256, original);
+async fn original_engineering() -> Outcome<(Guild, Office, ContractId)> {
+	let (guild, office, cid, _) = engineering().await?;
+	let id = &office.workspace.id;
+	let module = include_bytes!("contract_fixture/version-one.wasm");
 	guild
 		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			doc["module"] = json!(BASE64_STANDARD.encode(module));
 			let build = &mut doc["version"]["build"];
-			build["logic_sha256"] = json!(proof);
+			build["module_sha256"] = json!(body_digest(module));
+			build["logic_sha256"] = json!("d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8");
 			build["library"] = json!("0.1.0+69cce8c71b7e4181b340677025fd6ef7e404ad9b09b8950849b9b3cf25e6a8e6");
 		})
 		.await?;
+	Ok((guild, office, cid))
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_workspace_copy_starts_continues_and_replays_with_its_original_build() -> Outcome {
+	let (guild, office, cid) = original_engineering().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let original = "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7";
+	let proof = "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8";
 	let input = serde_json::from_value(json!({"needs":{"goal":"Review a change","ask_before_merge":true}}))?;
 	let root = person.start_contract(id, &cid, &input, &random()).await?;
 	let history = person.list_contract_history(id, &root.id, &PageQuery::default()).await?;
@@ -1959,6 +2011,9 @@ async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 				for worker in ["worker 0", "worker 1", "worker 2"] {
 					assert!(item.goal.contains(worker));
 				}
+			}
+			if step == 7 {
+				why(item, "Every check and review of this result passed. This workflow asks a person here.");
 			}
 			if step == 8 {
 				assert_eq!(

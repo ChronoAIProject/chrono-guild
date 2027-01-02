@@ -629,51 +629,41 @@ proof fn dependencies_ready(r: Trace, i: int, j: int)
             forall|k: int| 0 <= k < after.len() ==> has_input(r, i, #[trigger] after@[k])),
 {
     induct(r, i);
-    let d = ids();
     let t = r.t[i];
+    if i == 0 { return; }
+    if let Phase::Merging(q) = t.state.phase {
+        latest_answer(r, i, q);
+        assert(has_input(r, i, q));
+        return;
+    }
+    induct(r, i - 1);
+    prefix(r, i);
+    answer(r, i);
+    let e = r.e[i - 1];
     let p = r.e.take(i);
-    let o = sent(r.t, i + 1);
-    if i > 0 {
-        induct(r, i - 1);
-        prefix(r, i);
-        answer(r, i);
-        let e = r.e[i - 1];
-        let old = r.t[i - 1].state;
-        assert(p =~= r.e.take(i - 1).push(e));
-        assert(p[i - 1] == e);
-        assert(j == 0);
-        assert(has_input(r, i, e.order));
-        match old.phase {
+    assert(p =~= r.e.take(i - 1).push(e));
+    assert(p[i - 1] == e);
+    assert(has_input(r, i, e.order));
+    if t.state.phase is Repairing {
+        match r.t[i - 1].state.phase {
             Phase::Checking(g) => {
                 retain_result(r.e.take(i - 1), e, g.b.of);
                 assert(has_input(r, i, g.b.of));
-                if t.state.phase is Repairing {
-                    finding_answer(r, i, g.b.test->0);
-                    finding_answer(r, i, g.b.first);
-                    finding_answer(r, i, g.b.second->0);
-                    assert(has_input(r, i, g.b.test->0));
-                    assert(has_input(r, i, g.b.first));
-                    assert(has_input(r, i, g.b.second->0));
-                }
+                finding_answer(r, i, g.b.test->0);
+                finding_answer(r, i, g.b.first);
+                finding_answer(r, i, g.b.second->0);
             },
             Phase::Confirming(g) => {
                 retain_result(r.e.take(i - 1), e, g.b.of);
                 assert(has_input(r, i, g.b.of));
-                if t.state.phase is Repairing && e.what is Reviewed {
-                    assert(trial(model(), d, r, i - 1, g.b));
+                if e.what is Reviewed {
+                    assert(trial(model(), ids(), r, i - 1, g.b));
                     assert(p[i - 2] == r.e[i - 2]);
                     assert(has_input(r, i, g.b.test->0));
                 }
             },
-            Phase::Weighing(q) | Phase::Deciding(q) => {
-                retain_result(r.e.take(i - 1), e, q);
-            },
             _ => {},
         }
-    }
-    if let Phase::Merging(q) = t.state.phase {
-        latest_answer(r, i, q);
-        assert(has_input(r, i, q));
     }
 }
 
@@ -848,7 +838,7 @@ pub proof fn person_where_needed(r: Trace, i: int)
                     assert(j == i - 1);
                 }
             }
-            assert(merge_permission(model(), d, r, i, q));
+            assert(merge_permission(model(), d, r, i, q)) by {};
         }
     }
 }

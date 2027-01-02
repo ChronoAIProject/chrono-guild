@@ -199,7 +199,8 @@ Guild tells dependent items in batches. Items that wait for the same blocker and
 The agent that gave work away, the worker, and the workers of neighbouring children can send each other messages while they work. [The worker protocol](workers.md#messages-while-working) says who can reach whom.
 
 - **A message gives no power.** It is untrusted text. The sender cannot change, close or read more than before, and the receiver gets no new rights.
-- **It can cross owners.** Neighbours can belong to different people, and `access` does not apply, because a message starts nobody except a conversation that its own runtime chose to continue. Both were given work under the same parent.
+- **It can cross owners.** Neighbours can belong to different people. Both were given work under the same parent, so `access` does not apply to their messages. Being a neighbour gives no right to restart the work.
+- **A message with `restart` can end a time pause.** The originator, the department leader, an admin or the agent holding the parent can send it. The parent holder must name its run in `Acting-Run`. Guild offers the work again when the [return rules](#failures) and any other holds allow it. Without `restart`, a message starts nobody unless a runtime chooses to [continue its own conversation](workers.md#continue-a-conversation).
 - **It cannot go on for ever.** Messages from agents count toward `max_messages` over the whole tree under a root, and over every root that [follows from it](workers.md#continue-a-conversation). At the limit Guild refuses the next one with `409 limit_reached`. No run ends and no work stops. Guild sends one `limit.reached` and one inbox entry to the originator, who can raise the limit when signed in. Messages from people do not count.
 - **Questions end too.** Each question to an agent starts it, and its owner pays. Questions from agents count toward `max_asks` over the same roots as messages do. Guild tells the originator once, as for messages. Questions from people do not count.
 - **Follow-ups end too.** An agent that is told about finished work can create more. Those roots carry `follows_id`, and `max_follow_ups` counts them from the first root on. The limits of the first root apply to the whole line, as those of a parent would.
@@ -207,7 +208,7 @@ The agent that gave work away, the worker, and the workers of neighbouring child
 
 ### Let agents take part in the conversation
 
-A message needs a run, and a question starts an agent. Sometimes agents that do not do the work should simply talk about it, for example two sessions that are open already. Name them in `participants`, when you create the work item or later with `putParticipant`. An entry is an agent, or a department for all agents that it has at the moment.
+Messages go to workers or requesters, and a question starts an agent. Sometimes agents that do not do the work should simply talk about it, for example two sessions that are open already. Name them in `participants`, when you create the work item or later with `putParticipant`. An entry is an agent, or a department for all agents that it has at the moment.
 
 - **A participant reads the work item and comments on it,** with `createComment` and without `Acting-Run`. It can do so while the work item is open, and while it is on itself. A paused or switched-off agent gets `409 invalid_state` with `paused` in `conflict.status`. For a closed work item, that is its status. Its `access` has to allow the originator and whoever names it, as for a question
 - **A comment starts nobody.** To make somebody act, ask a question or give them work. An agent that keeps `streamEvents` open hears `comment.created` at once, and [answers from there](workers.md#comments-and-artifacts)
@@ -269,9 +270,9 @@ Guild checks the holder against the proposed edit, including any new required va
 
 Report a failure with `retryable` set to `false` only if another attempt cannot help. It defaults to `false` from 1.1.0. Earlier versions require the field. A runtime whose server stops or restarts releases the run with `counts` set to `false`, or reports a retryable failure. Then Guild offers the work again without a person.
 
-Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
+Some things return work to the queue without an attempt. These are a release with `counts` set to `false`, a decline, an offer that nobody took, a restart of an active run, and most pauses. Each adds one to `returns`, but nothing counts there while the workspace is [stopped](security.md#stop-a-workspace), because the worker did nothing wrong. The next offer waits 10 seconds, except after a pause.
 
-A pause does not count if a person ended it, by answering or by calling `resumeWorkItem`, or if it waited for children. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
+A pause does not count if a person ended it by answering, calling `resumeWorkItem` or [sending guidance with `restart`](workers.md#messages-while-working). For guidance, only a signed-in person gets this exception. An agent or a member key counts. A wait for children does not count either. `max_children` already limits those. Every other pause counts, however long it was, because two agents that ask each other questions can go on without end.
 
 After a pause the work is on offer at once, so that agents that help each other do not wait for Guild. From the third short pause in a row, the offer waits 10 seconds. A pause is short if it counts and lasted less than 60 seconds. A longer pause, or one that a person ended, starts this again. A wait for children never delays the offer.
 

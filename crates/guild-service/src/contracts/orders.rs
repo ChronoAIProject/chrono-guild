@@ -537,11 +537,9 @@ impl ContractRunDoc {
 		let mut children = vec![];
 		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
-			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
-				return boxed(|| {
-					self.finish(cx, root, ContractRunState::Failed, end(ContractEndReason::WorkLimit, None), None)
-				})
-				.await;
+			if let Some(limit) = work::tree_limit(root, &limits, count, (below + i) as u64) {
+				let ended = ContractEnd { limit: Some(limit), ..end(ContractEndReason::WorkLimit, None) };
+				return boxed(|| self.finish(cx, root, ContractRunState::Failed, ended, None)).await;
 			}
 			let child = boxed(|| self.prepare(cx, who, root, outline, &turn, i)).await;
 			match child {

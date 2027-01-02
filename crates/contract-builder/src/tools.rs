@@ -7,25 +7,18 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{BuildResult as Result, excerpt, problem, source::PROGRAM, syntax::Functions};
+use crate::{BuildResult as Result, KIT_FILES, Phase, excerpt, problem, source::PROGRAM, syntax::Functions};
 
 pub const RUST: &str = "1.100.1";
 pub const VERUS: &str = "0.2026.12.20.7c69201";
 const TARGET: &str = "wasm32-unknown-unknown";
 const CHECK: &str = include_str!("../../../scripts/check_proofs.py");
 
-const PROOF: &[&str] = &[
-	"--crate-type",
-	"lib",
-	"--crate-name",
-	"contract_logic",
-	"--edition",
-	"2024",
-	"--no-cheating",
-	"--output-json",
-	"--error-format=json",
-	"lib.rs",
-];
+const PROOF: &[&str] =
+	&["--crate-type", "lib", "--edition", "2024", "--no-cheating", "--output-json", "--error-format=json", "lib.rs"];
+const EXPORT: &[&str] = &["--crate-name", "workflow_kit", "--export", "kit.vir", "--compile"];
+const IMPORT: &[&str] = &["--crate-name", "contract_logic", "--num-threads", "2"];
+const KIT_COVERAGE: &[&str] = &["-I", "-c", CHECK, "--kit", "results.json"];
 const COVERAGE: &[&str] = &["-I", "-c", CHECK, "--contract", "results.json"];
 const COMMON: &[&str] = &[
 	"--edition=2024",
@@ -44,7 +37,10 @@ const COMMON: &[&str] = &[
 	"codegen-units=1",
 	"--remap-path-prefix=.=src",
 ];
-const LOGIC: &[&str] = &["-Funsafe-code", "--crate-type=rlib", "--crate-name=contract_logic", "logic/lib.rs"];
+const KIT: &[&str] =
+	&["-Funsafe-code", "--crate-type=rlib", "--crate-name=workflow_kit", "--out-dir", "wasm", "lib.rs"];
+const LOGIC: &[&str] =
+	&["-Funsafe-code", "--crate-type=rlib", "--crate-name=contract_logic", "--extern", "workflow_kit", "logic/lib.rs"];
 const ADAPTER: &[&str] = &[
 	"--crate-type=cdylib",
 	"--extern",
@@ -80,7 +76,7 @@ pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
 	for part in ["adapter.rs", adapter, VERUS, RUST] {
 		add(&mut library, part);
 	}
-	for args in [PROOF, COVERAGE, COMMON, LOGIC, ADAPTER] {
+	for args in [PROOF, EXPORT, IMPORT, KIT_COVERAGE, COVERAGE, COMMON, KIT, LOGIC, ADAPTER] {
 		add(&mut library, &args.len().to_string());
 		for arg in args {
 			add(&mut library, arg);
@@ -138,8 +134,31 @@ impl Tools {
 		Ok(Self { rustc, linker, verus })
 	}
 
-	pub(super) fn prove(&self, root: &Path, names: &Functions) -> Result<()> {
-		let report = run(Command::new(&self.verus).current_dir(root).args(PROOF), "verifier")?;
+	pub(super) fn prepare_kit(&self, dir: &Path) -> Result<()> {
+		for &(name, text) in KIT_FILES {
+			fs::write(dir.join(name), text)?;
+		}
+		let mut command = Command::new(&self.verus);
+		command.args(EXPORT);
+		Self::verify(&mut command, dir, &Functions::default(), KIT_COVERAGE)?;
+		fs::create_dir(dir.join("wasm"))?;
+		run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(KIT), "compiler")?;
+		Ok(())
+	}
+
+	pub(super) fn prove(&self, root: &Path, names: &Functions, kit: Option<&Path>) -> Result<()> {
+		let mut command = Command::new(&self.verus);
+		command.args(IMPORT);
+		if let Some(kit) = kit {
+			let mut metadata = std::ffi::OsString::from("workflow_kit=");
+			metadata.push(kit.join("kit.vir"));
+			command.arg("-L").arg(kit).args(["--extern", "workflow_kit", "--import"]).arg(metadata);
+		}
+		Self::verify(&mut command, root, names, COVERAGE)
+	}
+
+	fn verify(command: &mut Command, root: &Path, names: &Functions, coverage: &[&str]) -> Result<()> {
+		let report = run(command.current_dir(root).args(PROOF), "verifier")?;
 		if report.trim_ascii().is_empty() {
 			return Err(stopped("verifier"));
 		}
@@ -148,13 +167,13 @@ impl Tools {
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
 		check_names(&parsed, names)?;
 		fs::write(root.join("results.json"), report)?;
-		Self::coverage(root, names)
+		Self::coverage(root, names, coverage)
 	}
 
-	fn coverage(root: &Path, names: &Functions) -> Result<()> {
+	fn coverage(root: &Path, names: &Functions, coverage: &[&str]) -> Result<()> {
 		let checked = Command::new("python3")
 			.current_dir(root)
-			.args(COVERAGE)
+			.args(coverage)
 			.output()
 			.map_err(|_| io::Error::other("install Python 3"))?;
 		Self::check_coverage(checked, names)
@@ -197,10 +216,10 @@ impl Tools {
 		Ok(())
 	}
 
-	fn compile(&self, dir: &Path) -> Result<Vec<u8>> {
+	fn compile(&self, dir: &Path, kit: &Path) -> Result<Vec<u8>> {
 		for args in [LOGIC, ADAPTER] {
 			let mut command = Command::new(&self.rustc);
-			command.current_dir(dir).args(COMMON).args(args);
+			command.current_dir(dir).args(COMMON).args(args).arg("-L").arg(kit.join("wasm"));
 			if args == ADAPTER {
 				let mut linker = std::ffi::OsString::from("linker=");
 				linker.push(&self.linker);
@@ -216,7 +235,14 @@ impl Tools {
 		}
 	}
 
-	pub fn module(&self, files: &[(&str, &str)], adapter: &str, names: &Functions) -> Result<Vec<u8>> {
+	pub fn module(
+		&self,
+		files: &[(&str, &str)],
+		adapter: &str,
+		names: &Functions,
+		kit: &Path,
+		phase: &mut dyn FnMut(Phase),
+	) -> Result<Vec<u8>> {
 		let first = tempfile::tempdir()?;
 		let second = tempfile::tempdir()?;
 		for dir in [&first, &second] {
@@ -227,8 +253,10 @@ impl Tools {
 			}
 			fs::write(dir.path().join("adapter.rs"), adapter)?;
 		}
-		self.prove(&first.path().join("logic"), names)?;
-		Ok(identical(self.compile(first.path())?, self.compile(second.path())?)?)
+		phase(Phase::Proof);
+		self.prove(&first.path().join("logic"), names, Some(kit))?;
+		phase(Phase::Translation);
+		Ok(identical(self.compile(first.path(), kit)?, self.compile(second.path(), kit)?)?)
 	}
 }
 
@@ -313,6 +341,22 @@ mod tests {
 		assert!(identical(vec![1, 2], vec![1, 3]).is_err());
 	}
 	#[test]
+	fn kit_coverage_requires_the_shared_rules() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		for &(name, text) in KIT_FILES {
+			fs::write(root.join(name), text).unwrap();
+		}
+		let report = serde_json::json!({
+			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":200},
+			"func-details":{}
+		});
+		fs::write(root.join("results.json"), report.to_string()).unwrap();
+		let error = Tools::coverage(root, &Functions::default(), KIT_COVERAGE).unwrap_err();
+		assert!(matches!(error, crate::BuildError::Tool(e) if e.to_string().contains("workflow_kit::kit::")));
+	}
+
+	#[test]
 	fn coverage_requires_every_file_name_and_a_whole_crate_run() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
@@ -327,7 +371,7 @@ mod tests {
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
-			Tools::coverage(root, &names).map_err(|e| match e {
+			Tools::coverage(root, &names, COVERAGE).map_err(|e| match e {
 				crate::BuildError::Tool(e) => e,
 				crate::BuildError::Refused(p) => panic!("unexpected source problem {p:?}"),
 			})
@@ -400,19 +444,19 @@ case " $* " in
 esac"#,
 		);
 		let tools = Tools { linker: "rust-lld".into(), rustc, verus: verifier(&report.to_string()) };
-		assert_eq!(tools.module(&files, "", &names).unwrap(), b"module\n");
+		assert_eq!(tools.module(&files, "", &names, root, &mut |_| {}).unwrap(), b"module\n");
 		// Python sees every name in the files. Only the parsed inventory can catch this one.
 		names.proofs.insert("absent".into(), 1);
-		let error = tools.module(&files, "", &names).unwrap_err();
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("absent")));
 		names.proofs.remove("absent");
 		let mut partial = report;
 		partial["verification-results"]["is-verifying-entire-crate"] = false.into();
 		verifier(&partial.to_string());
-		let error = tools.module(&files, "", &names).unwrap_err();
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("whole")));
 		verifier("not a report");
-		let error = tools.module(&files, "", &names).unwrap_err();
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("invalid Verus")));
 	}
 
@@ -430,8 +474,8 @@ esac"#,
 			let tool = script(root, "stop", body);
 			let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
 			for (name, error) in [
-				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
-				("compiler", tools.compile(root).unwrap_err()),
+				("verifier", tools.prove(root, &Functions::default(), None).unwrap_err()),
+				("compiler", tools.compile(root, root).unwrap_err()),
 			] {
 				let crate::BuildError::Tool(error) = error else { panic!("{error:?}") };
 				let text = error.to_string();
@@ -473,7 +517,7 @@ esac"#,
 		let dir = tempfile::tempdir().unwrap();
 		let tool = script(dir.path(), "empty", ": > adapter.wasm");
 		let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
-		assert!(matches!(tools.compile(dir.path()), Err(crate::BuildError::Tool(_))));
+		assert!(matches!(tools.compile(dir.path(), dir.path()), Err(crate::BuildError::Tool(_))));
 	}
 
 	#[cfg(unix)]
@@ -520,7 +564,7 @@ esac"#,
 		let root = dir.path();
 		fs::write(root.join("lib.rs"), "pub mod contract;").unwrap();
 		fs::write(root.join(PROGRAM), "\nfn extra() {}").unwrap();
-		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root, &Functions::default()) else {
+		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root, &Functions::default(), COVERAGE) else {
 			panic!("expected a source problem")
 		};
 		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 1));

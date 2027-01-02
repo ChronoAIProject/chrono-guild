@@ -89,6 +89,12 @@ with `--contracts` installs `wasm32-unknown-unknown` with rustup, builds the kit
 and runs the builder tests, including the history proofs and both phase sets.
 Keeping the target in that step avoids an extra download for unrelated workspace builds.
 
+The [builder test](../crates/contract-builder/tests/cli.rs) lists the solver units for each private
+lemma in the built-in workflows and the reviewed and confirmation examples. It fails above 20 million
+units, two thirds of the limit. Only the test asks Verus for the detailed report.
+To check these proofs alone with the [pinned verifier](contract-builder.md#try-the-example), run
+`cargo test --locked -p contract-builder --test cli private_lemma_costs -- --ignored --nocapture`.
+
 ## Check that the proof fails
 
 `scripts/prove` takes a private copy of the sources and the control lists for

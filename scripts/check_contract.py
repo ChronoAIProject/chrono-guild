@@ -26,6 +26,11 @@ COMPLETE = "x-complete"
 KNOWN.add(COMPLETE)
 
 ANYTHING = {}
+# Beside a reference, these say nothing about the value. Everything else there narrows it.
+WORDS = {"title", "description", "default"}
+LISTS = {"const", "enum", "oneOf", "anyOf"}
+# The comparison knows a schema by its `id`, so each narrowed one is made once and kept together with its reference.
+NARROWED = {}
 # The field that tells the kinds of an object apart.
 TAGS = ("type", "kind", "event_type")
 
@@ -51,23 +56,44 @@ class Contract:
 		}
 
 
-def resolve(root, node):
-	"""The node behind a reference, and its name."""
+def narrowed(root, node, target, limits):
+	"""The schema behind a reference with the limits that stand beside it. A value has to be allowed by both."""
+	if id(node) not in NARROWED:
+		lists, both = sorted(LISTS & limits.keys()), sorted(limits.keys() & target.keys() - LISTS)
+		if lists and LISTS & target.keys():
+			allowed, values = forms(root, target), limits["enum"] if "enum" in limits else [limits.get("const")]
+			values = [value for value in values if ("value", value) in allowed]
+			if len(lists) > 1 or not values:
+				both = lists
+			target = {key: value for key, value in target.items() if key not in LISTS}
+			limits = {**{key: value for key, value in limits.items() if key not in LISTS}, "enum": values}
+		if both:
+			sys.exit("Teach scripts/check_contract.py what `%s` means on both sides of a reference: %s" % (both[0], json.dumps(node)[:200]))
+		NARROWED[id(node)] = node, {**target, **limits}
+	return NARROWED[id(node)][1]
+
+
+def resolve(root, node, reached=None):
+	"""The node behind a reference, and its name. It has no name if the reference narrows it."""
 	name, node = None, ANYTHING if node is True else node
 	while "$ref" in node:
 		path = node["$ref"].split("/")[1:]
-		name, node = path[-1], root
+		if reached is not None and path[:2] == ["components", "schemas"]:
+			reached.add(path[2])
+		limits = {key: value for key, value in node.items() if key != "$ref" and key not in WORDS}
+		target = root
 		for step in path:
-			node = node[step]
+			target = target[step]
+		name, node = (None, narrowed(root, node, target, limits)) if limits else (path[-1], target)
 	return name, node
 
 
-def forms(root, node):
+def forms(root, node, reached=None):
 	"""Every form that a value can have: one of the listed values, a kind of object, or a type."""
-	name, node = resolve(root, node)
+	name, node = resolve(root, node, reached)
 	found = []
 	for choice in node.get("oneOf") or node.get("anyOf") or []:
-		found += forms(root, choice).items()
+		found += forms(root, choice, reached).items()
 	for value in node.get("enum", [node["const"]] if "const" in node else []):
 		found.append((("value", value), node))
 	if not found:
@@ -84,16 +110,22 @@ class Comparison:
 	def __init__(self, old, new):
 		self.old, self.new = old, new
 		self.breaks, self.seen, self.inside = {}, set(), []
+		self.reached = set()
 		for name, (address, operation) in old.operations.items():
 			self.operation(name, address, operation)
-		for name in old.api["components"]["schemas"]:
-			if name not in new.api["components"]["schemas"]:
-				self.found(name, name, "is gone")
 		for name, event in old.events.items():
 			if name in new.events:
 				self.schema(name, name, event, new.events[name], event, new.events[name], sent=False)
 			else:
 				self.found("the event " + name, name, "is gone")
+		# What these schemas reach themselves does not count, because then their order would decide.
+		used = frozenset(self.reached)
+		# Guild reads these two in a token. ConfirmedRequest also uses `else`, which this check does not handle.
+		for name, before in old.api["components"]["schemas"].items():
+			if name not in new.api["components"]["schemas"]:
+				self.found(name, name, "is gone")
+			elif name not in used and name not in ("ConfirmedAnswer", "ConfirmedRequest"):
+				self.api_schema(name, name, before, new.api["components"]["schemas"][name], sent=False)
 		for case in old.vectors:
 			if case not in new.vectors:
 				self.found("signing/vectors.json", case["name"], "`%s` has changed or is gone" % case["name"])
@@ -134,7 +166,7 @@ class Comparison:
 			self.content(name, "the body", before, after or {}, sent=True)
 		for status, before in old["responses"].items():
 			if status in new["responses"]:
-				before, after = resolve(self.old.api, before)[1], resolve(self.new.api, new["responses"][status])[1]
+				before, after = resolve(self.old.api, before, self.reached)[1], resolve(self.new.api, new["responses"][status])[1]
 				self.content(name, "the answer " + status, before, after, sent=False)
 				for header in before.get("headers", {}):
 					if header not in after.get("headers", {}):
@@ -159,7 +191,7 @@ class Comparison:
 
 	def schema(self, place, name, old_root, new_root, old, new, sent):
 		"""`sent` is whether callers write it. Otherwise they read it, and then it must not get wider either."""
-		(old_name, old), (new_name, new) = resolve(old_root, old), resolve(new_root, new)
+		(old_name, old), (new_name, new) = resolve(old_root, old, self.reached), resolve(new_root, new)
 		if old_name and old_name == new_name:
 			place = name = old_name
 		pair = (id(old), id(new), sent)
@@ -167,7 +199,7 @@ class Comparison:
 			return
 		self.seen.add((place, *pair))
 		self.inside.append(pair)
-		before, after = forms(old_root, old), forms(new_root, new)
+		before, after = forms(old_root, old, self.reached), forms(new_root, new)
 		if old.get(COMPLETE) and not new.get(COMPLETE):
 			self.found(place, name, "can grow now, and it was complete")
 		for form, was in before.items():

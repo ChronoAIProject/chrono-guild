@@ -208,7 +208,7 @@ fn something_new_in_any_place_of_an_answer_can_be_read() {
 		Page<Department>, Page<Erasure>, Page<Guidance>, Page<HistoryEntry>, Page<InboxEntry>,
 		Page<Invitation>, Page<Member>, Page<PersonRecord>, Page<Project>, Page<Run>, Page<Runtime>,
 		Page<StoppedWorkspace>, Page<Trigger>, Page<WorkItem>, PeriodUse, Problem, Project, Readiness, Run, Runtime,
-		RuntimeAndSecret, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, Verification, WorkItem,
+		RuntimeAndSecret, SentGuidance, SpendReported, StoppedWorkspace, Team, Trigger, UsageReport, Verification, WorkItem,
 		Workspace, WorkStatsReport, WorkTree,
 	}
 	let sent = document["paths"].as_object().unwrap().values().flat_map(|path| path.as_object().unwrap().values());

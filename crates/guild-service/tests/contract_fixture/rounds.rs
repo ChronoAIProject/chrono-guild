@@ -97,6 +97,34 @@ async fn inspected(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_a_merge_question_follows_passing_reviews_without_a_vote_input() -> Outcome {
+	let (guild, o, original, mut version) = engineering().await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	version.outline.needs.retain(|n| n.name != "ask_before_merge");
+	let (cid, request) = build_module(
+		&guild,
+		&o,
+		json!(version.outline),
+		&version.source.unwrap().rust,
+		include_bytes!("../../../../contracts/built-in/chrono-harness-engineering/contract.wasm"),
+	)
+	.await?;
+	let bindings = ApproveContract { hash: request.hash, ..approval(&o, &original).await? };
+	p.approve_contract(id, &cid, 1, &bindings).await?;
+	let input = serde_json::from_value(json!({"needs":{"goal":"Test the change"}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?;
+	let plan = latest(&o, &root.id).await?;
+	p.submit_run(&take(p, &plan).await?, &submit(json!({})), &random()).await?;
+	inspected(&o, &root.id, json!({}), &"a".repeat(40), true, false).await?;
+	let question = latest(&o, &root.id).await?;
+	why(&question, "Every check and review of this result passed. This workflow asks a person here.");
+	choose(&o, &question, "Yes").await?;
+	assert_eq!(latest(&o, &root.id).await?.step.unwrap().step, Some(8));
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_canceled_safety_check_supplies_no_exit_code_or_text_to_either_reader() -> Outcome {
 	let (guild, o) = with_budget().await?;
 	let (cid, _) = approve_engineering(&o).await?;
@@ -157,7 +185,12 @@ async fn keep_the_verdicts_and_the_commit_in_a_long_question() -> Outcome {
 	let worker = o.worker(0);
 	worker.submit_run(&take(&worker, &safe).await?, &result, &random()).await?;
 	let vote = latest(&o, &root).await?;
-	assert!(vote.goal.contains(&commit) && vote.goal.contains("did not pass. Exit code 9."));
+	assert_eq!(vote.goal.chars().count(), 16_000);
+	assert!(vote.goal.starts_with(&format!(
+		"{}\n\nWhy you are asked:\n- Check whether a person must approve ({}) did not pass. Exit code 9.\n\nYour role:",
+		vote.title, safe.key
+	)));
+	assert!(vote.goal.contains(&commit));
 	assert!(vote.goal.contains(&format!("500 more values are in {}.", build.key)));
 	assert!(!vote.goal.contains("hidden"));
 	assert!(vote.goal.contains("https://example.org/change"));
@@ -170,7 +203,7 @@ async fn keep_the_verdicts_and_the_commit_in_a_long_question() -> Outcome {
 		assert!(goal.find(&commit).unwrap() < goal.find("Branch").unwrap());
 		assert_eq!(goal.matches(": approved.").count(), 2);
 		assert!(goal.contains("Run tests") && goal.contains("passed. Exit code 0."));
-		let line = goal.lines().find(|l| l.contains(&safe.key)).unwrap();
+		let line = goal.lines().find(|l| l.contains(&format!("({}), by ", safe.key))).unwrap();
 		assert!(line.contains("worker 0") && line.contains("did not pass. Exit code 9."));
 	}
 	assert!(merge.goal.contains("Decided in this run:"));
@@ -296,7 +329,7 @@ async fn version_one_reviews_follow_the_reviewer_across_repairs() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outcome {
-	let (guild, o, cid, _) = engineering().await?;
+	let (guild, o, cid) = original_engineering().await?;
 	let id = &o.workspace.id;
 	let root = planned(&o, &cid, true, "Update the note").await?;
 	let work = latest(&o, &root).await?;
@@ -313,15 +346,7 @@ async fn a_version_one_history_recorded_before_reports_still_verifies() -> Outco
 		let key = format!("{id}/{root}/{:020}", entry.number);
 		guild.edit("contract_history", &key, |doc| doc["entry"] = json!(entry)).await?;
 	}
-	// A workspace keeps the build that it stored, also after an upgrade brings a newer one of the same source.
 	let started = entries[0].body.as_ref().unwrap();
-	guild
-		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
-			for field in ["logic_sha256", "module_sha256"] {
-				doc["version"]["build"][field] = started[field].clone();
-			}
-		})
-		.await?;
 	let last = entries.last().unwrap();
 	guild
 		.edit("contract_runs", &format!("{id}/{root}"), |doc| {

@@ -680,15 +680,19 @@ For example, a tool fault gives these two lines.
 | --- | --- |
 | `built` | The module is available. Read `record.proven` to see whether every promise was proven. For each unproven promise, read its `reason`. |
 | `refused` | Read the located problems in `refusal.problems`. |
-| `too_long` | The build reached the time limit. |
+| `too_long` | The build reached the time limit. Show the author the advice in `message`. |
 | `too_much_memory` | The build reached the memory limit or the kernel reported a memory kill. |
 | `tool_fault` | The builder could not complete a check or return a complete result. |
 
 Treat any unknown outcome as an incomplete build. Do not log request or response bodies.
 
 Run `measure` instead of `serve` to build each of the five packaged workflows
-five times without credentials or network. It prints milliseconds, sampled
-resident bytes, temporary bytes, process count and module SHA-256 for each run.
+five times without credentials or network. Each line gives the outcome,
+total milliseconds and milliseconds spent on source checks, proof, translation
+and examples. The total also includes process startup and cleanup. The line
+reports sampled resident bytes, temporary bytes, process count and the module
+SHA-256. On failure, `measure` prints only the outcome, such as `outcome=refused`, and moves to the next workflow.
+It exits with an error after the last workflow if any build fails.
 
 ```sh
 docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m chrono-guild-builder:local measure

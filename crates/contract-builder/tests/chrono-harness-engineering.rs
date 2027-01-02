@@ -427,28 +427,28 @@ fn run(ask: bool, findings: &[Finding]) -> (u32, u64) {
 fn turns_and_fuel() {
 	use Finding::*;
 	for (name, ask, findings, expected) in [
-		("all_good", false, &[Pass][..], (10, 304_187)),
-		("changes_once", false, &[Changes, Pass], (14, 427_547)),
-		("needs_vote", false, &[NeedsVote], (11, 332_455)),
-		("deployed_red", false, &[DeploymentRed, Pass], (17, 519_999)),
-		("round_limit", false, &[Changes; 4], (19, 573_373)),
-		("failed_check", false, &[FailedCheck, Pass], (14, 427_547)),
-		("lost_review", false, &[LostReview, Pass], (14, 426_894)),
-		("vote_required", true, &[Pass], (10, 304_299)),
-		("changes_with_vote", true, &[Changes, Pass], (14, 427_659)),
-		("refusal", true, &[Refusal], (7, 201_094)),
-		("unsafe_refusal", false, &[UnsafeRefusal], (8, 229_250)),
-		("vote_failed", true, &[VoteFailed], (7, 200_660)),
-		("safe_failed", false, &[LostSafeCheck], (11, 332_017)),
-		("build_failed", false, &[WorkFailed], (4, 107_904)),
-		("repair_failed", false, &[Changes, WorkFailed], (8, 231_264)),
-		("merge_failed", false, &[MergeFailed], (9, 259_462)),
-		("deployed_failed", false, &[DeploymentFailed], (10, 295_452)),
-		("tester_failed", false, &[TesterFailed], (11, 331_451)),
-		("vote_again", true, &[TesterRed, Pass], (18, 556_533)),
-		("shared_limit", false, &[SameReviewer, LostCheck, TesterRed, DeploymentRed], (26, 794_341)),
-		("last_repair", false, &[Changes, DeploymentRed, TesterRed, Pass], (29, 895_481)),
-		("all_orders", false, &[VotedTesterRed; 4], (39, 1_201_589)),
+		("all_good", false, &[Pass][..], (10, 304_982)),
+		("changes_once", false, &[Changes, Pass], (14, 428_737)),
+		("needs_vote", false, &[NeedsVote], (11, 333_325)),
+		("deployed_red", false, &[DeploymentRed, Pass], (17, 521_427)),
+		("round_limit", false, &[Changes; 4], (19, 575_115)),
+		("failed_check", false, &[FailedCheck, Pass], (14, 428_737)),
+		("lost_review", false, &[LostReview, Pass], (14, 428_084)),
+		("vote_required", true, &[Pass], (10, 305_094)),
+		("changes_with_vote", true, &[Changes, Pass], (14, 428_849)),
+		("refusal", true, &[Refusal], (7, 201_651)),
+		("unsafe_refusal", false, &[UnsafeRefusal], (8, 229_882)),
+		("vote_failed", true, &[VoteFailed], (7, 201_217)),
+		("safe_failed", false, &[LostSafeCheck], (11, 332_887)),
+		("build_failed", false, &[WorkFailed], (4, 108_118)),
+		("repair_failed", false, &[Changes, WorkFailed], (8, 231_873)),
+		("merge_failed", false, &[MergeFailed], (9, 260_176)),
+		("deployed_failed", false, &[DeploymentFailed], (10, 296_247)),
+		("tester_failed", false, &[TesterFailed], (11, 332_321)),
+		("vote_again", true, &[TesterRed, Pass], (18, 558_036)),
+		("shared_limit", false, &[SameReviewer, LostCheck, TesterRed, DeploymentRed], (26, 796_634)),
+		("last_repair", false, &[Changes, DeploymentRed, TesterRed, Pass], (29, 898_012)),
+		("all_orders", false, &[VotedTesterRed; 4], (39, 1_204_883)),
 	] {
 		assert_eq!(run(ask, findings), expected, "{name}");
 	}
@@ -458,5 +458,5 @@ fn turns_and_fuel() {
 fn failed_plan_asks_about_failed_order() {
 	let mut run = Run::start(false);
 	run.ask((1, What::Failed), OrderNo(1), 1);
-	assert_eq!(run.finish(), (3, 77_240));
+	assert_eq!(run.finish(), (3, 77_396));
 }
