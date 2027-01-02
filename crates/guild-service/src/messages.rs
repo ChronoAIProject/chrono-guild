@@ -1,10 +1,19 @@
-//! Messages about work that is under way. They reach a running turn, and nothing here starts one.
+//! Messages to a running turn or to the next worker.
 
 use guild_contract::{
-	ask::StopReason, common::*, error::ErrorCode, event::*, ids::*, lifecycle::Cause, org::*, runtime::*, work::*,
+	ask::StopReason,
+	common::*,
+	error::ErrorCode,
+	event::*,
+	ids::*,
+	lifecycle::{Cause, Status},
+	org::*,
+	runtime::*,
+	work::*,
 };
 
 use crate::{
+	boxed::boxed,
 	cx::{Cx, Reply, Who},
 	docs::*,
 	fault::{Fault, not_found, refuse},
@@ -126,13 +135,13 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let mut doc = cx.named_item().await?;
 	let held = cx.held_by(&who, &doc).await?;
 	let holds = held.as_ref().map(|held| &held.item);
+	let above = holds.is_some_and(|held| Some(&held.id) == doc.item.parent_id.as_ref());
 	let leads = wanted.to == Recipient::Worker && cx.leads(&who, &doc.item).await?;
 	let allowed = match (wanted.to, &who) {
 		_ if leads => true,
 		(Recipient::Requester, _) => holds.is_some_and(|held| held.id == doc.item.id),
 		(Recipient::Worker, Who::Member(member)) => member.role >= Role::Admin || member.id == doc.item.originator,
 		(Recipient::Worker, Who::Agent(..)) => {
-			let above = holds.is_some_and(|held| Some(&held.id) == doc.item.parent_id.as_ref());
 			let beside = holds.is_some_and(|held| {
 				held.id != doc.item.id && held.parent_id.is_some() && held.parent_id == doc.item.parent_id
 			});
@@ -143,8 +152,13 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	if !allowed {
 		return Err(cx.no_part_in(&who, &doc, held.as_ref(), "You cannot send this message here.").await);
 	}
-	let by_person = matches!(who, Who::Member(_));
-	if wanted.restart && !(leads || by_person && wanted.to == Recipient::Worker) {
+	let member = matches!(who, Who::Member(_));
+	let wakes = wanted.restart
+		&& wanted.to == Recipient::Worker
+		&& doc.item.status == Status::Waiting
+		&& matches!(doc.item.waiting_for, Some(WaitFor::Time { .. }));
+	// For a time pause, this check and `allowed` together admit the same callers as `may_plan`.
+	if wanted.restart && !(leads || member && wanted.to == Recipient::Worker || wakes && above) {
 		return Err(forbidden("Only the originator, the leader or an admin may restart the work."));
 	}
 	if doc.item.status.is_terminal() {
@@ -155,7 +169,7 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		_ => None,
 	};
 	let mut line = None;
-	if !by_person {
+	if !member {
 		let mut first = cx.line_of(&doc).await?;
 		let sent = cx.tx.count::<GuidanceDoc>(Query::default().is("line", first.item.id.as_str())).await?;
 		let most = cx.limits(&first.item).await?.max_messages;
@@ -168,12 +182,19 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		}
 		line = Some(first.item.id.clone());
 	}
-	if wanted.restart && doc.item.run_id.is_some() {
+	let change = if wanted.restart && doc.item.run_id.is_some() {
 		doc.may_replace_run()?;
 		cx.end_run(&mut doc, RunState::Revoked, |_| {}).await?;
 		cx.again(&mut doc, Cause::Restart, false, None).await?;
-	}
-	let from_work_item_id = held.map(|held| held.item.id.clone()).filter(|_| !by_person || to.is_some());
+		Some(GuidanceEffect::Restarted)
+	} else if wakes {
+		let by_person = member && cx.call().caller.person_present;
+		cx.end_wait(&mut doc, by_person, !by_person, None).await?;
+		Some(GuidanceEffect::Woken)
+	} else {
+		None
+	};
+	let from_work_item_id = held.map(|held| held.item.id.clone()).filter(|_| !member || to.is_some());
 	let guidance = Guidance {
 		id: cx.id(),
 		work_item_id: doc.item.id.clone(),
@@ -187,9 +208,23 @@ pub async fn send_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		created_at: cx.time(),
 	};
 	let turn = cx.turn_for(&doc, guidance.to.as_ref()).await?;
+	let told = turn.is_some();
 	cx.tx.put(&GuidanceDoc { workspace_id: cx.workspace_id(), guidance: guidance.clone(), line }).await?;
 	cx.emit_message(&doc, &guidance, turn, EventBody::GuidanceSent).await?;
-	Reply::json(201, &guidance)
+	let effect = if let Some(change) = change {
+		boxed(|| cx.settle_all()).await?;
+		let item = cx.item(&doc.item.id).await?.item;
+		// The return delay sets the hold but leaves the item's own start time alone.
+		let on_offer = item.status == Status::Queued
+			&& matches!(item.holds.as_slice(), [] | [Hold::NotBefore])
+			&& item.not_before.is_none_or(|start| start <= cx.time());
+		Some(if on_offer { change } else { GuidanceEffect::NextStart })
+	} else if told {
+		Some(GuidanceEffect::Told)
+	} else {
+		(wanted.to == Recipient::Worker).then_some(GuidanceEffect::NextStart)
+	};
+	Reply::json(201, &SentGuidance { guidance, effect })
 }
 
 pub async fn take_guidance(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

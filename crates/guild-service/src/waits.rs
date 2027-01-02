@@ -74,7 +74,7 @@ impl Cx<'_> {
 	}
 
 	/// Work that goes round in short or long pauses, with no person in between, reaches `max_returns`.
-	async fn end_wait(
+	pub(crate) async fn end_wait(
 		&mut self,
 		doc: &mut ItemDoc,
 		by_person: bool,

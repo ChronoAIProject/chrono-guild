@@ -478,7 +478,7 @@ fn reviewed_groups_drain_and_share_the_repair_budget() {
 	let (v, wasm) = built(build(&Path::new(CONTRACTS).join("builder/tests/reviewed-basic")).unwrap());
 	assert!(v.proven && v.promises.len() == 8 && v.promises.iter().all(|p| p.proven && p.text.chars().count() <= 300));
 	assert!(v.promises.iter().all(|p| !p.text.contains('{')));
-	assert_eq!(digest(&wasm), "2a36209f286307f05bc22b515f693890110fdf791c2a8ab5f266db1099aaad41");
+	assert_eq!(digest(&wasm), "fa4881a66d1d3815057d61732c89f9720d8540e12c45d47ad5401bcc2698e716");
 	let plan = v.promises.iter().find(|p| p.id == "plan_accepted").unwrap();
 	assert!(plan.text.contains("at most two new plans"), "{}", plan.text);
 	assert!(v.promises.iter().any(|p| p.id == "progress" && p.text.ends_with("55 answers and 56 orders.")));

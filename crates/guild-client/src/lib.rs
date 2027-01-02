@@ -47,7 +47,7 @@ use guild_contract::{
 	work::{
 		AppendLog, Artifact, Assign, Briefing, Claim, Close, Comment, CommentQuery, CreateComment, CreateWorkItem,
 		Decline, Fail, Guidance, GuidanceQuery, HandOff, Heartbeat, HistoryEntry, LogPosition, LogQuery, LogSlice,
-		Pause, Release, Resume, Run, SendGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
+		Pause, Release, Resume, Run, SendGuidance, SentGuidance, Submit, UpdateWorkItem, WorkItem, WorkItemQuery,
 	},
 };
 pub use push::{Push, PushError, receive};
@@ -1100,15 +1100,15 @@ impl Client {
 		self.run("failRun", run).body(body).key(key).json().await
 	}
 
-	/// Reaches a turn that is running and starts none. An agent that sends because it holds another work
-	/// item needs [`Client::during`] with that run.
+	/// Sends a message and reports its effect when known. An agent that sends because it holds another
+	/// work item needs [`Client::during`] with that run.
 	pub async fn send_guidance(
 		&self,
 		id: &WorkspaceId,
 		item: &WorkItemId,
 		body: &SendGuidance,
 		key: &str,
-	) -> Reply<Guidance> {
+	) -> Reply<SentGuidance> {
 		self.call("sendGuidance", &[id.as_str(), item.as_str()]).body(body).key(key).json().await
 	}
 

@@ -299,16 +299,41 @@ fn member(ty: &str, name: &str) -> bool {
 	)
 }
 
+const SPINOFF: &str = "#[verifier::spinoff_prover] ";
+
 #[derive(Default)]
 pub struct Functions {
 	pub rules: BTreeMap<String, usize>,
 	pub proofs: BTreeMap<String, usize>,
+	proof_starts: Vec<(usize, LineColumn)>,
 	pub claims: BTreeMap<String, usize>,
 	pub specs: BTreeMap<String, usize>,
 	phases: Vec<(String, LineColumn)>,
 }
 
 impl Functions {
+	pub fn schedule(&self, source: &str) -> String {
+		// Verus assigns a module to one worker unless a proof has its own solver.
+		let mut scheduled = String::new();
+		let mut from = 0;
+		for &(start, _) in &self.proof_starts {
+			scheduled.push_str(&source[from..start]);
+			scheduled.push_str(SPINOFF);
+			from = start;
+		}
+		scheduled.push_str(&source[from..]);
+		scheduled
+	}
+
+	pub fn source_column(&self, line: u32, mut column: u32) -> u32 {
+		for &(_, start) in &self.proof_starts {
+			if start.line == line as usize && start.column < column as usize {
+				column = column.saturating_sub(SPINOFF.len() as u32).max(start.column as u32 + 1);
+			}
+		}
+		column
+	}
+
 	pub fn check_phases(&self, o: &guild_contract::contracts::Outline) -> Result<()> {
 		for (name, pos) in &self.phases {
 			if !o.states.iter().any(|s| crate::outline::phase(o, s) == *name) {
@@ -386,7 +411,13 @@ fn parse_file(tokens: proc_macro2::TokenStream, reviewed: bool) -> Result<Functi
 				for i in &block.items {
 					let Item::Fn(f) = i else { return Err(at(i.span(), "expected a specification or proof function")) };
 					match (&f.sig.mode, &f.sig.publish) {
-						(FnMode::Proof(_), Publish::Default) => &mut fns.proofs,
+						(FnMode::Proof(_), Publish::Default) => {
+							if matches!(f.vis, syn::Visibility::Inherited) {
+								let span = f.span();
+								fns.proof_starts.push((span.byte_range().start, span.start()));
+							}
+							&mut fns.proofs
+						}
 						(FnMode::Spec(_), Publish::Open(_) | Publish::Closed(_) | Publish::Default) => &mut fns.specs,
 						_ => return Err(at(f.sig.span(), "expected a specification or proof function")),
 					}

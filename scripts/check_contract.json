@@ -71,6 +71,8 @@
 				},
 				"schemas": {
 					"Problem": { "type": "object", "properties": { "code": { "type": "string" } }, "required": ["code"] },
+					"Label": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] },
+					"Address": { "type": "object", "properties": { "city": { "type": "string" } }, "required": ["city"] },
 					"State": { "type": "string", "enum": ["packed", "sent"] },
 					"Priority": { "type": "string", "enum": ["normal", "urgent"], "x-complete": true },
 					"Way": {
@@ -96,6 +98,7 @@
 							"note": { "type": "string", "maxLength": 100, "x-max-bytes": 200 },
 							"to": { "type": "string", "pattern": "^to_" },
 							"copies": { "type": "integer", "format": "uint32" },
+							"address": { "anyOf": [{ "$ref": "#/components/schemas/Address" }, { "type": "null" }] },
 							"priority": { "$ref": "#/components/schemas/Priority" },
 							"tags": { "type": "array", "items": { "type": "string" }, "minItems": 0, "maxItems": 9 },
 							"extra": { "type": "object", "additionalProperties": true, "propertyNames": { "maxLength": 9 }, "maxProperties": 9 },
@@ -178,6 +181,35 @@
 				"spec/signing/vectors.json": {
 					"cases": [{ "name": "two signatures", "result": "valid" }, { "name": "one signature", "result": "valid" }]
 				}
+			},
+			"says": []
+		},
+		{
+			"name": "a field was renamed in a schema outside the operations",
+			"change": {
+				"spec/openapi.json": {
+					"components": {
+						"schemas": {
+							"Label": { "properties": { "text": null, "title": { "type": "string" } }, "required": ["title"] }
+						}
+					}
+				}
+			},
+			"says": ["Label.text: is gone"]
+		},
+		{
+			"name": "a schema outside the operations adds an optional field",
+			"change": {
+				"spec/openapi.json": {
+					"components": { "schemas": { "Label": { "properties": { "color": { "type": "string" } } } } }
+				}
+			},
+			"says": []
+		},
+		{
+			"name": "a request behind an optional field can require less",
+			"change": {
+				"spec/openapi.json": { "components": { "schemas": { "Address": { "required": [] } } } }
 			},
 			"says": []
 		},

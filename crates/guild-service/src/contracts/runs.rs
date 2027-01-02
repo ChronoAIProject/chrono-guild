@@ -299,7 +299,7 @@ pub async fn begin(cx: &mut Cx<'_>, who: &Who, mut root: ItemDoc, start: Start) 
 }
 
 pub(super) fn end(reason: ContractEndReason, detail: Option<&str>) -> ContractEnd {
-	ContractEnd { reason, code: None, detail: detail.map(str::to_owned) }
+	ContractEnd { reason, limit: None, code: None, detail: detail.map(str::to_owned) }
 }
 
 impl ContractRunDoc {
@@ -358,7 +358,7 @@ impl ContractRunDoc {
 	}
 
 	async fn invalid_turn(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, code: InvalidTurnCode) -> Result<(), Fault> {
-		let ended = ContractEnd { reason: ContractEndReason::InvalidTurn, code: Some(code), detail: None };
+		let ended = ContractEnd { code: Some(code), ..end(ContractEndReason::InvalidTurn, None) };
 		self.finish(cx, root, ContractRunState::Failed, ended, None).await
 	}
 
