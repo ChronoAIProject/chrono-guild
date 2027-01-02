@@ -368,6 +368,31 @@ async fn two_returns_name_each_plan_and_who_decided_when() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_that_each_decision_has_a_question_of_its_own() -> Outcome {
+	let (guild, o) = with_agents(2, 5).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let root = begin(&o, &cid, &approval, true, true).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	for round in 0..2 {
+		answer(&o, &root, 1, 4, plan_values()).await?;
+		answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+		let vote = step(&o, &root, 17).await?;
+		if round == 0 {
+			choose(&o, &vote, "Plan again").await?;
+		}
+	}
+	follows(&o, &root.id).await?;
+	let key = format!("{id}/{}", root.id);
+	let steps = guild.all("contract_runs").await?[0]["steps"].clone();
+	assert!(steps[2]["ask"].is_string() && steps[5]["ask"].is_string() && steps[2]["ask"] != steps[5]["ask"]);
+	guild.edit("contract_runs", &key, |doc| doc["steps"][5]["ask"] = steps[2]["ask"].clone()).await?;
+	assert!(!p.verify_contract_run(id, &root.id).await?.ok);
+	guild.edit("contract_runs", &key, |doc| doc["steps"] = steps.clone()).await?;
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn exhausted_attempts_deliver_one_failure_only_with_delegation() -> Outcome {
 	let (guild, o) = with_agents(2, 5).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;

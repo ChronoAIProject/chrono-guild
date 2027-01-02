@@ -40,6 +40,7 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.
 - **Repeating `give_work` after a lost or unreadable answer.** A repeat in the same run reuses the key even if the fields change order. The runner keeps the key only in memory. The key is lost on restart even if the session continues.
 - **[Workflow orders](spec/contracts.md#run-the-work).** The approved outline sets the order limit. Workspace and department `max_children` limits still apply to workers' parts. If the workspace or the run's department sets `max_descendants` below the outline's order limit, `startContract` refuses the run before it creates any work.
 
