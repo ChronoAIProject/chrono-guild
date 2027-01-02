@@ -1,5 +1,5 @@
 use base64::{Engine as _, prelude::BASE64_STANDARD as BASE64};
-use guild_contract::{confirmation::body_digest, contracts::*};
+use guild_contract::{ask::StopReason, confirmation::body_digest, contracts::*};
 use guild_contract_kit::{
 	kit::{Event, Order, Outcome, Turn},
 	validate::check_answer,
@@ -74,6 +74,12 @@ impl Replay {
 		if body["outcome"] != json!(doc.run.state)
 			|| body.get("result_of") != doc.adopted.map(Value::from).as_ref()
 			|| doc.run.ended.as_ref().is_some_and(|saved| *saved != ended)
+			|| (body.get("limit").is_some()
+				&& (ended.reason != ContractEndReason::WorkLimit
+					|| !matches!(
+						ended.limit,
+						Some(StopReason::Depth | StopReason::Children | StopReason::Descendants)
+					)))
 			|| (body.get("code").is_some() && !matches!(&self.expected, Some(Err(code)) if ended.code == Some(*code)))
 			|| (body.get("detail").is_some()
 				&& !matches!(

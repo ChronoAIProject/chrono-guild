@@ -29228,6 +29228,17 @@
           "reason": {
             "$ref": "#/components/schemas/ContractEndReason"
           },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StopReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for `work_limit`. One of `depth`, `children` or `descendants`.\nRuns that ended before this field was added omit it."
+          },
           "code": {
             "anyOf": [
               {

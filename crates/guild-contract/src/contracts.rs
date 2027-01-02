@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+	ask::StopReason,
 	common::{Actor, Assignee, Party, Revision, Timestamp},
 	ids::*,
 	org::Lifecycle,
@@ -448,6 +449,10 @@ pub struct ContractRun {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ContractEnd {
 	pub reason: ContractEndReason,
+	/// Only for `work_limit`. One of `depth`, `children` or `descendants`.
+	/// Runs that ended before this field was added omit it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub limit: Option<StopReason>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub code: Option<InvalidTurnCode>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]

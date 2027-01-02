@@ -165,7 +165,7 @@ Anyone who can read the run item can make these calls.
 - On a step item and a graph node, `number` counts orders from 1 in the order the contract gives them. The same step can run more than once. `step` identifies its number in the outline and `version` identifies the contract version that gave the order. Older replies can omit both fields.
 
 The run has an `ended_at` time exactly when its state is no longer `running`.
-At that point `ended` gives the same `reason` and optional `code` and `detail` as the final history entry.
+At that point `ended` gives the same `reason` and optional `limit`, `code` and `detail` as the final history entry.
 Open runs and runs that ended on older servers omit `ended`.
 
 | State | Meaning |
@@ -367,7 +367,7 @@ The service also records delivery `facts` on each event.
 | `turn` | `state`, `orders` and `fuel` |
 | `moved` | `from_version`, `to_version`, `by`, and for the new version `state`, `module_sha256`, `approval`, `engine`, `limits` and `format` |
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
-| `ended` | `outcome`, `reason`, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
+| `ended` | `outcome`, `reason`, `limit` for a work tree limit, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
 Verification compares the saved steps with the orders in the history. Each step keeps the phase
 of the turn that issued it and has a work item of its own. Each decision also has a question of
@@ -384,7 +384,7 @@ open steps. Verification checks the end even when an older server omitted `ended
 | `"access_lost"` | After an answer, Guild found that the starter had lost membership or permission to give work. | All recorded orders. Guild recorded no new turn. |
 | `"order_refused"` | Guild could no longer issue a later order. | All except the last turn's orders |
 | `"invalid_turn"` | The program failed to return an allowed turn within its limits. | All recorded orders. Guild recorded no new turn. |
-| `"work_limit"` | The next orders would exceed a work tree limit. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
+| `"work_limit"` | The next orders would exceed a work tree limit. Only this reason can include `limit`, one of `depth`, `children` or `descendants`. Older runs can omit it. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
 | `"time_limit"` | The run reached its deadline. | All orders |
 
 For `work_limit` and `order_refused`, the end immediately follows the turn. A work limit can
@@ -422,7 +422,7 @@ The `facts` on an event record the checks that depend on the workspace. They con
 
 Verification runs the module again with the stored inputs, states and events, and compares every byte. It checks the fuel count under the recorded meter. If this server lacks the recorded engine or ABI, it reports which one is unavailable with `503 unavailable`. The graph remains readable. Each server verifies one history at a time on a separate worker. While it is busy, another verification gets `503 unavailable`. Live turns keep their own workers. An entry is `erased` if a body that it needs is gone. The result has `ok` set to true only if all entries follow and the last hash is the stored head.
 
-Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
+Erasing text from the author of the version, the starter or a worker who answered removes the affected run’s history bodies, saved program state and any `ended.detail` text. The reason, limit and code remain. Guild cancels any such run still in progress before removing its inputs. History numbers, times, hashes and links remain available. The author supplies each step's title, goal and expected values. Erasing the starter leaves those fields in place when the author is someone else. Guild is the author of built-in contracts. Erasing the person who imported a built-in contract has no effect on runs or histories solely because they imported it.
 
 Send an [idempotency key](http.md#repeat-a-request-safely) to create a contract, publish a version or start a run. Approval and revocation name the state you want and need no key.
 
