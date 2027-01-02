@@ -4,6 +4,7 @@ use guild_contract::{
 	confirmation::body_digest,
 	contracts::*,
 	error::ErrorCode,
+	ids::{DepartmentId, MemberId},
 	lifecycle::Cause,
 	work::CreateWorkItem,
 };
@@ -107,8 +108,24 @@ impl Start {
 		&self,
 		cx: &mut Cx<'_>,
 		who: &Who,
-		originator: &guild_contract::ids::MemberId,
+		originator: &MemberId,
+		department_id: Option<&DepartmentId>,
 	) -> Result<(), Fault> {
+		let steps = self.version.version.outline.limits.steps;
+		let workspace = cx.workspace().workspace.limits.ceilings.max_descendants;
+		let department = match department_id {
+			Some(id) => cx.department(id).await?.department.limits.max_descendants,
+			None => None,
+		};
+		if let Some(limit) = workspace.into_iter().chain(department).min()
+			&& limit < steps
+		{
+			let scope = if Some(limit) == workspace { "workspace" } else { "department" };
+			return Err(Fault::field(
+				self.field,
+				format!("The {scope} sets max_descendants to {limit}. This workflow may need {steps} orders."),
+			));
+		}
 		super::assignments(
 			cx,
 			who,

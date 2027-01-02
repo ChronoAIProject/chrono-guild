@@ -125,7 +125,11 @@ The originator can use a [member key to withdraw](security.md#what-needs-a-perso
 
 For a department step, the [ordinary routing rules](coordination.md#assign) apply. If the leader is unavailable, lacks access, passes or misses the question, the escalation contact can choose a worker within the approved department and role. Only this routing choice passes to the contact. A review or decision stays with its approved assignee. To ask the same leader again, the contact sends `assignWorkItem` without an assignee. If nobody can be asked, Guild sends the usual `work_item.unrouted` notice.
 
-The outline's step limit counts only the orders the contract gives, including End. The steps are direct children of the run item. Parts a worker creates below a step keep the ordinary limits on children, descendants and depth. The run item's default descendant limit adds the outline's step limit to the ordinary allowance so parts leave room for later orders. Explicit workspace, department and item limits still apply. If the originator lets a step go past the limit on descendants, the run item gets the same extra allowance.
+Only the contract can add direct children to the run item. Its approved outline sets the order limit, including End. Workspace and department `max_children` limits apply to parts a worker creates below a step. Changing those limits leaves the run's order limit unchanged.
+
+An explicit `max_descendants` on the workspace or the run's department counts the whole tree below the run item, including workers' parts. If either limit is below the outline's order limit, `startContract` returns `invalid_request` and creates nothing. The error names the limit, its value and how many orders the workflow may need. The field is `/version` if the caller supplies a version and the empty string otherwise. An equal limit permits the run to start.
+
+By default, the run item adds the outline's order limit to the ordinary descendant allowance so parts leave room for later orders. Workers' parts keep the ordinary limits on descendants and depth. If the originator lets a step go past the descendant limit, the run item gets the same extra allowance. Limits on runs per period and spending still apply.
 
 Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
 
@@ -379,7 +383,7 @@ open steps. Verification checks the end even when an older server omitted `ended
 | `"access_lost"` | After an answer, Guild found that the starter had lost membership or permission to give work. | All recorded orders. Guild recorded no new turn. |
 | `"order_refused"` | Guild could no longer issue a later order. | All except the last turn's orders |
 | `"invalid_turn"` | The program failed to return an allowed turn within its limits. | All recorded orders. Guild recorded no new turn. |
-| `"work_limit"` | The next orders would exceed a work tree limit. | All except the last turn's orders |
+| `"work_limit"` | The next orders would exceed a work tree limit. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
 | `"time_limit"` | The run reached its deadline. | All orders |
 
 For `work_limit` and `order_refused`, the end immediately follows the turn. A work limit can
