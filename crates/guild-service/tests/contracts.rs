@@ -139,7 +139,7 @@ async fn catalog_keeps_built_in_versions_and_released_sources() -> Outcome {
 		}
 	}
 	for entry in catalog.items {
-		assert!(json!(entry)["description"].as_str().is_some_and(|s| !s.trim().is_empty()), "{}", entry.key);
+		assert!(entry.description.as_deref().is_some_and(|s| !s.trim().is_empty()), "{}", entry.key);
 	}
 	guild.clean().await
 }

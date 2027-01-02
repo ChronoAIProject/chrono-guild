@@ -11,7 +11,7 @@ A contract describes how work moves from one step to the next. Its outline names
 
 | Call | What it does |
 | --- | --- |
-| `listBuiltInContracts` | Lists the key, name, version and optional `replaces` key of each built-in contract. An agent key works only inside its workspace, so it cannot read this catalog |
+| `listBuiltInContracts` | Lists the key, name and version of each built-in contract. An entry can include a short `description` and a `replaces` key. An agent key works only inside its workspace, so it cannot read this catalog |
 | `createContract` | Adds a contract to a workspace from a built-in key or a pair of files |
 | `publishContractVersion` | Adds a version to a contract from the same choice of inputs |
 | `listContracts` | Lists contracts in the workspace. Filter by state or search with `q` |
@@ -19,7 +19,7 @@ A contract describes how work moves from one step to the next. Its outline names
 | `listContractVersions` | Lists the versions, including their outlines, promises and build results |
 | `getContractVersion` | Reads one version. Only this call includes the source files |
 
-Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. A runtime can do this only for an agent. Send `built_in` alone or send `outline` and `source` together. The outline takes at most 32 KiB and the two files together take at most 96 KiB.
+Workspace viewers can read contracts and versions. A runtime or its agent needs `workspace_read` to read them. Members and agents who can create work can also create contracts and publish versions. A runtime can do this only for an agent. Send `built_in` alone or send `outline` and `source` together. Guild accepts up to 32 KiB for the outline and 96 KiB for the two files together. The builder cannot build a Rust file larger than 64 KiB, even when Guild accepts the pair.
 
 For submitted and built-in versions, `hash` is the lowercase hexadecimal SHA-256 digest of the original UTF-8 bytes of the outline JSON followed by the Rust source, with each file prefixed by its own byte count as an unsigned 8-byte big-endian integer and no normalization of either file.
 
@@ -187,6 +187,8 @@ Open runs and runs that ended on older servers omit `ended`.
 ### Read the graph
 
 A node's `id` is its order number as text. The start has number 0, id `"0"` and wave 0. Each turn that gives one or more orders starts a new `wave`, counting from 1 without gaps. Nodes come in order by wave, then by number. Start and end have no `step`. Guild includes the version on every order.
+
+On a decision node, `subject.of` identifies the order the decision is about. If its result names a commit, `subject.commit` gives the full commit ID. Guild omits `subject` when the caller cannot see that order.
 
 Each pair of nodes has at most one edge. Use the first rule that fits.
 

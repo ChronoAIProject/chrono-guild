@@ -57,7 +57,13 @@ struct BuiltIn {
 	module: &'static [u8],
 }
 
-fn built_in(key: &str, replaces: Option<&str>, record: &[u8], module: &'static [u8]) -> Option<BuiltIn> {
+fn built_in(
+	key: &str,
+	description: Option<&str>,
+	replaces: Option<&str>,
+	record: &[u8],
+	module: &'static [u8],
+) -> Option<BuiltIn> {
 	let mut version: ContractVersion = serde_json::from_slice(record).ok()?;
 	if !runs::built(&version) || version.build.as_ref()?.module_sha256 != body_digest(module) {
 		return None;
@@ -66,21 +72,22 @@ fn built_in(key: &str, replaces: Option<&str>, record: &[u8], module: &'static [
 	let entry = BuiltInContract {
 		key: key.into(),
 		name: version.outline.name.clone(),
+		description: description.map(str::to_owned),
 		replaces: replaces.map(str::to_owned),
 		version,
 	};
 	Some(BuiltIn { entry, module })
 }
 
-type Package = (&'static str, Option<&'static str>, &'static [u8], &'static [u8]);
+type Package = (&'static str, Option<&'static str>, Option<&'static str>, &'static [u8], &'static [u8]);
 const PACKAGES: &[Package] = include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
 
 static BUILT_INS: LazyLock<Vec<BuiltIn>> = LazyLock::new(|| {
-	let catalog = PACKAGES.iter().map(|&(key, replaces, record, module)| {
-		built_in(key, replaces, record, module).expect("invalid built-in contract")
+	let catalog = PACKAGES.iter().map(|&(key, description, replaces, record, module)| {
+		built_in(key, description, replaces, record, module).expect("invalid built-in contract")
 	});
 	#[cfg(test)]
-	let catalog = catalog.chain(built_in("example", None, &tests::example(), tests::MODULE));
+	let catalog = catalog.chain(built_in("example", None, None, &tests::example(), tests::MODULE));
 	catalog.collect()
 });
 
@@ -237,11 +244,14 @@ fn submission(cx: &Cx<'_>, id: &ContractId, number: u32, by: Actor) -> Result<Su
 			Ok(Submission { built_in: Some(built), version })
 		}
 		CreateContract::Source { outline, source } => {
-			if outline.len() > MAX_OUTLINE_BYTES || outline.len() + source.len() > MAX_CONTRACT_BYTES {
-				return Err(refuse(
-					ErrorCode::PayloadTooLarge,
-					"The outline must fit in 32 KiB and both files in 96 KiB.",
-				));
+			for (what, size, limit) in [
+				("The outline is", outline.len(), MAX_OUTLINE_BYTES),
+				("The two files total", outline.len() + source.len(), MAX_CONTRACT_BYTES),
+			] {
+				if size > limit {
+					let detail = format!("{what} {size} bytes, {} over the {} KiB limit.", size - limit, limit / 1024);
+					return Err(refuse(ErrorCode::PayloadTooLarge, detail));
+				}
 			}
 			let invalid = || Fault::field("/outline", "must describe a contract outline");
 			let value = serde_json::from_str(&outline).map_err(|_| invalid())?;
@@ -568,9 +578,9 @@ mod tests {
 	#[test]
 	fn a_built_in_requires_the_matching_module() {
 		let record = example();
-		assert!(built_in("example", None, &record, MODULE).is_some());
-		assert!(built_in("example", None, &record, b"other").is_none());
-		assert!(built_in("example", None, b"{}", MODULE).is_none());
+		assert!(built_in("example", None, None, &record, MODULE).is_some());
+		assert!(built_in("example", None, None, &record, b"other").is_none());
+		assert!(built_in("example", None, None, b"{}", MODULE).is_none());
 	}
 
 	#[cfg(feature = "mock")]

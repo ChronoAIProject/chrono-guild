@@ -45,14 +45,27 @@ fn package(dir: &Path, catalog: &mut String) {
 	let include = |name: &str| {
 		format!("include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../contracts/built-in/{key}/{name}\"))")
 	};
-	let replaces = match key {
-		"chrono-harness-engineering-v2" => Some("chrono-harness-engineering"),
-		_ => None,
+	let (description, replaces) = match key {
+		"chrono-harness-engineering" => (Some("Plan, build and review a change, then test the merged commit."), None),
+		"chrono-harness-engineering-v2" => (
+			Some("Review the plan before building. Check proofs and require two independent reviews before merging."),
+			Some("chrono-harness-engineering"),
+		),
+		"write-a-text" => {
+			(Some("A writer drafts the text, a reader reviews it and a person decides whether to approve it."), None)
+		}
+		_ => (None, None),
 	};
 	if let Some(previous) = replaces {
 		assert!(dir.with_file_name(previous).is_dir(), "{key} replaces missing built-in {previous}");
 	}
-	writeln!(catalog, "({key:?}, {replaces:?}, {}, {}),", include("version.json"), include("contract.wasm")).unwrap();
+	writeln!(
+		catalog,
+		"({key:?}, {description:?}, {replaces:?}, {}, {}),",
+		include("version.json"),
+		include("contract.wasm")
+	)
+	.unwrap();
 	println!("cargo::rustc-cfg=guild_builtin=\"{key}\"");
 }
 
