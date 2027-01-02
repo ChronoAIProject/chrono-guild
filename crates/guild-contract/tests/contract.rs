@@ -6,7 +6,7 @@ use guild_contract::{
 	confirmation::ConfirmedBy,
 	contracts::*,
 	erasure::{ErasureNeed, ErasureState},
-	error::ErrorCode,
+	error::{ErrorCode, Problem as HttpProblem},
 	event::{ActorType, AskKind, CORE_EVENTS, ContractChanged, EVENT_TYPES, Event, EventSlice, WaitKind},
 	identity::*,
 	inbox::*,
@@ -197,8 +197,31 @@ fn bodies_match_their_published_schemas() {
 fn wire<T: JsonSchema + Serialize + DeserializeOwned>(value: Value) {
 	let schema = schema_for!(T).to_value();
 	check(&schema, &value, std::any::type_name::<T>());
+	json_wire::<T>(value);
+}
+
+fn json_wire<T: Serialize + DeserializeOwned>(value: Value) {
 	let parsed: T = serde_json::from_value(value.clone()).unwrap();
 	assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+}
+
+#[test]
+fn plan_feedback_leaves_the_choice_unchanged() {
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again"}}));
+	wire::<AnswerAsk>(json!({"answer":{"kind":"question","text":"Plan again","note":"Include a test"}}));
+}
+
+#[test]
+fn person_required_reads_old_answers_and_preserves_the_page_hint() {
+	let mut problem = json!({
+		"type":"about:blank", "title":"Sign in", "status":403, "detail":"Sign in as a person.",
+		"code":"person_required", "request_id":"one"
+	});
+	wire::<HttpProblem>(problem.clone());
+	for allowed in [false, true] {
+		problem["approvable_on_page"] = json!(allowed);
+		wire::<HttpProblem>(problem.clone());
+	}
 }
 
 const CONTRACT: &str = "ctr_01kd2yq6v8w3x5z7a9b1c2d3e4";
@@ -246,13 +269,57 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 		"examples":[{"example":"all_good","needs":{"level":"all"},"graph":graph}],"published_by":by,"published_at":AT
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
+	wire::<BuiltInContract>(json!({"key":"check-v2","name":"Check","replaces":"check","version":version}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
-	version["outline"]["states"][0]["phase"] = json!("Building");
+	version["outline"]["steps"][0]["report"] = json!(true);
+	version["outline"]["states"][0]["phase"] = json!("Challenging");
+	let legacy: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(legacy.library_phase(&legacy.states[0]), None);
+	version["outline"]["reviewed"] = json!({"replans":2,"repairs":3,"vote_input":"ask_before_merge"});
+	let reviewed: Outline = serde_json::from_value(version["outline"].clone()).unwrap();
+	assert_eq!(reviewed.library_phase(&reviewed.states[0]), Some("Challenging"));
+	wire::<Outline>(version["outline"].clone());
+	version["outline"]["reviewed"]["plan_input"] = json!("show_plan");
+	version["outline"]["reviewed"]["delegate_input"] = json!("agents_decide");
+	version["outline"]["reviewed"]["replan_choice"] = json!("Plan again");
 	version["contract_id"] = json!(CONTRACT);
 	version["source"] = json!({"outline":version["outline"].to_string(),"rust":"fn check() {}"});
 	version["approval"] = approval;
 	wire::<ContractVersion>(version);
 	wire::<Problem>(json!({"file":"source.rs","line":1,"column":2,"text":"Missing step"}));
+}
+
+#[test]
+fn builder_messages_and_future_outcomes() {
+	use guild_contract::builder::*;
+	json_wire::<Request>(json!({"attempt_id":"try","outline":"{}","source":"code"}));
+	json_wire::<Accepted>(json!({"attempt_id":"try","image_id":"image","accepted":true}));
+	let record = json!({
+		"outline_sha256":"outline","contract_sha256":"contract","number":1,"hash":"hash","state":"built",
+		"outline":{"name":"Check","needs":[],"roles":[],"limits":{"steps":1,"at_once":1,"days":1},
+			"steps":[],"states":[],"commands":[]},
+		"promises":[],"proven":false,"examples":[],"published_by":{"type":"system"},"published_at":AT
+	});
+	let problems = json!({"problems":[{"file":"contract.rs","line":1,"column":2,"text":"Missing step"}]});
+	json_wire::<Record>(record.clone());
+	json_wire::<Refusal>(record.clone());
+	json_wire::<Refusal>(problems.clone());
+	for mut value in [
+		json!({"outcome":"built","module":"AQ==","record":record}),
+		json!({"outcome":"refused","refusal":record}),
+		json!({"outcome":"refused","refusal":problems}),
+		json!({"outcome":"too_long"}),
+		json!({"outcome":"too_much_memory"}),
+		json!({"outcome":"tool_fault"}),
+	] {
+		json_wire::<Outcome>(value.clone());
+		value["attempt_id"] = json!("try");
+		value["image_id"] = json!("image");
+		json_wire::<ResultLine>(value);
+	}
+	let future = json!({"attempt_id":"try","image_id":"image","outcome":"future","detail":1});
+	let line: ResultLine = serde_json::from_value(future).unwrap();
+	assert_eq!(json!(line.result), json!({"outcome":"unknown"}));
 }
 
 #[test]
@@ -418,15 +485,28 @@ fn decision_evidence_requires_a_time() {
 }
 
 #[test]
+fn a_promise_reads_old_and_unfamiliar_reasons() {
+	let mut record = json!({"id":"example","text":"A claim.","proven":false});
+	wire::<Promise>(record.clone());
+	record["reason"] = json!("future_reason");
+	let parsed: Promise = serde_json::from_value(record).unwrap();
+	assert_eq!(json!(parsed)["reason"], "unknown");
+}
+
+#[test]
 fn a_run_links_its_steps_evidence_and_history() {
 	let hash = "ab".repeat(32);
 	let head = json!({"number":3,"hash":hash});
 	let by = json!({"type":"member","id":MEMBER});
 	let run = "run_01kd2yq6v8w3x5z7a9b1c2d3e4";
-	wire::<ContractRun>(json!({
+	let mut record = json!({
 		"work_item_id":ITEM,"contract_id":CONTRACT,"version":1,"hash":hash,"state":"done","head":head,
 		"steps":{"ordered":2,"open":0,"limit":10},"ordered_in":1,"started_by":by,"started_at":AT,"ended_at":AT
-	}));
+	});
+	wire::<ContractRun>(record.clone());
+	record["ended"] = json!({"reason":"future_end","code":"future_code"});
+	let parsed: ContractRun = serde_json::from_value(record).unwrap();
+	assert_eq!(json!(parsed)["ended"], json!({"reason":"unknown","code":"unknown"}));
 	let evidence = json!({"kind":"check","command":"test","exit_code":0,"duration_ms":100,
 		"output_sha256":hash,"commit":"0123456789abcdef0123456789abcdef01234567","passed":true,"run_id":run,"by":by});
 	wire::<ContractGraph>(json!({
@@ -448,6 +528,9 @@ fn a_run_links_its_steps_evidence_and_history() {
 	entry["erased"] = json!(true);
 	wire::<ChainEntry>(entry.clone());
 	entry.as_object_mut().unwrap().remove("erased");
+	entry["kind"] = json!("event");
+	entry["evidence"] = evidence;
+	entry["evidence"]["report"] = json!("Ran two cases");
 	entry["body"] = json!({"action":"again"});
 	wire::<ChainEntry>(entry.clone());
 	for body in [json!([1]), json!("text"), json!(1)] {
@@ -483,6 +566,26 @@ fn work_items_and_questions_keep_their_old_shape() {
 	item.as_object_mut().unwrap().remove("contract");
 	item["step"] = json!({"run_item_id":ITEM,"number":1,"kind":"work","name":"Write","role":"writer"});
 	wire::<WorkItem>(item);
+}
+
+#[test]
+fn reviews_and_notes_allow_older_and_newer_answers() {
+	wire::<ItemReview>(json!({"kind":"work_item","work_item_id":ITEM,"since":AT,"open":true,"status":"queued"}));
+	let schema = schema_for!(WorkItem).to_value();
+	let mut item = sample(&schema, &schema, false);
+	let mut related = json!({"work_item_id":ITEM,"key":"EX-1","title":"Test","status":"working"});
+	let old: WorkItem = serde_json::from_value(item.clone()).unwrap();
+	assert!(json!(old).get("reviews").is_none() && json!(old).get("notes").is_none());
+	wire::<RelatedResult>(related.clone());
+	let reviews = json!([{"kind":"future","since":AT,"open":true}]);
+	item["reviews"] = reviews.clone();
+	related["reviews"] = reviews;
+	item["notes"] = json!([{"code":"future","detail":"Check this."}]);
+	let item: WorkItem = serde_json::from_value(item).unwrap();
+	let related: RelatedResult = serde_json::from_value(related).unwrap();
+	assert_eq!(json!(item)["reviews"][0]["kind"], "unknown");
+	assert_eq!(json!(item)["notes"][0]["code"], "unknown");
+	assert_eq!(json!(related)["reviews"][0]["kind"], "unknown");
 }
 
 #[test]
@@ -897,12 +1000,13 @@ fn a_value_that_can_grow_reads_as_unknown() {
 		}};
 	}
 	let grows = grows! {
-		BlockerFailed OnFailure
+		BlockerFailed OnFailure ReviewKind NoteCode
 		Status Cause Hold RunState WaitKind AskKind StopReason Choice Verdict AskState PassReason DeliveryState Scope AgentState
 		AgentAccess Lifecycle Routing RuntimeVisibility InboxReason InboxState AuditOutcome ReadinessStatus Missed Overlap
 		FiringOutcome LogKind GuidanceState GuidanceEffect ActorType OrganizationAccess StartObstacle SpendSource ErasureNeed ErasureState
 		Recipient OrganizationRole OffReason GithubEvent GithubAuthor GithubOthers LeftOut ConfirmedBy
-		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState ExampleKind NeedType Apart StepKind ContractRunState
+		KeyState KeyRefusal QuestionsToPeople ErrorCode VersionState PromiseReason ExampleKind NeedType Apart StepKind ContractRunState
+		ContractEndReason InvalidTurnCode
 		NodeKind NodeState NodeOutcome WaitReason EdgeKind ChainKind VerificationResult;
 		Evidence WaitFor AskBody Answer Delivery TriggerSource HistoryChange ReviewPolicy Actor Leader Participant
 	};

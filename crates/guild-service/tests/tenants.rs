@@ -543,12 +543,19 @@ fn credentials(nyxid: &NyxId, ids: &Ids) -> Vec<(&'static str, Headers)> {
 		nyxid.sign(&claims)
 	};
 	let asserted = |claims: Value| vec![("x-nyxid-identity-token", nyxid.sign(&claims))];
+	let app = |client: &str| {
+		let mut claims = NyxId::assertion_claims("alice");
+		claims["client_id"] = client.into();
+		asserted(claims)
+	};
 	let acting = |id: &str| [bearer(nyxid.service("robot")), vec![("acting-as", id.to_owned())]].concat();
 	vec![
 		("the runner", bearer(nyxid.access_for("runner", "alice"))),
 		("a delegated token", bearer(marked(json!({ "delegated": true })))),
 		("someone who acts for her", bearer(marked(json!({ "act": { "sub": "robot" } })))),
 		("an assertion", asserted(NyxId::assertion_claims("alice"))),
+		("an assertion that names an app", app("shop")),
+		("an assertion that names a listed app", app("board")),
 		("an agent key", bearer(key.clone())),
 		("an agent key through the proxy", asserted(NyxId::key_claims(key_id, "alice"))),
 		("a service account", bearer(nyxid.service("robot"))),

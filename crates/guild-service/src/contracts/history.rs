@@ -75,6 +75,7 @@ impl ContractRunDoc {
 			body_sha256: digest(&body).ok_or_else(bad)?,
 			hash: String::new(),
 			body: Some(body),
+			evidence: None,
 			erased: false,
 		};
 		entry.hash = hash(&entry).ok_or_else(bad)?;
@@ -92,7 +93,10 @@ mod tests {
 		let guide = include_str!("../../../../spec/contracts.md");
 		let example = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
 		let entries: Vec<ChainEntry> = serde_json::from_str(example).unwrap();
-		assert!(!entries.is_empty());
+		let last = entries.last().unwrap();
+		assert_eq!(last.kind, ChainKind::Ended);
+		let end: ContractEnd = serde_json::from_value(serde_json::json!(last.body)).unwrap();
+		assert_eq!(end.reason, ContractEndReason::Contract);
 		for entry in entries {
 			assert_eq!(digest(entry.body.as_ref().unwrap()).unwrap(), entry.body_sha256);
 			assert_eq!(hash(&entry).unwrap(), entry.hash);

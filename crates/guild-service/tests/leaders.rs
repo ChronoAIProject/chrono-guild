@@ -164,7 +164,7 @@ async fn the_leader_names_the_worker() -> Outcome {
 	let leader = office.worker(0);
 	assert_eq!(code(name(&office, &office.worker(1), &ask, agent(&office, 1)).await), Some(ErrorCode::NotFound));
 	assert_eq!(code(name(&office, &leader, &ask, agent(&office, 2)).await), Some(ErrorCode::NotIndependent));
-	let other = AnswerAsk { answer: Answer::Question { text: "No".into() }, usage: None };
+	let other = AnswerAsk { answer: Answer::Question { text: "No".into(), note: None }, usage: None };
 	let other = leader.answer_ask(&office.workspace.id, &ask.id, &other, &random()).await;
 	assert_eq!(code(other), Some(ErrorCode::InvalidRequest));
 	let answered = name(&office, &leader, &ask, agent(&office, 1)).await?;
@@ -509,6 +509,7 @@ async fn the_leader_reviews_unless_they_did_the_work() -> Outcome {
 		task.review = ReviewPolicy::Leader { role: None };
 	};
 	let item = create(&office, reviewed).await?;
+	assert_eq!(serde_json::to_value(&item)?["notes"][0]["code"], "review_by_itself");
 	let done = submit(&office, 1, &take(&office, 1, &item).await?).await?;
 	assert_eq!(done.status, Status::InReview);
 	let ask = asked(&office, &item).await?;
@@ -603,7 +604,7 @@ async fn a_question_to_a_person_goes_to_the_nearest_lead_that_can_answer() -> Ou
 	let set = through_a_lead(&office).await?;
 	assert_eq!(set.questions_to_people, QuestionsToPeople::ThroughLead);
 
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	for (n, lead) in [(1, &giver), (2, &leader), (3, &above), (4, &coordinator)] {
 		let ask = question(&office, &asks, &part, &alice).await?;
 		assert_eq!(way(ask.clone()), (lead.clone(), Some(alice.clone()), None, None));
@@ -642,7 +643,7 @@ async fn a_viewer_cannot_answer_a_question_from_a_lead_or_repeat_an_answer() -> 
 	let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
 	let forward = async |ask: Ask| office.worker(0).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await;
 	let answered = forward(ask().await?).await?;
-	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into(), note: None }, usage: None };
 	let key = random();
 	let send = async || bob.answer_ask(id, &answered.id, &answer, &key).await;
 	let first = send().await?;
@@ -693,7 +694,7 @@ async fn what_a_lead_does_not_answer_goes_to_the_person_it_is_meant_for() -> Out
 	assert_eq!((passed.pass_note.as_deref(), passed.escalates_at), (Some(note), None));
 	assert_eq!(way(passed), moved(PassReason::NeedsPerson));
 	assert_eq!(waits_for_bob().await?, 1);
-	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into(), note: None }, usage: None };
 	assert_eq!(bobs.answer_ask(id, &ask.id, &answer, &random()).await?.answered_by, Some(bob.clone()));
 
 	// Nor does it wait for a lead that says nothing or cannot answer any more.
@@ -813,7 +814,7 @@ async fn whoever_leads_or_works_for_that_person_asks_them_at_once() -> Outcome {
 	coordinated_by(&office, 0).await?;
 	let another = UpdateDepartment { leader: Some(leads(&agent(&office, 3))), ..Default::default() };
 	change(&office, &research, another).await?;
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	for (n, ask, lead) in [(3, &with_coordinator, &coordinator), (2, &with_leader, &leader)] {
 		let answered = office.worker(n).answer_ask(id, &ask.id, &answer, &random()).await?;
 		assert_eq!(answered.answered_by.as_ref(), Some(lead));
@@ -888,7 +889,7 @@ async fn one_question_goes_through_at_most_one_lead() -> Outcome {
 		let moved = asked(&office, &part).await?;
 		assert_eq!((&moved.id, moved.revision), (&first.id, Revision(first.revision.0 + 1)));
 		assert_eq!((moved.to, moved.escalated_from), (alice.clone(), Some(agent(&office, n))));
-		let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into(), note: None }, usage: None };
 		office.person.answer_ask(id, &first.id, &answer, &random()).await?;
 		let all = asks(&office, &part).await?;
 		assert_eq!(all.len(), round + 1);
@@ -933,7 +934,7 @@ async fn a_lead_hears_questions_about_its_work_from_the_agents_of_others() -> Ou
 	let ask = question(&office, &asks, &item, &alice).await?;
 	assert_eq!(way(ask.clone()), (lead.clone(), Some(alice.clone()), None, None));
 	assert_eq!(code(office.worker(1).get_work_item(id, item.id.as_str()).await), Some(ErrorCode::NotFound));
-	let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Yes".into(), note: None }, usage: None };
 	assert!(office.person.answer_ask(id, &ask.id, &answer, &random()).await.is_err());
 	// The rule is the same when its `access` changes meanwhile.
 	for access in [AgentAccess::Workspace, AgentAccess::Owner] {

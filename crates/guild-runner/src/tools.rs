@@ -294,7 +294,7 @@ fn offered(task: &Task) -> Vec<Value> {
 		),
 		tool(
 			"look",
-			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
+			"Read a work item with its status, result, newest comments and answered questions. A comment with `for_you` names you. `reviews` shows current and past reviews you can see. An empty list means none are visible. If `reviews` is missing, Guild has not said whether there are any. On completed work, `accepted` tells you which run produced the result and who accepted it, after review or after a stop, or that it needed no review. If the history is incomplete, `accepted_note` says why.",
 			json!({
 				"work_item": text("Its id. Leave it out for the one that you work on"),
 				"comments_before": text("`comments_before` of the last call, if there was one. You then get only the comments before those"),
@@ -362,9 +362,10 @@ fn offered(task: &Task) -> Vec<Value> {
 			),
 			tool(
 				"give_work",
-				"Create a part of this work for somebody else. If your goal calls for independent review, set `reviewer` here. \
-				Use `wait` for `children` before you finish. While your turn goes on, you may get no other work. Do not check \
-				again and again. You hear when the part ends. Then use `look` to see who accepted the result.",
+				"Create a part of this work for somebody else. Set `reviewer` to have Guild ask for review automatically. \
+				You need no separate part for that review. Use `checks` for a check with its own result. Read any `notes` \
+				in the answer. Use `wait` for `children` before you finish. While your turn goes on, you may get no other \
+				work. Do not check again and again. You hear when the part ends. Then use `look` to see who accepted the result.",
 				json!({
 					"title": text("A short name, in one line"),
 					"goal": text("What must be true at the end. The reader knows only this text, your work item's title and the results of what is in `blocked_by`. The saved `input` comes along only as described in `pass_material`"),
@@ -394,10 +395,10 @@ fn offered(task: &Task) -> Vec<Value> {
 						"items": { "type": "string" },
 						"description": "The ids of work items that must be completed before this one starts, such as other parts of this work. Whoever does it then gets their results, so do not repeat them in the goal",
 					},
-					"checks": text("Only if this part checks the result of another work item, such as a test or a review. The id of that one. Nobody who worked on it gets this part. Name it in `blocked_by` too"),
+					"checks": text("Give the original work item's id. Put it in `blocked_by` too. While the original is a blocker, the check can start only when the original is `completed`. The worker then gets the result. Nobody who worked on the original or its parts gets the check. With `checks` alone, the check can start first. Its worker cannot read the result unless they already have access. Guild can still assign them the original or a new part later"),
 					"to": text(who),
 					"role": text(role),
-					"reviewer": text("One agent id from `directory` (`agt_…`), or `me` to review the part yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
+					"reviewer": text("Give one agent id from `directory` (`agt_…`), or `me` to review it yourself in a separate session. When `to` is a department, `role` selects the worker and `reviewer` can be `role:Tester` for review by somebody with that role. Copy the name after `role:` from `directory`, including spaces. If nobody with the role can review, the leader is next. Whoever reviews it cannot work on it or any part below it. If the same worker must make the changes, name one agent in `to`. Leave `reviewer` out for no review"),
 				}),
 				&["title", "goal", "to"],
 			),
@@ -609,24 +610,44 @@ fn party(id: Option<String>) -> Result<Party, Failure> {
 	}
 }
 
+fn said(name: &str, arguments: &Value) -> String {
+	let mut arguments = arguments.clone();
+	arguments.sort_all_objects();
+	format!("{name} {arguments}")
+}
+
 /// If Guild does not answer, the agent can say the same again, and it still happens only once.
 async fn call(guild: &Guild, desk: &Desk, name: &str, arguments: &Value) -> Result<Value, Failure> {
-	let said = format!("{name} {arguments}");
+	let said = said(name, arguments);
 	let open = || desk.open.lock().expect("nobody panics while it is held");
 	let mut pending = open().get(&said).cloned().unwrap_or_else(|| Pending { key: random(), part: None });
-	match call_once(guild, desk, name, arguments, &mut pending).await {
-		Err(error) if error.is::<NoAnswer>() => {
-			open().insert(said, pending);
+	let (answer, keep) = match call_once(guild, desk, name, arguments, &mut pending).await {
+		Err(error)
+			if pending.part.is_some()
+				&& matches!(error.downcast_ref(), Some(guild_client::Error::Unreadable { .. })) => (
+			Err("Could not read Guild's answer. The part may already exist. Follow `next` to the end of `list_work`. \
+				It is safe to repeat `give_work` with the same words in this turn."
+				.into()),
+			true,
+		),
+		Err(error) if error.is::<NoAnswer>() => (
 			Err(format!(
 				"{error}. It may have worked. Call this again with exactly the same words. It is then done once."
 			)
-			.into())
-		}
-		answer => {
-			open().remove(&said);
-			answer
+			.into()),
+			true,
+		),
+		answer => (answer, false),
+	};
+	let mut open = open();
+	if open.get(&said).is_none_or(|saved| saved.key == pending.key) {
+		if keep {
+			open.insert(said, pending);
+		} else {
+			open.remove(&said);
 		}
 	}
+	answer
 }
 
 async fn call_once(
@@ -680,7 +701,7 @@ async fn call_once(
 			_ => return Err("`for` must be `answers`, `children` or `time`".into()),
 		})),
 		"hand_off" => desk.decide(Decision::HandOff { to: assignee(f.to, f.role)?, note: given(f.note, "note")? }),
-		"answer" => desk.decide(Decision::Answer(Answer::Question { text: given(f.text, "text")? })),
+		"answer" => desk.decide(Decision::Answer(Answer::Question { text: given(f.text, "text")?, note: None })),
 		"review" => {
 			let verdict = if f.approve { Verdict::Approve } else { Verdict::RequestChanges };
 			let feedback =
@@ -743,12 +764,8 @@ async fn call_once(
 			let create = guild.settle(patience, |c: Client| async move {
 				desk.client(c).create_work_item(id, &request.body, key).await
 			});
-			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body.review))?;
-			let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
-			if let Some(material) = request.material {
-				answer["material"] = material.into();
-			}
-			Ok(answer)
+			let made = within(patience, create).await.map_err(|error| part_refusal(error, &request.body))?;
+			Ok(part_answer(made, request.material))
 		}
 		"send_message" => {
 			let to = if f.work_item.is_some() { Recipient::Worker } else { Recipient::Requester };
@@ -980,7 +997,19 @@ fn decide_material(item: &WorkItem, pass: Option<bool>, same_owner: bool) -> Res
 	}
 }
 
-fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
+fn part_answer(mut made: WorkItem, material: Option<&str>) -> Value {
+	let mut answer = json!({ "work_item": made.id, "key": made.key, "status": made.status });
+	made.notes.retain(|note| !note.detail.is_empty());
+	if !made.notes.is_empty() {
+		answer["notes"] = made.notes.into_iter().map(|note| note.detail).collect();
+	}
+	if let Some(material) = material {
+		answer["material"] = material.into();
+	}
+	answer
+}
+
+fn part_refusal(error: Failure, part: &CreateWorkItem) -> Failure {
 	let Some(guild_client::Error::Refused(refusal)) = error.downcast_ref() else { return error };
 	let problem = &refusal.problem;
 	let field = problem.errors.iter().find(|e| e.field == "/review/reviewer/id");
@@ -990,11 +1019,19 @@ fn part_refusal(error: Failure, review: &ReviewPolicy) -> Failure {
 			wrong.message
 		)
 		.into(),
+		(ErrorCode::NotIndependent, _) if part.checks_id.is_some() && matches!(part.review, ReviewPolicy::None) => {
+			format!(
+				"No part was created. {} If `to` reviews your work or any work above it, or worked on what `checks` \
+				names, give the part to somebody else.",
+				problem.detail
+			)
+			.into()
+		}
 		(ErrorCode::NotIndependent, _) => "No part was created. If `to` reviews your work or any work above it, give \
 			the part to somebody else. If `to` is only this part's reviewer, you can also name another reviewer or \
 			leave `reviewer` out."
 			.into(),
-		(ErrorCode::Forbidden, _) if matches!(review, ReviewPolicy::Reviewer { .. }) => format!(
+		(ErrorCode::Forbidden, _) if matches!(part.review, ReviewPolicy::Reviewer { .. }) => format!(
 			"No part was created. {} This may concern `to` or `reviewer`, so choose another agent for one of them.",
 			problem.detail
 		)
@@ -1064,6 +1101,18 @@ fn part(parent: &WorkItemId, f: Fields, agent: &AgentId) -> Result<CreateWorkIte
 pub mod tests {
 	use super::*;
 
+	#[test]
+	fn a_repeat_sorts_fields_at_every_depth_and_keeps_array_order() {
+		let arguments = json!({
+			"title": "Check",
+			"expected_values": [{"type": "text", "name": "z"}, {"type": "number", "name": "a"}]
+		});
+		assert_eq!(
+			said("give_work", &arguments),
+			r#"give_work {"expected_values":[{"name":"z","type":"text"},{"name":"a","type":"number"}],"title":"Check"}"#
+		);
+	}
+
 	pub fn work_item() -> WorkItem {
 		let id = |kind: &str| format!("{kind}_01k6z0000000000000000000aa");
 		serde_json::from_value(json!({
@@ -1114,6 +1163,25 @@ pub mod tests {
 				assert_eq!(decide_material(&empty, pass, same_owner), Ok(Nothing), "{to}, {pass:?}");
 			}
 		}
+	}
+
+	#[test]
+	fn give_work_keeps_notes_in_order_even_for_an_unknown_code() {
+		let mut made = work_item();
+		made.notes = serde_json::from_value(json!([
+			{ "code": "review_by_itself", "detail": "Guild will ask for review." },
+			{ "code": "review_open", "detail": "" },
+			{ "code": "new_code", "detail": "Read this too." },
+		]))
+		.unwrap();
+		assert_eq!(part_answer(made, None)["notes"], json!(["Guild will ask for review.", "Read this too."]));
+	}
+
+	#[test]
+	fn give_work_omits_notes_when_all_details_are_empty() {
+		let mut made = work_item();
+		made.notes = serde_json::from_value(json!([{ "code": "review_open", "detail": "" }])).unwrap();
+		assert!(part_answer(made, None).get("notes").is_none());
 	}
 
 	#[test]

@@ -5,7 +5,7 @@ use guild_contract::{
 	common::{Actor, Assignee, Party},
 	contracts::*,
 	error::ErrorCode,
-	ids::{AgentId, WorkItemId},
+	ids::{AgentId, AskId, WorkItemId},
 	lifecycle::Status,
 	org::Lifecycle,
 	runtime::AgentOwner,
@@ -72,6 +72,15 @@ fn command(outline: &Outline, name: Option<&str>) -> u32 {
 	outline.commands.iter().position(|n| Some(n.as_str()) == name).map_or(0, |i| i as u32 + 1)
 }
 
+fn judge_roles(outline: &Outline) -> impl Iterator<Item = &String> {
+	let delegated = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
+	outline
+		.steps
+		.iter()
+		.filter(move |step| delegated && super::in_phase(outline, step, "Judging"))
+		.filter_map(|step| step.role.as_ref())
+}
+
 /// The same exclusions apply when offering an order, choosing a worker
 /// for one of its parts, and recording who answered it.
 #[derive(Default)]
@@ -82,6 +91,13 @@ pub(crate) struct Exclusions {
 }
 
 impl Exclusions {
+	pub(crate) async fn check_part(&self, cx: &mut Cx<'_>, party: &Party, field: &str) -> Result<(), Fault> {
+		if !self.allows(cx, party).await? {
+			return Err(super::independence_error(field.into(), "choose an independent worker for this part"));
+		}
+		Ok(())
+	}
+
 	pub(crate) fn excludes_role(&self, id: &str, owner: &AgentOwner) -> bool {
 		self.reviewers.contains(id)
 			|| self.peers.iter().any(|(by, held_by, by_owner)| party_id(by) == id || (*by_owner && held_by == owner))
@@ -142,7 +158,11 @@ impl ContractRunDoc {
 				rules.peers.push((party, held_by, by_owner));
 			}
 		}
-		if conflicts.is_empty() && subject.is_none() {
+		let judging = judge_roles(outline).any(|name| name == &role.name);
+		if judging {
+			rules.reviewers.extend(self.approval.checks.values().map(ToString::to_string));
+		}
+		if conflicts.is_empty() && subject.is_none() && !judging {
 			return Ok(rules);
 		}
 		let (orders, events) = super::turn::prefix(self).ok_or_else(invalid)?;
@@ -154,7 +174,11 @@ impl ContractRunDoc {
 			}
 			let step = step_of(outline, order)?;
 			let other_review = step.kind == StepKind::Review && subject.is_some() && saved.subject.as_ref() == subject;
-			let rule = step.role.as_ref().and_then(|name| conflicts.get(name));
+			let rule = if step.kind == StepKind::Check {
+				judging.then_some(false)
+			} else {
+				step.role.as_ref().and_then(|name| conflicts.get(name)).copied()
+			};
 			if !other_review && rule.is_none() {
 				continue;
 			}
@@ -164,7 +188,7 @@ impl ContractRunDoc {
 						.roles
 						.iter()
 						.any(|r| Some(&r.name) == step.role.as_ref() && r.apart == Some(Apart::Owners)));
-			let by_owner = rule.copied().unwrap_or(false) || review_owners;
+			let by_owner = rule.unwrap_or(false) || review_owners;
 			// Another order in this same batch cannot have a holder or parts yet.
 			let group = workers.get(&saved.item);
 			if let (Some(by), Some(owner)) = (&saved.by, &saved.owner) {
@@ -175,6 +199,10 @@ impl ContractRunDoc {
 				others.push((worker.clone(), by_owner));
 			}
 			if let Some(group) = group {
+				if rule.is_some() && outline.reviewed.as_ref().is_some_and(|p| p.delegate_input.is_some()) {
+					rules.reviewers.extend(group.participants());
+					others.extend(group.reviewers().map(|worker| (worker.clone(), by_owner)));
+				}
 				others.extend(group.assigned_and_parts().map(|worker| (worker.clone(), by_owner)));
 			}
 		}
@@ -293,6 +321,7 @@ impl ContractRunDoc {
 		};
 		let identity = if let (Some(role), Some(actor), Some(owner)) = (role, &party, &actor_owner) {
 			let assignment = self.approval.roles.get(&role.name).ok_or_else(invalid)?;
+			super::binding(outline, step, assignment, &format!("/roles/{}", role.name))?;
 			// contract_worker checked the holder at claim. The item, fence and
 			// result above bind that claim to this submission, also on acceptance.
 			let claimed = submitted.is_some()
@@ -409,7 +438,9 @@ impl ContractRunDoc {
 					None => false,
 					Some(v) => v.as_bool().ok_or_else(|| bad("timed_out"))?,
 				};
-				Ok((What::Checked { of: *of, passed: exit == 0 && !timed_out }, facts))
+				let reported = super::orders::report(values).is_some_and(|text| !text.trim().is_empty());
+				let passed = exit == 0 && !timed_out && (!step.report || reported);
+				Ok((What::Checked { of: *of, passed }, facts))
 			}
 			Order::Review { of, .. } => {
 				let excluded = self
@@ -455,7 +486,7 @@ impl ContractRunDoc {
 					{
 						return Err(invalid());
 					}
-					let Some(Answer::Question { text }) = ask.answer else { return Err(invalid()) };
+					let Some(Answer::Question { text, .. }) = ask.answer else { return Err(invalid()) };
 					let choice = step.options.iter().position(|v| *v == text).ok_or_else(invalid)? as u32 + 1;
 					What::Decided { choice, by: identity.by }
 				} else {
@@ -475,6 +506,26 @@ impl ContractRunDoc {
 }
 
 impl Cx<'_> {
+	pub(crate) async fn check_plan_note(&mut self, item: &StoredItem, ask: &AskId, text: &str) -> Result<(), Fault> {
+		let wrong = || Fault::field("/answer/note", "only a request for another plan can carry feedback");
+		let link = item.step.as_ref().filter(|s| s.kind == StepKind::Decide).ok_or_else(wrong)?;
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		let saved = doc.steps.get(link.number.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		if saved.ask.as_ref() != Some(ask)
+			|| !outline
+				.states
+				.iter()
+				.any(|s| s.number == saved.phase && outline.library_phase(s) == Some("PlanDecision"))
+			|| outline.reviewed.as_ref().and_then(|p| p.replan_choice.as_deref()) != Some(text)
+		{
+			return Err(wrong());
+		}
+		Ok(())
+	}
+
 	/// Resolve the approval once for a whole page, even after a leader has
 	/// named one worker. Only the step itself has this restriction.
 	pub(crate) async fn approved_step_agents(&mut self, item: &StoredItem) -> Result<BTreeSet<AgentId>, Fault> {
@@ -525,35 +576,55 @@ impl Cx<'_> {
 
 	// Only the step needs role membership and the ability to return its
 	// values. Its parts inherit the exclusions and what the step checks.
-	async fn step_exclusions(&mut self, item: &ItemDoc) -> Result<Exclusions, Fault> {
+	pub(crate) async fn step_exclusions(&mut self, item: &ItemDoc) -> Result<Exclusions, Fault> {
 		let link = item.item.step.as_ref().ok_or_else(invalid)?;
 		let mut exclusions = Exclusions::default();
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		// Erasure closed the run and removed its approvals and history.
+		if doc.erased {
+			return Ok(exclusions);
+		}
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
 		if let Some(name) = &link.role {
-			let doc: ContractRunDoc =
-				self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
-			// Erasure closed the run and removed its approvals and history.
-			if doc.erased {
-				return Ok(exclusions);
-			}
-			let version = doc.version(self).await?;
-			let outline = &version.version.outline;
 			let i = link.number.checked_sub(1).ok_or_else(invalid)? as usize;
 			let saved = doc.steps.get(i).filter(|s| s.item == item.item.id).ok_or_else(invalid)?;
 			let role = outline.roles.iter().find(|r| &r.name == name).ok_or_else(invalid)?;
 			let target = saved.subject.as_ref().filter(|_| link.kind == StepKind::Review);
 			exclusions = boxed(|| doc.exclusions(self, outline, role, target, Some(link))).await?;
+		} else if link.kind == StepKind::Check {
+			for name in judge_roles(outline) {
+				let Some(Assignee::Agent(id)) = doc.approval.roles.get(name) else { return Err(invalid()) };
+				exclusions.reviewers.insert(id.to_string());
+				let (orders, _) = super::turn::prefix(&doc).ok_or_else(invalid)?;
+				let workers = self.step_workers(&link.run_item_id).await?;
+				for (order, saved) in orders.iter().zip(&doc.steps) {
+					if step_of(outline, order)?.role.as_ref() == Some(name)
+						&& let Some(group) = workers.get(&saved.item)
+					{
+						exclusions.reviewers.extend(group.participants());
+					}
+				}
+			}
 		}
 		exclusions.checked = self.who_did(item.item.checks_id.as_ref()).await?;
 		Ok(exclusions)
 	}
 
-	pub async fn check_part(&mut self, step: &WorkItemId, party: &Party, field: &str) -> Result<(), Fault> {
-		let step = self.item(step).await?;
-		let excluded = boxed(|| self.step_exclusions(&step)).await?;
-		if !excluded.allows(self, party).await? {
-			return Err(super::independence_error(field.into(), "choose an independent worker for this part"));
+	pub(crate) async fn part_review_exclusions(&mut self, parent: Option<&WorkItemId>) -> Result<Exclusions, Fault> {
+		let Some(step) = self.reviewers_and_step(&guild_contract::work::ReviewPolicy::None, parent).await?.1 else {
+			return Ok(Exclusions::default());
+		};
+		let item = self.item(&step).await?;
+		let link = item.item.step.as_ref().ok_or_else(invalid)?;
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &link.run_item_id)).await?.ok_or_else(invalid)?;
+		if !doc.erased && doc.version(self).await?.version.outline.reviewed.is_some_and(|r| r.delegate_input.is_some())
+		{
+			return boxed(|| self.step_exclusions(&item)).await;
 		}
-		Ok(())
+		Ok(Exclusions::default())
 	}
 
 	pub(crate) async fn offer_exclusions(
@@ -564,11 +635,68 @@ impl Cx<'_> {
 		if doc.item.step.is_some() {
 			return boxed(|| self.step_exclusions(doc)).await;
 		}
+		self.part_exclusions(above, doc.item.checks_id.as_ref()).await
+	}
+
+	pub(crate) async fn part_exclusions(
+		&mut self,
+		above: Option<&WorkItemId>,
+		checked: Option<&WorkItemId>,
+	) -> Result<Exclusions, Fault> {
+		let mut rules = Exclusions::default();
 		if let Some(step) = above {
 			let step = self.item(step).await?;
-			return boxed(|| self.step_exclusions(&step)).await;
+			rules = boxed(|| self.step_exclusions(&step)).await?;
 		}
-		Ok(Exclusions::default())
+		if let Some(target) = self.checked_part(checked).await? {
+			let review = boxed(|| self.part_review_exclusions(target.item.parent_id.as_ref())).await?;
+			rules.peers.extend(review.peers);
+			rules.reviewers.extend(review.reviewers);
+			rules.checked.extend(review.checked);
+		}
+		Ok(rules)
+	}
+
+	/// Whether the step above new work and the step whose part it checks must have different workers.
+	/// Whoever does that work would belong to both.
+	pub(crate) async fn checks_opposite_step(
+		&mut self,
+		parent: Option<&WorkItemId>,
+		checked: Option<&WorkItemId>,
+	) -> Result<bool, Fault> {
+		let none = guild_contract::work::ReviewPolicy::None;
+		let (Some(parent), Some(target)) = (parent, self.checked_part(checked).await?) else { return Ok(false) };
+		let Some(above) = self.reviewers_and_step(&none, Some(parent)).await?.1 else { return Ok(false) };
+		let Some(other) = self.reviewers_and_step(&none, target.item.parent_id.as_ref()).await?.1 else {
+			return Ok(false);
+		};
+		let (above, other) = (self.item(&above).await?.item, self.item(&other).await?.item);
+		let (a, b) = (above.step.as_ref().ok_or_else(invalid)?, other.step.as_ref().ok_or_else(invalid)?);
+		if above.id == other.id || a.run_item_id != b.run_item_id {
+			return Ok(false);
+		}
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &a.run_item_id)).await?.ok_or_else(invalid)?;
+		if doc.erased {
+			return Ok(false);
+		}
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		if outline.reviewed.as_ref().is_none_or(|r| r.delegate_input.is_none()) {
+			return Ok(false);
+		}
+		let judging = |step: &WorkItemStep| judge_roles(outline).any(|name| Some(name) == step.role.as_ref());
+		let apart = |a: &WorkItemStep, b: &WorkItemStep| {
+			(a.kind == StepKind::Check && judging(b))
+				|| outline.roles.iter().any(|role| {
+					Some(&role.name) == a.role.as_ref() && b.role.as_ref().is_some_and(|name| role.never.contains(name))
+				})
+		};
+		let subject = |step: &WorkItemStep| {
+			let saved = doc.steps.get((step.number as usize).checked_sub(1)?)?;
+			saved.subject.as_ref().filter(|_| step.kind == StepKind::Review)
+		};
+		Ok(apart(a, b) || apart(b, a) || subject(a).is_some_and(|what| subject(b) == Some(what)))
 	}
 
 	pub async fn independent_offer(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {
@@ -629,10 +757,14 @@ impl Cx<'_> {
 		}
 		if let Some(command) = &step.run {
 			let Some(approved) = doc.approval.checks.get(command) else { return Err(invalid()) };
-			return if matches!(party, Party::Agent(id) if id == approved) { Ok(()) } else { Err(invalid()) };
+			if !matches!(party, Party::Agent(id) if id == approved) {
+				return Err(invalid());
+			}
+			return super::orders::check_command(&self.agent(approved).await?.agent, step);
 		}
 		let role = outline.roles.iter().find(|r| Some(&r.name) == step.role.as_ref()).ok_or_else(invalid)?;
 		let assignment = doc.approval.roles.get(&role.name).ok_or_else(invalid)?;
+		super::binding(outline, step, assignment, &format!("/roles/{}", role.name))?;
 		if !members(self, assignment).await?.contains(party) || (role.person && !matches!(party, Party::Member(_))) {
 			return Err(invalid());
 		}

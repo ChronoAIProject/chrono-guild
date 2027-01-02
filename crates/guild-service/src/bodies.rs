@@ -33,6 +33,7 @@ pub async fn show(store: &Store, keys: &Keys, kind: &str, key: &str, by: &str) -
 			at: Timestamp(now),
 			actor: None,
 			subject: by.to_owned(),
+			app: None,
 			operation: "guild show".to_owned(),
 			target: format!("{kind}/{key}"),
 			request_id: String::new(),

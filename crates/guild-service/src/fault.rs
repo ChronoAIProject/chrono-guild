@@ -53,6 +53,7 @@ pub struct Refusal {
 	pub errors: Vec<FieldError>,
 	pub conflict: Option<Conflict>,
 	pub limit: Option<StopReason>,
+	pub approvable_on_page: Option<bool>,
 	pub run_ended: bool,
 }
 
@@ -98,6 +99,7 @@ impl Fault {
 			errors: vec![error],
 			conflict: None,
 			limit: None,
+			approvable_on_page: None,
 			run_ended: false,
 		}))
 	}
@@ -111,6 +113,7 @@ pub fn refuse(code: ErrorCode, detail: impl Into<String>) -> Fault {
 		errors: vec![],
 		conflict: None,
 		limit: None,
+		approvable_on_page: None,
 		run_ended,
 	}))
 }
@@ -174,6 +177,7 @@ impl Refusal {
 			current: self.conflict.as_ref().map(|conflict| as_in_the_drafts(code, conflict)),
 			conflict: self.conflict,
 			limit: self.limit,
+			approvable_on_page: self.approvable_on_page,
 			run_ended: self.run_ended,
 		}
 	}
@@ -189,7 +193,7 @@ mod tests {
 	fn clients_of_the_drafts_read_what_they_know() {
 		let now = guild_contract::common::Timestamp(jiff::Timestamp::UNIX_EPOCH);
 		let at = |n| Some(Sequence::new(n).unwrap());
-		let answer = Answer::Question { text: "Yes".into() };
+		let answer = Answer::Question { text: "Yes".into(), note: None };
 		let empty = Conflict::default;
 		let named = |status: &str| Conflict { status: Some(status.into()), ..empty() };
 		let held = Conflict { holds: vec![Hold::Limit], ..named("queued") };

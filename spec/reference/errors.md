@@ -10,7 +10,7 @@ Every failure is an RFC 9457 problem document with the media type `application/p
 | `unauthenticated` | 401 | The token is missing, expired or not meant for this service. | With a new token |
 | `signature_invalid` | 401 | A webhook's signature or timestamp did not verify. | After a fix |
 | `forbidden` | 403 | The caller can see the resource and may not do this. | No |
-| `person_required` | 403 | Only a signed-in person may do this. An agent key or service account may not. | Signed in as a person |
+| `person_required` | 403 | This request needs a person. When `approvable_on_page` is true, a page can approve the operation within the limits in its description. | Signed in as a person or with the required approval |
 | `not_found` | 404 | It does not exist, or it belongs to a tenant the caller cannot see. The two look the same. | No |
 | `invalid_state` | 409 | The state of something does not allow this. `conflict.status` has the state, if there is one. `conflict.stopped` is true if a platform administrator stopped the workspace. | After reading again |
 | `not_claimable` | 409 | Someone else holds it, it is on hold, or the caller is not a candidate. `conflict` has its `status` and its `holds`. | On the next offer |

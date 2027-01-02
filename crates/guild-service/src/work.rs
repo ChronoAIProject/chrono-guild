@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use guild_contract::{
 	ask::*,
 	common::*,
+	confirmation::RequestOperation,
 	error::{Conflict, ErrorCode},
 	event::*,
 	ids::*,
@@ -114,11 +115,20 @@ impl Cx<'_> {
 		Ok(doc)
 	}
 
-	/// Like [`Cx::visible_item`]. An agent can also read what the work that it holds waits for, because its briefing
-	/// can leave the result out.
+	/// An agent can also fetch a direct blocker or an item named by its contract briefing.
 	pub async fn readable_item(&mut self, who: &Who) -> Result<ItemDoc, Fault> {
-		let doc = self.named_item().await?;
-		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? { Ok(doc) } else { Err(not_found()) }
+		let mut doc = self.named_item().await?;
+		if self.may_see(who, &doc).await? || self.waits_for(who, &doc).await? {
+			return Ok(doc);
+		}
+		if self.call().operation.id != "getWorkItem" || !self.in_briefing(who, &doc.item).await? {
+			return Err(not_found());
+		}
+		// An unaccepted submission may remain on a canceled step.
+		if doc.item.status != Status::Completed {
+			doc.item.result = None;
+		}
+		Ok(doc)
 	}
 
 	/// Whether the caller holds work that waited for this.
@@ -605,7 +615,7 @@ impl Cx<'_> {
 		if reviewers.contains(party_id(&holder)) {
 			return Ok(false);
 		}
-		if step.is_some() || doc.item.step.is_some() {
+		if step.is_some() || doc.item.step.is_some() || doc.item.checks_id.is_some() {
 			let excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
 			if !excluded.allows(self, &holder).await? {
 				return Ok(false);
@@ -751,7 +761,8 @@ impl Cx<'_> {
 		// used_up has already read the ancestors. Remember when a declined
 		// claim needs to explain a contract exclusion without reading an
 		// ordinary work tree just to report that it was not on offer.
-		let contract_offer = doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some();
+		let contract_offer = (doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some())
+			|| self.checked_part(doc.item.checks_id.as_ref()).await?.is_some();
 		if (contract_offer || doc.item.step.is_some())
 			&& !doc.must_keep_holder()
 			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
@@ -1016,13 +1027,11 @@ impl Cx<'_> {
 	/// Each of these, and who has it. The one of the workspace is the first.
 	pub async fn all_limits(&mut self, item: &StoredItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
-		// Only the contract can add direct children here. Reserve room for
-		// its orders in addition to the ordinary budget for the whole tree.
+		// Reserve room for orders in addition to the ordinary budget for the whole tree.
 		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
 		if item.contract.is_some()
 			&& let Some(steps) = item.limits.max_children
 		{
-			limits.max_children.get_or_insert(steps);
 			limits.max_descendants =
 				limits.max_descendants.or_else(|| defaults.max_descendants.map(|n| n.saturating_add(steps)));
 		}
@@ -1180,8 +1189,14 @@ impl Cx<'_> {
 			} else {
 				self.check_assignee(who, originator, assignee).await?;
 			}
-			self.check_independence(assignee, &wanted.review, wanted.parent_id.as_ref(), "/assignee/id").await?;
-			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
+			self.check_independence(
+				assignee,
+				&wanted.review,
+				wanted.parent_id.as_ref(),
+				wanted.checks_id.as_ref(),
+				"/assignee/id",
+			)
+			.await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
 		if let Some(old) = old.filter(|old| old.review == wanted.review) {
@@ -1198,7 +1213,15 @@ impl Cx<'_> {
 				_ => {}
 			}
 		}
-		self.check_review(who, originator, &wanted.review, None, wanted.department_id.as_ref()).await
+		self.check_review(
+			who,
+			originator,
+			&wanted.review,
+			wanted.parent_id.as_ref(),
+			None,
+			wanted.department_id.as_ref(),
+		)
+		.await
 	}
 
 	/// The trigger gives work to this one already. The `access` of an agent must still let both of them in, because
@@ -1271,6 +1294,8 @@ impl Cx<'_> {
 			unclaimed_until: None,
 			used_up_limit: None,
 			comment_count: None,
+			reviews: None,
+			notes: vec![],
 			claimable_by: vec![],
 			waiting_for: None,
 			paused_run_id: None,
@@ -1357,7 +1382,9 @@ impl Cx<'_> {
 		};
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
-		if doc.item.parent_id.is_some() && matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_))) {
+		if (doc.item.parent_id.is_some() || doc.item.checks_id.is_some())
+			&& matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_)))
+		{
 			boxed(|| self.workers_changed(&doc, None)).await?;
 		}
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
@@ -1385,8 +1412,14 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
 		self.must_listen(who, assignee).await?;
-		self.check_independence(assignee, &doc.item.review, doc.item.parent_id.as_ref(), field).await?;
-		self.did_not_do_it(assignee, doc.item.checks_id.as_ref()).await?;
+		self.check_independence(
+			assignee,
+			&doc.item.review,
+			doc.item.parent_id.as_ref(),
+			doc.item.checks_id.as_ref(),
+			field,
+		)
+		.await?;
 		self.can_return(assignee, &doc.item.expected_values, field).await
 	}
 
@@ -1538,17 +1571,59 @@ impl Cx<'_> {
 			(doc.item.returns, limits.max_returns, StopReason::Returns)
 		};
 		if most.is_some_and(|most| count >= most.saturating_mul(1 + passes(doc, reason))) {
-			return self.stop(doc, Cause::LimitReached, reason, note).await;
+			if let Some(link) = &doc.item.step
+				&& self.delegated_step(link).await?
+			{
+				let failure = match (&doc.item.run_id, cause) {
+					(Some(id), Cause::RetryableFailure) => self.run(id).await?.run.failure.clone(),
+					_ => None,
+				};
+				doc.item.failure = failure.or_else(|| {
+					Some(Failure {
+						code: word(reason),
+						message: if cause == Cause::LeaseExpired {
+							"The runner stopped answering.".into()
+						} else {
+							limit_note(reason, None)
+						},
+					})
+				});
+				return self.go(doc, Cause::PermanentFailure, note).await;
+			}
+			let mut detail = note;
+			if let (Some(step), Some(id)) = (&doc.item.step, &doc.item.run_id) {
+				let why = match cause {
+					Cause::LeaseExpired => Some(" The runner stopped answering.".to_owned()),
+					Cause::Release if counts => Some(
+						detail
+							.as_deref()
+							.map(crate::contracts::quote)
+							.unwrap_or_else(|| " The worker returned the step.".into()),
+					),
+					Cause::RetryableFailure => {
+						self.run(id).await?.run.failure.as_ref().map(|f| crate::contracts::quote(&f.message))
+					}
+					_ => None,
+				};
+				if let Some(why) = why {
+					detail = Some(format!("{} could not run. See the log for run {id}.\nReason:{why}", step.name));
+				}
+			}
+			return self.stop(doc, Cause::LimitReached, reason, detail).await;
 		}
 		let delay = if counts { retry_delay_seconds(doc.item.attempts) } else { RETURN_DELAY_SECONDS };
 		doc.ready_ms = self.now_ms() + delay * 1000;
 		self.go(doc, cause, note).await
 	}
 
-	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+	async fn settled_item(&mut self, who: &Who, id: &WorkItemId) -> Result<StoredItem, Fault> {
 		boxed(|| self.settle_all()).await?;
 		let doc = self.item(id).await?;
-		Reply::json(status, &self.shown(who, doc).await?)
+		self.shown(who, doc).await
+	}
+
+	pub async fn item_reply(&mut self, status: u16, who: &Who, id: &WorkItemId) -> Result<Reply, Fault> {
+		Reply::json(status, &self.settled_item(who, id).await?)
 	}
 
 	/// Called by the background worker when a lease has run out.
@@ -1705,6 +1780,37 @@ pub fn raises(old: &Limits, new: &Limits) -> bool {
 	both != *new
 }
 
+pub fn raises_workspace_limits(old: &WorkspaceLimits, change: &UpdateWorkspaceLimits) -> bool {
+	let mut before = old.ceilings.clone();
+	fill(&mut before, &WorkspaceLimits::DEFAULTS.ceilings);
+	let period = old.period_seconds.or(WorkspaceLimits::DEFAULTS.period_seconds);
+	raises(&before, &change.ceilings.clone().on(&before)) || change.period_seconds.is_some_and(|new| new < period)
+}
+
+#[test]
+fn workspace_limits_use_the_ceiling_and_period_in_effect() {
+	use serde_json::json;
+
+	for (old, change, raised) in [
+		(json!({}), json!({"max_depth":4}), false),
+		(json!({}), json!({"max_depth":5}), true),
+		(json!({}), json!({"max_depth":null}), true),
+		(json!({"max_depth":6}), json!({"max_depth":5}), false),
+		(json!({"max_depth":2}), json!({"max_depth":3}), true),
+		(json!({"max_depth":2}), json!({"max_depth":null}), true),
+		(json!({}), json!({"period_seconds":86_399}), true),
+		(json!({}), json!({"period_seconds":86_400}), false),
+		(json!({}), json!({"period_seconds":null}), true),
+		(json!({"period_seconds":90_000}), json!({"period_seconds":89_999}), true),
+		(json!({"period_seconds":90_000}), json!({"period_seconds":90_001}), false),
+		(json!({"period_seconds":90_000}), json!({"max_depth":2}), false),
+	] {
+		let before: WorkspaceLimits = serde_json::from_value(old.clone()).unwrap();
+		let patch: UpdateWorkspaceLimits = serde_json::from_value(change.clone()).unwrap();
+		assert_eq!(raises_workspace_limits(&before, &patch), raised, "{old} to {change}");
+	}
+}
+
 pub fn small(field: &str, value: Option<&Value>) -> Result<(), Fault> {
 	match value.map(|v| v.to_string().len()) {
 		Some(size) if size > MAX_JSON_BYTES => {
@@ -1775,10 +1881,11 @@ pub async fn create_checked(
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
 	if let Some(start) = &contract {
-		boxed(|| start.ready(cx, &who, &originator)).await?;
+		boxed(|| start.ready(cx, &who, &originator, wanted.department_id.as_ref())).await?;
 	}
+	let mut targets = BTreeMap::new();
 	if let Some(checked) = &wanted.checks_id {
-		let checked = cx.seen(&who, checked, "/checks_id").await?.item;
+		let checked = cx.seen(&who, checked, "/checks_id").await?.item.bare();
 		let mut above = parent.clone();
 		while let Some(doc) = above {
 			if doc.item.id == checked.id {
@@ -1789,6 +1896,11 @@ pub async fn create_checked(
 				None => None,
 			};
 		}
+		if boxed(|| cx.checks_opposite_step(wanted.parent_id.as_ref(), wanted.checks_id.as_ref())).await? {
+			let why = "`checks_id` names a part of a step that needs other workers. Create the check without a parent.";
+			return Err(refuse(ErrorCode::NotIndependent, why));
+		}
+		targets.insert(checked.id, (checked.key, checked.status));
 	}
 	boxed(|| cx.check_people(&who, &originator, &wanted, None)).await?;
 	if let Some(assignee) = &wanted.assignee {
@@ -1830,10 +1942,11 @@ pub async fn create_checked(
 	wanted.blocked_by.dedup();
 	for (i, blocker) in wanted.blocked_by.iter().enumerate() {
 		let field = format!("/blocked_by/{i}");
-		let blocker = cx.seen(&who, blocker, &field).await?;
+		let blocker = cx.seen(&who, blocker, &field).await?.item.bare();
 		if let Some(parent) = &parent {
-			cx.no_loop(&blocker.item.id, &parent.item.id).await?;
+			cx.no_loop(&blocker.id, &parent.item.id).await?;
 		}
+		targets.insert(blocker.id, (blocker.key, blocker.status));
 	}
 	let place = match (&who, wanted.creator_ref.take()) {
 		(Who::Agent(agent, connection), Some(creator_ref)) => {
@@ -1857,7 +1970,11 @@ pub async fn create_checked(
 			cx.tx.put(&parent).await?;
 		}
 	}
-	boxed(|| cx.item_reply(201, &who, &id)).await
+	let mut item = boxed(|| cx.settled_item(&who, &id)).await?;
+	if cx.call().operation.id == "createWorkItem" {
+		item.notes = cx.review_notes(&who, &item, &targets).await?;
+	}
+	Reply::json(201, &item)
 }
 
 fn nobody(field: &str) -> Fault {
@@ -1879,6 +1996,7 @@ pub fn at_limit(detail: &str, limit: StopReason) -> Box<Refusal> {
 		errors: vec![],
 		conflict: None,
 		limit: Some(limit),
+		approvable_on_page: None,
 		run_ended: false,
 	})
 }
@@ -1908,8 +2026,17 @@ pub fn tree_limit(doc: &ItemDoc, limits: &Limits, children: u64, below_root: u64
 pub async fn get_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let who = cx.enter().await?;
 	let doc = cx.readable_item(&who).await?;
-	let comment_count = cx.comments_on(&who, &doc).await?;
-	Reply::json(200, &StoredItem { comment_count, ..cx.shown(&who, doc).await? })
+	let visible = cx.may_see(&who, &doc).await?;
+	let mut item = cx.shown(&who, doc).await?;
+	if visible {
+		if item.contract.as_ref().is_some_and(|r| r.state == guild_contract::contracts::ContractRunState::Stopped) {
+			item.result = boxed(|| crate::contracts::graph::stopped_result(cx, &who, &item)).await?;
+		}
+		let there = Query::default().is("item", item.id.as_str());
+		item.comment_count = Some(cx.tx.count::<CommentDoc>(there).await?);
+		item.reviews = cx.reviews(&who, [&item.id]).await?.remove(&item.id);
+	}
+	Reply::json(200, &item)
 }
 
 pub async fn list_work_items(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -2050,7 +2177,19 @@ impl Cx<'_> {
 		if self.call().caller.person_present {
 			return Ok(());
 		}
-		Err(refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this."))
+		let mut fault = refuse(ErrorCode::PersonRequired, "Only a signed-in person may do this.");
+		if let Some(request) = self.call().caller.approved_request()
+			&& let Fault::Refused(refusal) = &mut fault
+		{
+			refusal.approvable_on_page = Some(false);
+			if request.operation == RequestOperation::UpdateWorkspace {
+				refusal.detail = "A page can approve the coordinator and limits. Keep or lower each ceiling, starting \
+					from its default if unset. Keep or lengthen the period. Sign in as a person to raise a ceiling, \
+					shorten the period or clear a limit."
+					.into();
+			}
+		}
+		Err(fault)
 	}
 
 	/// A person's token does not help an agent that sends it with `Acting-As`.
@@ -2311,6 +2450,7 @@ fn not_claimable(detail: &str, item: &StoredItem, used: Option<&UsedUp>, who: &W
 			..Default::default()
 		}),
 		limit: used.map(|used| used.limit.reason),
+		approvable_on_page: None,
 		run_ended: false,
 	}
 }
@@ -2360,7 +2500,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if doc.item.step.is_some() {
 		boxed(|| cx.contract_worker(&doc, &party)).await?;
-	} else if doc.item.depth > 1 && !boxed(|| cx.independent_offer(&doc, &party)).await? {
+	} else if (doc.item.depth > 1 || doc.contract_offer) && !boxed(|| cx.independent_offer(&doc, &party)).await? {
 		return Err(refuse(ErrorCode::NotIndependent, "This part needs an independent worker."));
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;
@@ -2455,9 +2595,13 @@ async fn briefing(
 		None => None,
 	};
 	let mut related: Vec<ItemDoc> = cx.tx.find(Query::default().is("parent", doc.item.id.as_str())).await?;
+	let mut visible: BTreeSet<_> = related.iter().map(|child| child.item.id.clone()).collect();
 	for blocker in &doc.item.blocked_by {
 		related.push(cx.item(blocker).await?);
 	}
+	let blockers = doc.item.blocked_by.iter().cloned().collect();
+	visible.extend(cx.visible_among(who, blockers).await?);
+	let reviews = cx.reviews(who, &visible).await?;
 	let asks: Vec<AskDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let comments: Vec<CommentDoc> = cx.tx.find(by_item().newest(50)).await?;
 	let runs: Vec<RunDoc> = cx.tx.find(by_item()).await?;
@@ -2476,15 +2620,20 @@ async fn briefing(
 	peers.retain(|peer| peer.item.id != doc.item.id);
 	let peers = peers.into_iter().map(|d| d.item.bare());
 	let (skills, agent_resources) = agent.map(|a| (a.skills, a.resources)).unwrap_or_default();
+	let continuation = doc.continuations.get(party_id(&run.holder)).cloned();
+	let mut work_item = cx.shown(who, doc).await?;
+	if work_item.step.is_some() {
+		boxed(|| cx.brief_step(&mut work_item, &run)).await?;
+	}
 	Ok(Briefing {
-		continuation: doc.continuations.get(party_id(&run.holder)).cloned(),
+		continuation,
 		run,
-		work_item: cx.shown(who, doc).await?,
+		work_item,
 		department,
 		inherited_resources,
 		skills,
 		agent_resources,
-		related: results_of(related),
+		related: results_of(related, &reviews),
 		asks: asks.into_iter().map(|d| d.ask).collect(),
 		comments: comments.into_iter().map(|d| d.comment).collect(),
 		guidance,
@@ -2495,10 +2644,11 @@ async fn briefing(
 
 /// The results as a briefing shows them. When all together are too large, the oldest are left out. Every `summary`
 /// goes before any `output`, because the agent reads those.
-fn results_of(related: Vec<ItemDoc>) -> Vec<RelatedResult> {
+fn results_of(related: Vec<ItemDoc>, reviews: &BTreeMap<WorkItemId, Vec<ItemReview>>) -> Vec<RelatedResult> {
 	let related = related.into_iter().map(|d| d.item.bare()).map(|item| {
 		let result = RelatedResult {
 			closed: item.is_over(),
+			reviews: reviews.get(&item.id).cloned(),
 			work_item_id: item.id,
 			key: item.key,
 			title: item.title,

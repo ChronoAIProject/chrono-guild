@@ -224,7 +224,7 @@ pub(super) fn check_graph(graph: &ContractGraph, orders: &[Order], answers: &[Ev
 fn same_source_same_module_and_two_real_runs() {
 	let (v, wasm) = built(example().unwrap());
 	assert_eq!(v.hash, "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb");
-	assert_eq!(digest(&wasm), "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7");
+	assert_eq!(digest(&wasm), "991180af3a3f131f81f7d395e75f3f47e48ab7ce94274cbc6c41bb274a0da89e");
 	let logic = v.build.as_ref().unwrap().logic_sha256.as_ref().unwrap();
 	assert_eq!(logic.len(), 64);
 	let edited = changed(&format!("{RUST}\n// author note\n"));
@@ -245,7 +245,9 @@ fn same_source_same_module_and_two_real_runs() {
 	invalid.roles[1].never.push("reader".into());
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
-	let err = examples::examples(&invalid, &v.hash, &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&invalid, &v.hash, &engine, &module) else {
+		panic!("expected example refusal")
+	};
 	assert!(err.text.contains("example answer"), "{err:?}");
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
 	assert_eq!(v.examples.len(), 2);
@@ -269,6 +271,102 @@ fn changed(source: &str) -> Artifact {
 	build(dir.path()).unwrap()
 }
 
+fn rejects_wrong_start_order(name: &str, outline: &str, rust: &str) {
+	let dir = source_dir(outline, &rust.replacen("step: Step(1)", "step: Step(2)", 1));
+	let artifact = build(dir.path()).unwrap();
+	let v = artifact.version;
+	assert_eq!(v.state, VersionState::Refused, "{name}");
+	assert!(!v.proven && v.build.is_none() && artifact.module.is_none(), "{name}");
+	let p = &v.problems[0];
+	let line = rust.lines().position(|s| s.contains("ensures initial(n, out)")).unwrap() + 1;
+	assert_eq!((p.file.as_str(), p.line as usize), (PROGRAM, line), "{name}: {p:?}");
+	assert!(p.text.contains("postcondition not satisfied"), "{name}: {p:?}");
+	println!("{name} rejected step 2 at the start postcondition on line {line}");
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_point_to_model_functions() {
+	let reviewed = include_str!("../../../contracts/builder/tests/reviewed-basic/contract.rs");
+	let outline = include_str!("../../../contracts/builder/tests/reviewed-basic/outline.json");
+	let private = |rust: &str| rust.replace("pub open spec fn initial", "open spec fn initial");
+	let cases = [
+		(JSON, private(RUST)),
+		(JSON, RUST.replace("pub open spec fn reacts", "open spec fn reacts")),
+		(JSON, RUST.replace("initial(n: Needs,", "initial(").replace("initial(n, out)", "initial(out)")),
+		(outline, private(reviewed)),
+	];
+	let places = cases.map(|(outline, rust)| {
+		let dir = source_dir(outline, &rust);
+		let p = build(dir.path()).unwrap().version.problems.remove(0);
+		(p.file, p.line)
+	});
+	assert_eq!(places, [10, 14, 10, 19].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_skip_commented_functions() {
+	let places = [("start", "initial(n, out)"), ("next", "reacts(n, s, e, out)")].map(|(name, post)| {
+		let rust = RUST.replace(&format!("ensures {post}"), "ensures true");
+		let source = format!("/*\npub fn {name}(s: Old) {{}}\n*/\n{rust}");
+		let p = changed(&source).version.problems.remove(0);
+		assert!(p.text.contains("postcondition"), "{p:?}");
+		(p.file, p.line)
+	});
+	assert_eq!(places, [30, 39].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn generated_errors_prefer_a_live_promise_then_its_lemma() {
+	let rust = RUST.replace("ensures claim_outline(model(), ids(), r, i)", "ensures true");
+	let places = ["", "/* /* nested */\n// promise outline\n*/\n", "// /*\n// promise outline\n"].map(|prefix| {
+		let p = changed(&format!("{prefix}{rust}")).version.problems.remove(0);
+		assert!(p.text.contains("Promise outline"), "{p:?}");
+		(p.file, p.line)
+	});
+	assert_eq!(places, [83, 86, 2].map(|line| (PROGRAM.to_owned(), line)));
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn commented_promises_cannot_claim_an_author_rule() {
+	let rust = RUST.replace(
+		"// promise one_order The first turn issues one order.",
+		"/*\n/* nested */\n// promise one_order A hidden claim.\n*/\n// /*\n// promise visible A live claim.",
+	);
+	let (v, _) = built(changed(&rust));
+	assert_eq!(v.promises.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["outline", "visible"]);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn wrong_start_order_in_examples_and_built_ins() {
+	for name in [
+		"builder/tests/small",
+		"builder/tests/confirm",
+		"builder/tests/reviewed-basic",
+		"built-in/write-a-text",
+		"built-in/chrono-harness-engineering",
+		"built-in/chrono-harness-engineering-v2",
+	] {
+		let dir = Path::new(CONTRACTS).join(name);
+		let outline = fs::read_to_string(dir.join(source::OUTLINE)).unwrap();
+		let rust = fs::read_to_string(dir.join(PROGRAM)).unwrap();
+		rejects_wrong_start_order(name, &outline, &rust);
+	}
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn wrong_start_order_in_both_phase_sets() {
+	for code in [false, true] {
+		let (outline, rust) = phases(code);
+		rejects_wrong_start_order(if code { "code" } else { "text" }, &outline, &rust);
+	}
+}
+
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn false_promise_fails_in_verus_and_has_no_module() {
@@ -278,6 +376,7 @@ fn false_promise_fails_in_verus_and_has_no_module() {
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(!v.proven && !v.promises[0].proven);
 	assert!(artifact.module.is_none() && v.build.is_none());
+	assert!(v.promises.iter().all(|p| serde_json::json!(p).get("reason").is_none()));
 	let p = &v.problems[0];
 	assert!(p.text.contains("postcondition"), "{p:?}");
 	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 20, 13));
@@ -299,16 +398,23 @@ fn weaker_entry_promise_cannot_certify_the_model() {
 	let v = changed(&RUST.replace("ensures initial(n, out)", "ensures true")).version;
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
-	assert_eq!(v.problems[0].file, "outline.rs");
+	let p = &v.problems[0];
+	assert_eq!((p.file.as_str(), p.line), (PROGRAM, 27), "{p:?}");
 }
 
 #[test]
 #[ignore = "requires the pinned Verus release and wasm32"]
 fn only_a_matching_checked_proof_counts() {
-	let (v, _) = built(changed(&format!("// promise absent A second claim\n{RUST}")));
+	let (v, _) = built(changed(&format!("// promise absent A second claim\n// promise frontier\n{RUST}")));
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven && !v.promises[2].proven);
+	let claims = serde_json::json!(v.promises);
+	assert!(claims[0].get("reason").is_none());
+	assert_eq!(claims[1]["reason"], "no_proof");
+	assert_eq!(claims[2]["reason"], "no_proof");
+	assert_eq!(claims[3]["reason"], "author_rule");
 	let (v, _) = built(changed(&RUST.replace("// promise ", "// ")));
 	assert!(v.proven && v.promises.len() == 1 && v.promises[0].id == "outline");
+	assert!(serde_json::json!(v.promises[0]).get("reason").is_none());
 }
 
 #[test]
@@ -421,9 +527,18 @@ fn examples_check_state_and_step_limits() {
 		(r#""steps":3"#, r#""steps":2"#, "step limit"),
 	] {
 		let o = outline::parse(&JSON.replace(from, to)).unwrap();
-		let err = examples::examples(&o, &v.hash, &engine, &module).unwrap_err();
+		let Err(BuildError::Refused(err)) = examples::examples(&o, &v.hash, &engine, &module) else {
+			panic!("expected example refusal")
+		};
 		assert!(err.text.contains(expected), "{err:?}");
 	}
+}
+
+#[test]
+fn engine_host_memory_is_a_tool_fault() {
+	use program_engine::Error;
+	assert!(matches!(engine_error("load", Error::Memory), BuildError::Refused(_)));
+	assert!(matches!(engine_error("load", Error::HostMemory), BuildError::Tool(_)));
 }
 
 #[test]
@@ -455,7 +570,9 @@ fn example_reports_the_cost_of_an_over_budget_call() {
 	let run = engine.call(&module, Export::Start, &input, Limits::CONTRACT).unwrap();
 	assert_eq!(guild_contract_kit::FUEL_PER_CALL, 25_000_000);
 	assert!(run.steps > guild_contract_kit::FUEL_PER_CALL);
-	let err = examples::examples(&outline::parse(JSON).unwrap(), "", &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&outline::parse(JSON).unwrap(), "", &engine, &module) else {
+		panic!("expected example refusal")
+	};
 	assert!(
 		err.text.contains("all_good") && err.text.contains(&run.steps.to_string()) && err.text.contains("25000000"),
 		"{err:?}"
@@ -624,7 +741,7 @@ fn both_phase_sets_prove_the_library_start_order() {
 		if code {
 			assert_eq!(v.promises[1].text, sentence("start_order").unwrap());
 		} else {
-			assert!(v.promises[1].text.contains("a first draft exactly once"));
+			assert!(v.promises[1].text.contains("the first result exactly once"));
 		}
 		assert_eq!(v.examples[0].graph.nodes.len(), if code { 4 } else { 3 });
 	}
@@ -638,23 +755,58 @@ fn empty_lemma_leaves_the_library_promise_unproven() {
 	let dir = source_dir(&outline, &rust);
 	let (v, _) = built(build(dir.path()).unwrap());
 	assert!(!v.proven && v.promises[0].proven && !v.promises[1].proven);
+	assert_eq!(serde_json::json!(v.promises[1])["reason"], "no_proof");
 }
 
-#[test]
-#[ignore = "requires the pinned Verus release and wasm32"]
-fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
+fn weakened_start_order() -> Source {
 	let (outline, rust) = phases(false);
 	let rust = rust
 		.replacen("&&& a.len() == 1", "&&& a.len() <= 1", 1)
 		.replacen("let a = t.orders@;", "if stopped_turn(t) { true } else { let a = t.orders@;", 1)
 		.replacen("after@.len() == 0", "a.len() == 1 && after@.len() == 0 }", 1)
 		.replace("ensures claim_start_order(model(), ids(), r, i),", "ensures r.t[0].orders@.len() <= 1,");
-	let dir = source_dir(&outline, &rust);
-	let v = build(dir.path()).unwrap().version;
+	Source { outline, rust }
+}
+
+fn assert_failed_start_order(v: &ContractVersion, line: u32) {
 	assert_eq!(v.state, VersionState::Refused);
 	assert!(!v.proven && !v.promises[0].proven);
-	assert_eq!(v.problems[0].file, "outline.rs");
-	assert!(v.problems[0].text.contains("postcondition"), "{:?}", v.problems);
+	let p = &v.problems[0];
+	assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, line, 1), "{p:?}");
+	assert!(p.text.contains("start_order"), "{p:?}");
+	assert!(p.text.contains("postcondition"), "{p:?}");
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn a_weaker_model_and_lemma_do_not_prove_the_library_claim() {
+	let source = weakened_start_order();
+	let dir = source_dir(&source.outline, &source.rust);
+	assert_failed_start_order(&build(dir.path()).unwrap().version, 7);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn failed_promise_after_a_byte_order_mark() {
+	let mut source = weakened_start_order();
+	source.rust = source.rust.replace("// promise start_order", "/*\n// promise start_order\n*/");
+	source.rust.insert_str(0, "\u{feff}// promise start_order\n");
+	let dir = source_dir(&source.outline, &source.rust);
+	let v = build(dir.path()).unwrap().version;
+	assert_eq!(v.source.as_ref(), Some(&source));
+	assert_eq!(v.hash, source_hash(&source));
+	source.rust.remove(0);
+	assert_ne!(v.hash, source_hash(&source));
+	assert_failed_start_order(&v, 1);
+}
+
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn failed_promise_with_a_trailing_no_break_space() {
+	let mut source = weakened_start_order();
+	source.rust = source.rust.replace("// promise start_order", "// promise start_order\u{a0}");
+	let dir = source_dir(&source.outline, &source.rust);
+	assert_failed_start_order(&build(dir.path()).unwrap().version, 7);
 }
 
 #[test]
@@ -687,18 +839,51 @@ fn narrow_types_proof_options_and_blocks() {
 }
 
 #[test]
-fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn supplier_invoice_proves_all_ten_promises_with_the_text_program() {
+	let dir = source_dir(
+		include_str!("../../../contracts/examples/supplier-invoice/outline.json"),
+		include_str!("../../../contracts/built-in/write-a-text/contract.rs"),
+	);
+	let (v, _) = built(build(dir.path()).unwrap());
+	assert!(v.proven && v.promises.len() == 10);
+	for p in v.promises {
+		assert!(p.proven && serde_json::json!(p).get("reason").is_none());
+		for word in ["draft", "writer", "reader"] {
+			assert!(!p.text.to_lowercase().contains(word), "{p:?}");
+		}
+	}
+}
+
+#[test]
+fn planning_without_merging_describes_the_three_library_rules() {
+	let (json, _) = phases(true);
+	let o = outline::parse(&json.replace("Merging", "Finishing")).unwrap();
+	let mut claims = promises("// promise start_order\n// promise frontier\n// promise progress").unwrap();
+	outline::ids(&o, &mut claims).unwrap();
+	let sentences = claims[1..].iter().map(|p| p.text.as_str()).collect::<Vec<_>>();
+	assert_eq!(
+		sentences,
+		[
+			"The run orders a plan exactly once, alone on the first turn. It orders the first result if and only if the plan succeeds, alone on the next turn and based solely on that plan.",
+			"Until the run ends, a step awaits an answer. Afterward nothing is open and no new step starts.",
+			"Each answer brings the run closer to its end. There are at most 19 answers and 20 orders, including the final order.",
+		]
+	);
+}
+
+#[test]
+fn workflows_without_a_merge_use_neutral_sentences_and_keep_the_release_label() {
 	let (json, _) = phases(false);
 	let mut text = outline::parse(&json).unwrap();
 	let mut claims =
 		promises("// promise start_order\n// promise person_said_yes\n// promise note My own words.").unwrap();
 	outline::ids(&text, &mut claims).unwrap();
-	assert!(claims[0].text.contains("Every change of phase follows the outline, even on the final turn."));
-	assert_eq!(claims[1].text, "The run asks for a first draft exactly once, at the start.");
-	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("draft"));
+	assert_eq!(claims[0].text, sentence("outline").unwrap());
+	assert_eq!(claims[1].text, "The run asks for the first result exactly once, at the start.");
+	assert!(claims[2].text.contains("“Yes”") && claims[2].text.contains("result"));
 	assert_eq!(claims[3].text, "My own words.");
 
-	// A check disqualifies an outline even without a merge.
 	let mut check = text.steps[0].clone();
 	check.kind = guild_contract::contracts::StepKind::Check;
 	check.role = None;
@@ -707,7 +892,7 @@ fn draft_sentences_follow_the_steps_and_keep_the_release_label() {
 	text.steps.push(check);
 	let mut ordinary = promises("// promise start_order").unwrap();
 	outline::ids(&text, &mut ordinary).unwrap();
-	assert_eq!(ordinary[1].text, sentence("start_order").unwrap());
+	assert_eq!(ordinary[1].text, claims[1].text);
 }
 
 #[test]
@@ -778,11 +963,12 @@ fn the_kit_checks_concrete_histories() {
 		("trace.rs", TRACE),
 		("wire.rs", WIRE),
 		("validate.rs", VALIDATE),
+		("reviewed.rs", REVIEWED),
 		("claims.rs", include_str!("../../guild-contract-kit/tests/proofs/claims.rs")),
 	] {
 		fs::write(root.join(file), text).unwrap();
 	}
-	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default()).unwrap();
+	tools::Tools::installed().unwrap().prove(root, &syntax::Functions::default(), None).unwrap();
 }
 
 #[test]
@@ -918,7 +1104,10 @@ fn false_inputs_exercise_unlisted_transitions_without_storing_a_graph() {
 	// Bypass the proof to exercise the example host's own transition check.
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
-	let err = examples::examples(&outline::parse(&json).unwrap(), &v.hash, &engine, &module).unwrap_err();
+	let Err(BuildError::Refused(err)) = examples::examples(&outline::parse(&json).unwrap(), &v.hash, &engine, &module)
+	else {
+		panic!("expected example refusal")
+	};
 	assert!(err.text.contains("draft false") && err.text.contains("changed state"), "{err:?}");
 	assert_eq!(v.examples.len(), 2);
 	assert!(v.examples.iter().all(|e| e.needs["draft"] == true));
@@ -933,7 +1122,8 @@ fn a_missing_outline_lemma_still_generates_a_proof_obligation() {
 	assert_eq!(v.state, VersionState::Refused);
 	assert_eq!(v.promises[0].id, "outline");
 	assert!(!v.promises[0].proven);
-	assert_eq!(v.problems[0].file, "outline.rs");
+	assert_eq!(v.problems[0].file, source::OUTLINE);
+	assert!(v.problems[0].text.contains("outline"));
 	assert!(v.problems[0].text.contains("postcondition"));
 }
 

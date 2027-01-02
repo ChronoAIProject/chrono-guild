@@ -220,42 +220,42 @@
   "promises": [
     {
       "id": "outline",
-      "text": "Every change of phase follows the outline, even on the final turn. Each step is allowed at that point, goes to the named role and refers only to earlier answers.",
+      "text": "After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.",
       "proven": true
     },
     {
       "id": "start_order",
-      "text": "The run asks for a first draft exactly once, at the start.",
+      "text": "The run asks for the first result exactly once, at the start.",
       "proven": true
     },
     {
       "id": "fresh_gate",
-      "text": "Every finished draft gets its own review. Earlier approvals do not carry over.",
+      "text": "Every completed result or revision gets its own review. Earlier approvals do not carry over.",
       "proven": true
     },
     {
       "id": "repairs",
-      "text": "Each revision request links to the draft and its review outcome. The writer can revise twice.",
+      "text": "Each revision links the result and its unsuccessful review. The run allows at most two revisions.",
       "proven": true
     },
     {
       "id": "on_red",
-      "text": "If the reader approves, the draft goes to the approver. Otherwise the run requests a revision or, if none remain, asks a person what to do. A refusal or any answer to that last question ends the run without a result.",
+      "text": "A positive review requests a vote. A negative or failed review requests a revision or, if none remain, asks a person what to do. A refused or failed vote or any answer to that last question ends the run without a result.",
       "proven": true
     },
     {
       "id": "independent_reviews",
-      "text": "A successful run needs approval from a reader who did not write or revise any draft.",
+      "text": "A successful run needs approval from a reviewer who did not produce or revise any result.",
       "proven": true
     },
     {
       "id": "person_said_yes",
-      "text": "The last answer before the run returns a draft is a person choosing “Approve” for that draft.",
+      "text": "The last answer before the run returns a result is a person choosing “Approve” for that result.",
       "proven": true
     },
     {
       "id": "right_result",
-      "text": "A successful run returns the latest draft.",
+      "text": "A successful run returns the latest completed result.",
       "proven": true
     },
     {
@@ -272,15 +272,15 @@
   "proven": true,
   "build": {
     "source_sha256": "2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb",
-    "logic_sha256": "76e918c09b9a3810fbeab305eb15fe9d63bf3e6cd36c111c5c11b9ad118bd2ce",
-    "module_sha256": "2b7a1134a8d04dd6f12d06567d61b6eef8220b8e14185a71048a34b15bb0dd6e",
+    "logic_sha256": "e8af05a1c3dd4d06c6ab2c17874f518086c8e93db4f1203ed8e3cccf54bd65b5",
+    "module_sha256": "e2b09c7ca8ca4aab40908a9d8995032048a3796ef6f44451d3015d27579eeb96",
     "compiler": "rustc 1.100.1",
     "verus": "0.2026.12.20.7c69201",
-    "library": "0.1.0+20cce2d6b4fda3dbfa9706437d7075c96ede2512815ae178075b2ddffdcaf0dd",
+    "library": "0.1.0+7ad2f44872044204297d98200ff4292290bb70b6dc139ff49e5fff0f1dcb5e30",
     "built_by": {
       "type": "system"
     },
-    "built_at": "2026-12-31T17:18:26.227965Z"
+    "built_at": "2027-01-02T03:16:12.526512Z"
   },
   "examples": [
     {
@@ -571,5 +571,5 @@
   "published_by": {
     "type": "system"
   },
-  "published_at": "2026-12-31T17:18:20.711405Z"
+  "published_at": "2027-01-02T03:16:06.376888Z"
 }

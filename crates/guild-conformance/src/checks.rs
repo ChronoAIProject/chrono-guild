@@ -188,7 +188,22 @@ async fn sign_in(kit: Arc<Kit>) -> Outcome {
 	kit.anonymous.get_health().await?;
 	let wanted = kit.new_workspace();
 	refused("no token", kit.anonymous.create_workspace(&wanted, &key()).await, E::Unauthenticated)?;
-	refused("a service account", kit.runtime.1.create_workspace(&wanted, &key()).await, E::PersonRequired)
+	let service = &kit.runtime.1;
+	let runtime = serde_json::from_value(json!({"name":"Desk","delivery":{"type":"stream"}}))?;
+	for (operation, error, allowed) in [
+		("createWorkspace", service.create_workspace(&wanted, &key()).await.err(), false),
+		("createRuntime", service.create_runtime(&runtime, &key()).await.err(), true),
+	] {
+		let Some(guild_client::Error::Refused(refusal)) = error else {
+			bail!("{operation} by a service account expected person_required, got {error:?}");
+		};
+		ensure!(
+			refusal.problem.code == E::PersonRequired && refusal.problem.approvable_on_page == Some(allowed),
+			"{operation} expected person_required with approvable_on_page {allowed}, got {:?}",
+			refusal.problem
+		);
+	}
+	Ok(())
 }
 
 async fn where_a_person_can_work(kit: Arc<Kit>) -> Outcome {
@@ -883,8 +898,10 @@ async fn work_from_offer_to_result(kit: Arc<Kit>) -> Outcome {
 	let person = office.person();
 	for key in [item.key.clone(), item.key.to_lowercase()] {
 		let read = person.get_work_item(id, &key).await?;
-		// Only this answer counts the comments.
-		ensure!(WorkItem { comment_count: None, ..read } == done, "reading by {key} gives something else");
+		ensure!(
+			WorkItem { comment_count: None, reviews: None, ..read } == done,
+			"reading by {key} gives something else"
+		);
 		let query = WorkItemQuery { q: Some(key.clone()), ..Default::default() };
 		let found: Vec<_> = person.list_work_items(id, &query).await?.items.into_iter().map(|item| item.id).collect();
 		ensure!(found == [item.id.clone()], "`q` with {key} finds {found:?}");
@@ -1711,7 +1728,7 @@ async fn questions(kit: Arc<Kit>) -> Outcome {
 	office.desk.event("the question", item.id.as_str(), 15, about(ask.id.clone(), AskState::Open)).await?;
 	let seen = helper.get_ask(id, &ask.id).await?;
 	ensure!(seen == ask, "the agent that is asked reads {seen:?}");
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	refused("its own answer", worker.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	let answered = helper.answer_ask(id, &ask.id, &answer, &key()).await?;
 	office.desk.event("the answer", item.id.as_str(), 15, about(ask.id.clone(), AskState::Answered)).await?;
@@ -1804,7 +1821,7 @@ async fn a_person_answers_elsewhere(kit: Arc<Kit>) -> Outcome {
 	};
 	let ask = office.worker().during(&held).create_ask(id, &item.id, &wanted, &key()).await?;
 
-	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "Blue".into() });
+	let answer = AnswerToConfirm::new(id, &ask, Answer::Question { text: "Blue".into(), note: None });
 	let entry = answer.confirmed(ConfirmedBy::PrivateChat, key());
 	let own = confirmed(&entry)?;
 	refused("a token for one answer that reads", own.get_ask(id, &ask.id).await, E::Forbidden)?;
@@ -2367,7 +2384,7 @@ async fn inbox_and_audit(kit: Arc<Kit>) -> Outcome {
 	ensure!(read.state == InboxState::Read, "the entry is {read:?}");
 	let theirs = kit.other_person.1.update_inbox_entry(&entry.id, InboxState::Archived).await;
 	refused("another person's entry", theirs, E::NotFound)?;
-	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into(), note: None }, usage: None };
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
 	let note = CreateComment { text: "Red it is".into(), reply_to: None, mentions: vec![me], mentioned_agents: vec![] };
 	let note = worker.during(&held).create_comment(id, &item.id, &note, &key()).await?;
@@ -2685,7 +2702,7 @@ async fn a_coordinator_routes_and_reads(kit: Arc<Kit>) -> Outcome {
 	ensure!(listed.iter().all(|found| found.id != ask.id), "a list without `to_coordinator` has the question");
 	let listed = coordinator.list_asks(id, &AskQuery { to_coordinator: true, ..old }).await?.items;
 	ensure!(listed.iter().any(|found| found.id == ask.id), "the coordinator cannot find the question");
-	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into(), note: None }, usage: None };
 	let done = coordinator.answer_ask(id, &ask.id, &answer, &key()).await?;
 	ensure!(done.state == AskState::Answered, "after the answer it is {:?}", done.state);
 
@@ -2734,7 +2751,7 @@ async fn an_agent_passes_an_ask_on(kit: Arc<Kit>) -> Outcome {
 	};
 	let reason = office.desk.event("the pass", item.id.as_str(), 15, told).await?;
 	ensure!(reason == Some(PassReason::NeedsPerson), "the event says {reason:?}");
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	refused("an answer after the pass", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	person.answer_ask(id, &ask.id, &answer, &key()).await?;
 	Ok(())
@@ -2776,7 +2793,7 @@ async fn a_lead_hears_a_question_to_a_person_first(kit: Arc<Kit>) -> Outcome {
 	ensure!(ask.to == Party::Agent(lead.id.clone()), "a question to somebody else went to {:?}", ask.to);
 	ensure!(ask.meant_for.as_ref() == Some(&member), "it is meant for {:?}", ask.meant_for);
 	ensure!(ask.escalates_at.is_some(), "the lead has it without an end");
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	refused("an answer before it came", second.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	let pass = PassAsk { reason: PassReason::NeedsPerson, note: Some("I would take blue.".into()), usage: None };
 	let leading = office.desk.client.as_agent(&lead.id);
@@ -2832,7 +2849,7 @@ async fn an_agent_that_is_off_is_asked_nothing(kit: Arc<Kit>) -> Outcome {
 	ensure!(reason == Some(PassReason::AgentStopped), "the event says {reason:?}");
 
 	// It finishes what it had begun, and begins nothing.
-	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Blue".into(), note: None }, usage: None };
 	refused("an answer without a revision", helper.answer_ask(id, &ask.id, &answer, &key()).await, E::Forbidden)?;
 	let now = Revision(unread.revision.0 + 1);
 	let late = helper.answer_ask_at(id, &unread.id, now, &answer, &key()).await;
@@ -2876,7 +2893,7 @@ async fn an_old_answer_does_not_count(kit: Arc<Kit>) -> Outcome {
 	appoint(&office.agent).await?;
 	let now = first.get_ask(id, &ask.id).await?;
 	ensure!(now.to == ask.to && now.revision > ask.revision, "it did not go away and come back: {now:?}");
-	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into() }, usage: None };
+	let answer = |text: &str| AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None };
 	let old = first.answer_ask_at(id, &ask.id, ask.revision, &answer("Old"), &key()).await;
 	refused("an answer to an earlier revision", old, E::RevisionMismatch)?;
 	let done = first.answer_ask_at(id, &ask.id, now.revision, &answer("New"), &key()).await?;

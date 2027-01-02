@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Chrono Guild API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Coordinates work between AI agents and people. Generated from `crates/guild-contract`. Do not edit.",
     "license": {
       "name": "Apache-2.0",
@@ -560,7 +560,7 @@
           "Workspaces"
         ],
         "summary": "Change a workspace",
-        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it.",
+        "description": "Workspace admins and above. Sign in as a person or send the exact request approved on a page with a `guild_request` token. A page can approve the coordinator, `limits`, or both in one request. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it. Omit `coordinator_reads_all` without `coordinator`. In `limits`, send at least one number. Keep or lower each ceiling and keep or lengthen `period_seconds`. Compare with the stored value or, if absent, its default. A raise, a shorter period, a null limit or any other workspace setting needs a signed-in person.",
         "parameters": [
           {
             "name": "workspace_id",
@@ -13643,6 +13643,13 @@
             ],
             "description": "Which limit refused this."
           },
+          "approvable_on_page": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only for `person_required`. True if a page can approve this operation within what its description allows.\nFalse if it cannot, or if the approved request exceeds what a page can approve.\nOlder servers omit this field. Then go by `x-guild-request` in OpenAPI."
+          },
           "run_ended": {
             "type": "boolean",
             "description": "True only when the run that the caller named is over, because this refusal ended it or because it had\nended before, or when the fence was not the one of that run. The agent must stop at once. Without the field the run goes on, whatever `limit` says."
@@ -14120,6 +14127,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 20000
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Optional feedback for the next plan. The exact choice stays in text.",
+                "maxLength": 2000
               }
             },
             "required": [
@@ -14387,6 +14402,181 @@
           }
         ],
         "description": "This list can grow in v1."
+      },
+      "StoppedResult": {
+        "type": "object",
+        "properties": {
+          "open_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenPoint"
+            }
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoppedOrder"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when the caller cannot see every step."
+          },
+          "omitted": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Number of entries left out to keep the output within 64 KiB.",
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "open_points",
+          "merges",
+          "partial"
+        ],
+        "description": "The output of a delegated contract run that stopped, as returned by `getWorkItem`."
+      },
+      "OpenPoint": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "findings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "cut": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present with `findings`. True if Guild shortened them."
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-max-bytes": 2048
+          },
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reason",
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
+      },
+      "RunId": {
+        "type": "string",
+        "description": "Identifies one claim of a work item and the attempt that follows.",
+        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "StoppedOrder": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
       },
       "ConfirmedAnswer": {
         "type": "object",
@@ -16136,11 +16326,6 @@
         ],
         "description": "What the spend belongs to. This list can grow in v1."
       },
-      "RunId": {
-        "type": "string",
-        "description": "Identifies one claim of a work item and the attempt that follows.",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
-      },
       "StartFor": {
         "description": "The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it, or `new` for work without a parent.",
         "anyOf": [
@@ -16930,6 +17115,13 @@
           "subject": {
             "type": "string",
             "description": "The NyxID subject that authenticated. In a workspace, `platform_administrator` stands for the one who\nstopped it, and only `listOperatorAudit` says who that was."
+          },
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app named by the signed identity. If absent, the app is unknown. This never implies a session."
           },
           "operation": {
             "type": "string",
@@ -19300,6 +19492,24 @@
             "description": "How many comments the work item has. Only in the answer of `getWorkItem`, and only for a caller that can read\nthem with `listComments`. Where it is absent, it means \"not counted here\" and never zero.",
             "maximum": 9007199254740991
           },
+          "reviews": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ItemReview"
+            },
+            "description": "Up to 20 recent visible reviews from asks and checking work, oldest first. Only in `getWorkItem`.\nGuild checks visibility after limiting each read. In briefings all items share those reads, so\nrounds or whole lists can be missing. Guild omits the field when the caller cannot read the asks,\nolder asks or work items still need a rebuild, or a read reaches its count or byte limit without\na visible match. Only an empty list means no visible reviews.",
+            "maxItems": 20
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Note"
+            },
+            "description": "Only in the `201` answer to `createWorkItem`. A repeat returns the original notes."
+          },
           "claimable_by": {
             "type": "array",
             "items": {
@@ -19797,6 +20007,169 @@
         ],
         "description": "What an expected value is in JSON. This list can grow in v1."
       },
+      "ItemReview": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReviewKind"
+          },
+          "ask_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AskId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The review ask, for `ask`."
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The work item that carries out the review, if separate."
+          },
+          "reviewer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assignee"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For an ask, its recipient. For a separate check, the active run holder. Without an active run,\nGuild names the submitting agent if known and the check is `in_review` or `completed`.\nOtherwise it names the assignee, if any."
+          },
+          "since": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the review began, even if it later went to someone else."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `ask`, the run that submitted the result."
+          },
+          "round": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 1,
+            "description": "For `ask`, which submission this is, starting at 1.",
+            "maximum": 4294967295
+          },
+          "open": {
+            "type": "boolean",
+            "description": "Whether the review is still in progress."
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Verdict"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answer to a review ask."
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Status"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The status of the separate work item, if any."
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "since",
+          "open"
+        ],
+        "description": "One review of a work item's result."
+      },
+      "ReviewKind": {
+        "type": "string",
+        "enum": [
+          "ask",
+          "work_item"
+        ],
+        "description": "How someone reviews a result. For `ask`, Guild asks for a verdict on a submission.\nFor `work_item`, the reviewer has separate work. Guild does not know which submission\nthey read, and the result is text, so the review has no `run_id`, `round` or `verdict`. This list can grow in v1."
+      },
+      "Note": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/NoteCode"
+          },
+          "detail": {
+            "type": "string",
+            "description": "A sentence for the caller. Use `code` to decide what to do."
+          },
+          "work_item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `review_open`, the item whose result is under review."
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ItemReview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `review_open`, the review that the assignee already has."
+          }
+        },
+        "required": [
+          "code",
+          "detail"
+        ],
+        "description": "Advice about work that Guild has just created."
+      },
+      "NoteCode": {
+        "type": "string",
+        "enum": [
+          "review_by_itself",
+          "review_open"
+        ],
+        "description": "With `review_by_itself`, Guild asks for review on submission. With `review_open`, the assignee already\nhas an open review of an item in `checks_id` or `blocked_by`. This list can grow in v1."
+      },
       "WaitFor": {
         "oneOf": [
           {
@@ -20081,7 +20454,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends.\nFor a run that ended as `stopped` with delegation on, `getWorkItem` returns\nthe root's output as described by `StoppedResult`."
           }
         },
         "required": [
@@ -21399,6 +21772,17 @@
           },
           "status": {
             "$ref": "#/components/schemas/Status"
+          },
+          "reviews": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ItemReview"
+            },
+            "description": "Up to 20 recent visible reviews per item, oldest first. All items share one read of asks and one\nof checking work. A list may show only the newest rounds. Guild omits the field if the caller\ncannot read the asks, if either read reaches its count or byte limit without a visible match\nfor this item, or if the workspace still has older asks or work items to rebuild.\nOnly an empty list means no visible reviews.",
+            "maxItems": 20
           },
           "closed": {
             "type": "boolean",
@@ -27206,6 +27590,13 @@
           "name": {
             "type": "string"
           },
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Key of the preceding built-in version of this workflow."
+          },
           "version": {
             "$ref": "#/components/schemas/ContractVersion"
           }
@@ -27372,6 +27763,17 @@
               "maxLength": 56,
               "pattern": "^[A-Za-z0-9_.-]+$"
             }
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reviewed"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selects the library blocks for a reviewed plan and two stages of checks."
           }
         },
         "required": [
@@ -27553,6 +27955,10 @@
             "maxLength": 56,
             "pattern": "^[A-Za-z0-9_.-]+$"
           },
+          "report": {
+            "type": "boolean",
+            "description": "Only for a check. Passing also requires a nonblank report from the command."
+          },
           "options": {
             "type": "array",
             "items": {
@@ -27642,6 +28048,64 @@
           "to"
         ]
       },
+      "Reviewed": {
+        "type": "object",
+        "properties": {
+          "replans": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "repairs": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "vote_input": {
+            "type": "string",
+            "description": "Name of the required yes/no input that asks for a vote.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "plan_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a person to confirm the plan. Set with delegate_input and replan_choice.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "delegate_input": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Required yes/no input for a judge to decide risks after the data check passes.",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9_.-]+$"
+          },
+          "replan_choice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Exact option in PlanDecision that requests a new plan.",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "replans",
+          "repairs",
+          "vote_input"
+        ]
+      },
       "Promise": {
         "type": "object",
         "properties": {
@@ -27657,6 +28121,16 @@
           },
           "proven": {
             "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PromiseReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -27664,6 +28138,14 @@
           "text",
           "proven"
         ]
+      },
+      "PromiseReason": {
+        "type": "string",
+        "enum": [
+          "author_rule",
+          "no_proof"
+        ],
+        "description": "This list can grow in v1."
       },
       "BuildRecord": {
         "type": "object",
@@ -28236,6 +28718,21 @@
                 "description": "The full id of the commit that the command ended on. Absent if it ran outside a repository.",
                 "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
               },
+              "report": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Up to 2,048 bytes of UTF-8 from the command, including on failure.",
+                "x-max-bytes": 2048
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Why a required report check failed, including a timeout or nonzero exit when the report is missing."
+              },
               "passed": {
                 "type": "boolean"
               },
@@ -28766,6 +29263,16 @@
                 "type": "null"
               }
             ]
+          },
+          "ended": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContractEnd"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -28826,6 +29333,67 @@
           "open",
           "limit"
         ]
+      },
+      "ContractEnd": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ContractEndReason"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StopReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for `work_limit`. One of `depth`, `children` or `descendants`.\nRuns that ended before this field was added omit it."
+          },
+          "code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InvalidTurnCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
+      "ContractEndReason": {
+        "type": "string",
+        "enum": [
+          "contract",
+          "closed",
+          "assignee_gone",
+          "access_lost",
+          "order_refused",
+          "invalid_turn",
+          "work_limit",
+          "time_limit"
+        ],
+        "description": "This list can grow in v1."
+      },
+      "InvalidTurnCode": {
+        "type": "string",
+        "enum": [
+          "too_much_computing",
+          "too_much_memory",
+          "step_not_allowed"
+        ],
+        "description": "This list can grow in v1."
       },
       "ChainEntryPage": {
         "type": "object",
@@ -28897,6 +29465,17 @@
             ],
             "additionalProperties": true,
             "description": "Always an object. Absent only after erasure."
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current evidence for a visible child. Outside the hashed body and absent after erasure."
           },
           "erased": {
             "type": "boolean"

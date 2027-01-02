@@ -1,0 +1,11 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!contracts
+!LICENSE
+!scripts/verify.sh
+!scripts/check_proofs.py
+!scripts/test_script.rs
+!scripts/licenses.py
+!spec/contracts.md

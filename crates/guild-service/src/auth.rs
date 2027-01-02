@@ -43,6 +43,7 @@ impl Approved {
 #[derive(Clone, Debug)]
 pub struct Caller {
 	pub subject: String,
+	pub app: Option<String>,
 	pub name: Called,
 	/// The token came from a client that only people use, and NyxID confirmed it for this request.
 	pub person_present: bool,
@@ -78,6 +79,7 @@ impl Caller {
 		let subject = format!("agent-key/{}", key.id);
 		Self {
 			subject,
+			app: None,
 			name: Called::Nothing,
 			person_present: false,
 			operator: false,
@@ -260,6 +262,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 		let subject = assertion.ok_or_else(|| unauthenticated("No NyxID token was sent."))?;
 		return Ok(Caller {
 			subject: subject.to_owned(),
+			app: None,
 			name: Called::Nothing,
 			person_present: false,
 			operator: false,
@@ -309,6 +312,7 @@ fn development(headers: &HeaderMap) -> Result<Caller, Fault> {
 	}
 	Ok(Caller {
 		subject: subject.to_owned(),
+		app: None,
 		name: Called::by(name, jiff::Timestamp::now().as_millisecond()),
 		person_present,
 		operator: person_present || setup.is_some(),

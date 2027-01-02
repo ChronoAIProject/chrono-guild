@@ -31,7 +31,7 @@ A push to `main` that changes more than documentation publishes `main-<12 hex di
 
 **To release to production:**
 
-1. Choose a commit of `main` whose `staging sha256:…` job in Actions was successful. Keep that run available, because the release takes the image digest from it.
+1. Choose a commit of `main` whose whole `ci` run was successful, including its `staging sha256:…` job. Keep that run available, because the release takes the image digest from it.
 2. Push the tag `v` and the version in the `openapi.json` of that commit, such as `v1.0.0`. The service and the contract have [one number](../spec/versioning.md#one-version-number).
 3. Approve the `production` job of the Release workflow. It checks that the tag names this version. It checks the staging job and the image again, refuses a commit older than the one that runs, and then makes the same checks as staging.
 
@@ -121,6 +121,7 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_BOARD_FILES` | No | The folder with the built pages. The image sets it |
 | `GUILD_SEAL_TEXT` | For one step of an update | `true` lets Guild seal work, messages and names in a database from before it could. [Seal the text of work](#seal-the-text-of-work) has the steps |
 | `GUILD_CONTRACTS` | No | Off by default, including in the mock. Enable [contracts](../spec/contracts.md) only after every replica supports runs. Finish or cancel all runs before disabling contracts or rolling back |
+| `GUILD_REVIEWED_CONTRACTS` | No | Off by default, including in the mock. With `GUILD_CONTRACTS` on, upgrade every server and runner first, then set this to `true` on every server. This enables the [version 2 workflow](contracts/chrono-harness-engineering.md) and other outlines with `reviewed`. Turn it off again to hide them from the catalog and refuse new versions and starts. Keep contracts enabled until all such runs finish or are canceled. [Before rolling back](../CHANGELOG.md#120), restore earlier approvals or revoke them. |
 | `GUILD_WORK_STATS` | No | [Work reports](#work-reports) are off until you set this to `true`. The mock defaults to `true` |
 | `GUILD_MAX_REPLICAS` | No | The most replicas that ever run. The default is 3. A replica that loses Valkey allows its share of the rate limit |
 | `GUILD_ADDRESS_POSITION` | No | Where the address of a caller stands in `X-Forwarded-For`, counted from the end. Without it, Guild does not limit [wrong agent keys and wrong sign-ins on the web board](#limits) |
@@ -518,3 +519,166 @@ Whoever destroys the key destroys the text of all work, also in every backup.
 1. `/readyz` answers with the `status` `ready` on each replica, and its `version` is the one that you installed. `degraded` means that Valkey or NyxID does not answer.
 2. A person signs in through a client from `GUILD_NYXID_PEOPLE_CLIENTS` and creates a workspace.
 3. If `/readyz` stays at 503 and the log says that NyxID refuses Guild's own client, check the id and secret of the confidential client. If Guild is ready and refuses every token with `unauthenticated`, check the issuer and the audience. The log says `wrong issuer` or `wrong audience`, and then a [name of NyxID](#the-name-of-nyxid-in-its-tokens) is missing.
+
+## Workflow builder
+
+Guild does not contact this service yet. Deploy it separately to try
+[closed builds](decisions/0017-builder.md). One copy accepts one build at a
+time. There is no queue or shared state. Use one dedicated Linux container
+with its own PID namespace, two CPUs and 3 GiB of memory. Use the normal
+container seccomp profile, drop all capabilities and set no new privileges.
+Run the entry point directly as 56419:56419, PID 1. Do not add an init
+process, sidecars in its PID namespace, host directories or other secrets.
+
+Reserve this user and group for the builder. Linux counts tasks, including
+threads, across the host for each real user ID. Run one copy on a host, or
+give each copy a user namespace that maps 56419 to a host user ID of its own.
+
+Use `ghcr.io/chronoaiproject/chrono-guild-builder:main-<first 12 commit digits>`
+on amd64 or arm64. Pin the published digest for deployment. For a local build
+run `scripts/builder-image.sh`. It builds and checks the native image. The only
+build argument is `GUILD_COMMIT`, with no default. Use the full 40 hex digits
+from `git rev-parse HEAD`. The service refuses to start without this identity.
+
+### Certificates and settings
+
+Use a dedicated authority. Keep the signing key and the client key off the
+builder. For a local test issue short-lived certificates in a private folder.
+Replace the DNS name with the one the client will check.
+
+```sh
+umask 077
+mkdir -p private certs
+openssl req -x509 -newkey rsa:3072 -nodes -days 30 -subj /CN=builder-ca \
+  -addext basicConstraints=critical,CA:TRUE -addext subjectKeyIdentifier=hash \
+  -addext keyUsage=critical,keyCertSign,cRLSign -keyout private/ca.key -out certs/ca.pem
+for side in server client; do
+  openssl req -newkey rsa:3072 -nodes -subj "/CN=$side" \
+    -keyout "private/$side.key" -out "private/$side.csr"
+  echo "extendedKeyUsage=${side}Auth" >private/ext
+  echo authorityKeyIdentifier=keyid:always >>private/ext
+  if [ "$side" = server ]; then echo subjectAltName=DNS:builder.example.org >>private/ext; fi
+  openssl x509 -req -in "private/$side.csr" -days 7 -extfile private/ext \
+    -CA certs/ca.pem -CAkey private/ca.key -CAcreateserial -out "private/$side.pem"
+done
+cp private/server.pem certs/
+chmod 755 certs
+chmod 644 certs/ca.pem certs/server.pem
+```
+
+The three required inputs have no defaults. Mount only the two public
+certificates read-only. Inject the private key through the platform's secret
+environment mechanism. Restart to reload changed credentials.
+
+| Input | Example | Purpose |
+| --- | --- | --- |
+| `/certs/ca.pem` | `certs/ca.pem` | PEM roots for client certificates |
+| `/certs/server.pem` | `certs/server.pem` | Server PEM certificate followed by intermediates |
+| `BUILDER_KEY` | Contents of `private/server.key` | PEM private key matching the server certificate |
+
+The default command is `serve`. A local example follows. Block outbound
+connections at the network boundary. Permit inbound TCP 8443 only from Guild.
+Keep plaintext port 9090 private to the health and metrics collectors.
+
+```sh
+BUILDER_KEY="$(cat private/server.key)" docker run --rm --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m \
+  -v "$PWD/certs:/certs:ro" -e BUILDER_KEY -p 127.0.0.1:8443:8443 -p 127.0.0.1:9090:9090 \
+  chrono-guild-builder:local serve
+```
+
+The kernel must allow a second seccomp filter, disabling dumps, process limits
+and reading process status under `/proc`. A read-only root is recommended.
+With a writable root the image user must still have no write access to the
+program, libraries or tools. The service checks these paths at startup. Only
+`/tmp` and `/dev/shm` are scratch space. Use disposable filesystems. The
+service ends all other processes in the container, empties both directories
+and removes queues in `/dev/mqueue` at startup and after every build.
+On SIGTERM it stops accepting requests, cancels the build, cleans up and
+exits with status 0. A crash loses the connection and all in-flight work.
+Restart the whole container and wait for readiness.
+
+### Limits and checks
+
+| Limit | Value |
+| --- | --- |
+| Simultaneous builds | 1, HTTP 503 when busy |
+| TLS handshake, request headers and request body | 5 seconds each |
+| JSON request body | 600 KiB including escaping |
+| Outline and Rust source | 32 KiB and 64 KiB of UTF-8 |
+| Wall time | 90 seconds from acceptance, also stop on disconnect |
+| Memory | 2 GiB summed resident memory including PID 1 |
+| Temporary storage | 512 MiB across both directories, 512 MiB per file |
+| Tasks | 64 including threads for the user, or a lower inherited hard limit |
+| Core dumps | Disabled |
+| Report and module | 256 KiB for the final JSON line including both IDs and newline, plus up to 1 MiB of module bytes before Base64 |
+
+Task count, memory and free space are sampled about every 5 ms. Shared pages can count
+more than once. Short peaks can be missed. A rise in the kernel's out-of-memory
+kill counter during a build also counts as excess memory. Without that counter
+an unexplained tool exit is a tool fault. The kernel decides which process
+to stop. The image check verifies the judge's memory kill preference and
+the service response. An engine allocation failure on the host is a tool
+fault. No control group delegation is needed.
+
+On port 9090, `GET /alive` checks the listener. `GET /ready` returns 503
+until the small example builds in the restricted child and the TLS listener
+is bound. A failed startup build stops the service. `GET /metrics` reports
+completed builds by outcome, cumulative elapsed seconds and the highest
+sampled memory in bytes since startup. Logs contain the attempt identifier,
+outcome, milliseconds and peak bytes. Metrics reset on restart.
+
+On 8443 use mutual TLS and HTTP/1.1. Send `POST /v1/builds` with a JSON
+object containing three strings. Use `attempt_id` for 1 to 128 ASCII letters,
+digits, hyphens or underscores, `outline` for the JSON text and `source` for
+the Rust text. The [private protocol](../crates/guild-contract/src/builder.rs) is in
+`guild_contract::builder`. Read the response even if sending the body fails.
+A busy builder can send 503 before reading any of the body.
+
+| HTTP status | Meaning |
+| --- | --- |
+| 100 | Continue sending the body when using `Expect: 100-continue`. |
+| 200 | The builder accepted the request. Read both lines for the result. |
+| 400 | Bad request, invalid JSON or invalid attempt ID |
+| 404 | Unknown path |
+| 405 | Wrong method |
+| 408 | Request body timed out |
+| 413 | Request body exceeds 600 KiB |
+| 414 | Request URI too long |
+| 415 | Missing or incorrect JSON content type |
+| 422 | JSON fields do not match the request |
+| 431 | Request headers too large |
+| 503 | The builder is busy, or the readiness check is still waiting |
+
+The server can close a failed handshake or an idle connection without
+sending an HTTP status. A 200 response has two newline-delimited JSON
+objects. The first acknowledges the attempt immediately. The second
+gives the outcome and, where available, the [trial result](contract-builder.md#try-a-workflow-offline).
+For example, a tool fault gives these two lines.
+
+```json
+{"accepted":true,"attempt_id":"example-1","image_id":"0123456789abcdef0123456789abcdef01234567"}
+{"attempt_id":"example-1","image_id":"0123456789abcdef0123456789abcdef01234567","outcome":"tool_fault"}
+```
+
+| Outcome | Meaning |
+| --- | --- |
+| `built` | The module is available. Read `record.proven` to see whether every promise was proven. For each unproven promise, read its `reason`. |
+| `refused` | Read the located problems in `refusal.problems`. |
+| `too_long` | The build reached the time limit. Show the author the advice in `message`. |
+| `too_much_memory` | The build reached the memory limit or the kernel reported a memory kill. |
+| `tool_fault` | The builder could not complete a check or return a complete result. |
+
+Treat any unknown outcome as an incomplete build. Do not log request or response bodies.
+
+Run `measure` instead of `serve` to build each of the five packaged workflows
+five times without credentials or network. Each line gives the outcome,
+total milliseconds and milliseconds spent on source checks, proof, translation
+and examples. The total also includes process startup and cleanup. The line
+reports sampled resident bytes, temporary bytes, process count and the module
+SHA-256. On failure, `measure` prints only the outcome, such as `outcome=refused`, and moves to the next workflow.
+It exits with an error after the last workflow if any build fails.
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m chrono-guild-builder:local measure
+```

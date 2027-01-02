@@ -1,14 +1,94 @@
 # Build a contract
 
-The builder runs only on sources of this repository. Building other sources needs a runner
-without network access, read-only tools, resource limits and a throwaway disk. This command
-has no such isolation. It does not publish, approve or start a contract.
+Use the builder image to try a workflow on Linux or a Mac. It checks two
+files without network access and returns the result locally. The repository
+command below runs tools directly and is only for trusted repository sources.
+Neither command publishes, approves or starts a contract.
 
-For a complete example, see [Write a text](contracts/write-a-text.md).
-Its [source and build record](../contracts/built-in/write-a-text/) show how a
-review and a person's approval stay tied to the same draft.
+## Try a workflow offline
+
+Build the image once with `scripts/builder-image.sh` in the repository, or
+load a [published image](deployment.md#workflow-builder) under the local tag
+`chrono-guild-builder:local`. On a Mac, use Linux containers. Give the container
+two processors and 3 GiB of memory. Put only [outline.json](../contracts/builder/tests/small/outline.json)
+and [contract.rs](../contracts/builder/tests/small/contract.rs) in a directory called `workflow`. From its parent run this one command.
+
+```sh
+docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m -v "$PWD/workflow:/input:ro" chrono-guild-builder:local trial >result.json
+```
+
+Read `outcome` in `result.json`. For `built`, `record` holds the proof results,
+file digests and up to two example courses. A build can succeed with unproven
+promises. Check `record.proven` and read the `reason` on each unproven promise.
+The `module` field holds the WebAssembly bytes in standard Base64.
+To save them after a successful trial, run
+`python3 -c 'import base64,json; open("contract.wasm","xb").write(base64.b64decode(json.load(open("result.json"))["module"]))'`.
+
+For `refused`, read `refusal.problems` for one-based file locations. A refusal
+after parsing the outline also gives the version record under `refusal`.
+For `too_long`, read `message`. The builder stops after 90 seconds.
+Split long proofs into smaller lemmas so the two workers can check them
+separately. Keep the lemmas private and call them from the public proof.
+The other outcomes indicate a memory limit or tool failure.
+Only a successful build returns a module. The result omits the source files.
+
+These times cover five builds of each example on Linux with two arm64
+processors and 3 GiB of memory. They exclude container startup.
+[Run the same measurements](deployment.md#workflow-builder) on your machine.
+
+| Workflow | Time per build |
+| --- | --- |
+| Write a text | 2.2 to 2.6 seconds |
+| Supplier invoice | 2.2 to 2.7 seconds |
+| Chrono Harness Engineering | 8.9 to 13.2 seconds |
+| Reviewed plan | 9.1 to 13.4 seconds |
+| Chrono Harness Engineering version 2 | 13.7 to 15.8 seconds |
+
+## Adapt a proven workflow
+
+Start with a proven workflow that already puts the work in the right order.
+Take both files from the same version. An agent or runtime needs `workspace_read`
+to read them with [getContractVersion](../spec/contracts.md). Otherwise ask a person
+who can read the version to hand over both files.
+
+For example, [Write a text](contracts/write-a-text.md) prepares a result, sends it
+for review and asks a person to approve it. A supplier invoice can follow the same steps.
+
+1. Copy the [outline](../contracts/built-in/write-a-text/outline.json) and
+   [program](../contracts/built-in/write-a-text/contract.rs) into a new folder.
+   Leave the program alone. Write your own only when the work needs a different order.
+2. In the outline, change the workflow and step names. Describe each role's instructions
+   in `about`. Rename the roles wherever they appear, including `never`.
+   Keep their positions, the step and state numbers, the phases, and the order of choices.
+   The program uses those numbers. The first choice in the approval step must still
+   match `release`.
+3. Replace the inputs with the invoice, purchase order and record of goods received.
+   Name the output of both work steps `record`. Set `limits.days` to five.
+   Compare your file with the [invoice outline](../contracts/examples/supplier-invoice/outline.json).
+4. Build the pair and read the promises and example runs. Check that the approval
+   question refers to the latest record, including after a correction.
+
+Accounts payable prepares the record. A separate checker compares it with the invoice,
+order and goods received. Each correction goes back for review. After two corrections,
+another unsuccessful review asks the finance manager whether to stop or continue by hand.
+Both choices end the run without a result. If review passes, the finance manager chooses
+**Yes** to accept the record or **Stop** to end without one. Guild moves no money.
+
+Read each promise on a built version.
+
+| What the record says | What the builder checked |
+| --- | --- |
+| `proven: true` | The proof establishes the library rule for this workflow. The library supplies the sentence. |
+| `proven: false`, `reason: author_rule` | The author's proof establishes their own rule. Nobody checked that the sentence says the same thing. |
+| `proven: false`, `reason: no_proof` | There is only a sentence. Naming a library rule without its proof also gives this result. |
+
+A failed proof refuses the version. Proven promises, refused versions and older records
+have no `reason`. The proofs cover the order of work. They cannot tell whether the
+invoice is correct.
 
 ## Try the example
+
+These steps run the repository tools directly. Use them only with trusted sources.
 
 Start in the repository root with rustup, Python 3.9 or later, curl, shasum and unzip.
 Set up Rust 1.100.1, its WebAssembly target and Verus 0.2026.12.20.7c69201 once.
@@ -61,7 +141,7 @@ a library `phase` such as `Building`. Omit `phase` to use the state name to sele
 
 | Phase | Step and field of `Ids` |
 | --- | --- |
-| Planning | Work, `plan`, code only |
+| Planning | Work, `plan` |
 | Building | Work, `make` |
 | Checking(Gate) | Review, `review`. Code also has a check, `test` |
 | Repairing | Work, `fix` |
@@ -116,13 +196,18 @@ The [parser](../crates/contract-builder/src/syntax.rs) admits these forms before
 - Proofs can use `int`, `nat`, `Seq`, `Set`, `seq!`, `set!`, closures, quantifiers, views,
   triggers, assertions, `reveal` and `hide`. Use ordinary proof blocks without selecting a prover.
   The parser checks proof bodies and attributes too. Verus and Rust must still accept the file.
+- A single proof can reach its resource limit before the 90 seconds expire.
+  Give a difficult assertion its own `by {}` block. See how the
+  [confirmation example](../contracts/builder/tests/confirm/contract.rs) proves permission to merge.
 
 ## Confirm a merge
 
 The [confirmation example](../contracts/builder/tests/confirm/contract.rs) adds two phases.
 Its [outline](../contracts/builder/tests/confirm/outline.json) allows three orders at once.
 Always send `test` and both reviews together on the same version. Wait for all three
-answers, including failures, before repairing with all the findings.
+answers, including failures, before requesting a repair. Each repair links the result and the issued findings of its failed gate. Both gates share three repairs.
+
+The pre-merge gate waits for all three answers. A nonpass requests repair or help. A pass follows the voting rule. Safety nonpass requests a vote. Refused or failed decisions and answered handoffs stop the run.
 
 Choose one vote promise. With `// promise person_said_yes`, send a green gate to Deciding.
 With `// promise person_where_needed`, declare a required `yes_no` input named
@@ -146,24 +231,98 @@ The builder derives `ids().repairs` by subtracting 12 and dividing by 9, roundin
 Both gates draw from this count. One plan, four attempts of up to nine orders,
 an escalation and an end can use all 39.
 
+## Review the plan before starting work
+
+For a complete example see [Chrono Harness Engineering version 2](contracts/chrono-harness-engineering.md).
+Use the [basic reviewed outline](../contracts/builder/tests/reviewed-basic/outline.json) and its
+[program](../contracts/builder/tests/reviewed-basic/contract.rs) together. Set
+`"reviewed":{"replans":2,"repairs":3,"vote_input":"ask_before_merge"}`.
+The input name must refer to a required yes/no input. Omitting the object or setting it to `null`
+keeps the original phase names, gate meanings and library promises.
+
+Build, Repair and Merge each need a required `commit` output. Checks, approvals and the trial are promised for
+exactly that commit, so the builder refuses an outline without it.
+
+For plan confirmation and delegated risk decisions, use the [extended outline](../contracts/built-in/chrono-harness-engineering-v2/outline.json)
+and its [program](../contracts/built-in/chrono-harness-engineering-v2/contract.rs). Add all three bindings to `reviewed` together.
+
+```json
+{
+  "replans": 2, "repairs": 3, "vote_input": "ask_before_merge",
+  "plan_input": "show_plan", "delegate_input": "agents_decide",
+  "replan_choice": "Plan again"
+}
+```
+
+Each input must name a different required yes/no question. The return choice must
+appear in the plan decision alongside a distinct release and a stop option.
+
+Import `use crate::reviewed::*;`. The builder binds the [reviewed blocks](../crates/guild-contract-kit/src/reviewed.rs)
+by phase, kind and position in the state's step list. Give each step its own number
+and each check a different command. Omit `role` on checks. The two review roles must use the same
+`apart` rule, so the contract compares two actors or two owners.
+
+| Phase | What to issue and what to keep |
+| --- | --- |
+| Planning and Challenging | Start with a plan. The challenger excludes the planner. A refusal can order another plan. A new plan and the first build both cite the plan and its review. |
+| PlanDecision | If requested, ask a person about the accepted plan. Build only on release. A return uses the same replan budget as a refused challenge. Both orders cite the plan, challenge and decision. Stop or failure ends the run. |
+| Building and Repairing | Start a fresh repair count on acceptance. Each successful result starts three checks together. |
+| Checking and Reviewing | After three passes, request two reviews together. Both roles exclude builders and repairers. The breaker must also list the reader in `never`. A true vote input sends two distinct approvals to Deciding. A false input sends them to RiskChecks in the extended profile or Weighing in the basic profile. |
+| Weighing and Deciding | With Weighing, a safety pass allows the next work step. Any other safety answer needs a vote. When asked, a person must choose the release option to proceed. |
+| RiskChecks | Order safety first, then the data check, for the same result in one batch. The builder requires `"report": true` on both steps and tells them apart by their order. Wait for both answers in either order. A failed command counts as a negative answer. Two passes allow a merge. Any data nonpass requires a person. |
+| Judging | With a data pass and a safety nonpass, request a vote unless delegation is on. With delegation, only an approval by the judge for this result permits a merge. Refusal or failure stops the run. Exclude the planner, builders, repairers, reviewers and merger in the judge’s `never`. |
+| Merging, Confirming and Trying | On the new result run two checks together, then ask a tester who excludes builders, repairers and mergers. Only approval returns that result. |
+| Draining and Asking | Outside RiskChecks, a failed check or review waits for outstanding siblings. When stuck, stop directly with delegation or ask a person who takes over. Every handoff answer stops the run. |
+
+Every order for a required command on the result must have a current passing answer
+before a merge, including repeats under another step name and orders in the merge turn.
+A release vote can override a risk or data failure. It cannot override the three required checks.
+The proof uses authenticated roles, result identifiers and command outcomes. The host must bind a named
+judge, enforce exclusions and require both reports. A timeout or missing report must never count as a pass.
+The data command must pass only when it can rule out deletion.
+
+Use `check_batch()` with an extra step for three checks and without it for two.
+Use `review_batch()` for the pair. Each constructor numbers slots from the event's
+issued count. A negative group waits for all siblings. Pass `dependencies(g.b)`
+to Repair to include the result and that group's answers in issue order.
+A failed sibling takes precedence over a negative verdict and costs no repair.
+A negative trial links only the second result and the trial.
+
+The basic budget is `2 * (1 + replans) + 12 * (1 + repairs) + 2` orders.
+The extended budget is `3 * (1 + replans) + 13 * (1 + repairs) + 2`.
+With two replans and three repairs, the built-in workflow allows 62 answers and 63 orders
+including the handoff and End. Delegation removes the handoff, leaving at most 61 answers
+and 62 orders. Both profiles allow three outstanding orders. The built-in workflow sets a seven-day deadline.
+Use `// promise outline` and `// promise frontier` as before.
+The other six library promises have their own predicates.
+Prove each with `claim_reviewed_<id>(model(), reviewed_ids(), r, i)`. The builder
+inserts the release label into `// promise all_required` and the limits into
+`// promise plan_accepted`, `// promise repairs` and `// promise progress`.
+The [proof checks](proofs.md#check-that-the-proof-fails) cover both loops.
+
 ## Make a promise
 
-The builder always checks `claim_outline(model(), ids(), r, i)` first, even without
-`// promise outline`. Supply a public proof named `outline` as in the
+The builder always checks the outline first, even without `// promise outline`.
+With a plan decision it checks `claim_reviewed_outline(model(), reviewed_ids(), r, i)`,
+which applies the ordinary `claim_outline()` rules with the exception for a charged
+return or an exhausted handoff. Other profiles use `claim_outline(model(), ids(), r, i)`.
+Supply a public proof named `outline` as in the
 [small example](../contracts/builder/tests/small/contract.rs) if the generated check
 needs help. Prove the actual state, orders, roles, references and limits for every turn.
 Wait for every open order before issuing a decision. Send it alone and wait for its answer.
 A vote and Done name the latest successful work in answer order. A decision without
 a release may also name a failed order if no successful work followed it.
-The first turn may use any declared phase. For each later turn, including the final
-one, prove that the phase number stays the same or that `follows(previous, current)`
-holds. The builder generates `follows` from each state's `next` list. Updating gate
+The first turn may use any declared phase. After the first turn, each phase stays the same or follows a listed edge, including the final turn. Each non-End order uses an allowed step and role and refers to answered orders.
+The builder generates `follows` from each state's `next` list. Updating gate
 marks in the same phase needs no entry. List every change, including a move to
 Stopped when the first work fails.
 The [host rules](decisions/0015-contract-kit.md#what-guild-must-guarantee) allow
 an end in any state with no orders pending.
 
-For a reviewed property use only its id at column one. This example shows the proof signature.
+Write `// promise` at column one. When reading promises, the builder skips one byte order mark
+at the start of the Rust file and ignores trailing whitespace. The source hash still covers both.
+The builder ignores promise lines inside block comments, including nested comments.
+For a reviewed property supply only its id. This example shows the proof signature.
 See the [phase fixture](../contracts/builder/tests/phases/contract.rs) for the body.
 
 ```rust
@@ -180,10 +339,14 @@ pub proof fn start_order(r: Trace, i: int)
 ```
 
 The [library](../crates/guild-contract-kit/src/trace.rs) pairs each id with an English
-sentence and a predicate. For drafts without checks or a merge, the
-[builder](../crates/contract-builder/src/outline.rs) describes those same predicates
-in terms of writing and reviewing. It inserts the exact release label for either
-vote promise. The whole sentence must fit in 300 characters.
+sentence and a predicate. Without Planning or Merging, the
+[builder](../crates/contract-builder/src/outline.rs) describes results, reviews and revisions.
+With Planning and Building but no Merging, the library can prove `// promise start_order`, `frontier`
+and `progress` in addition to `outline`. These describe the plan and first result, pending
+orders and the limit of 19 answers and 20 orders. The other library promises need a merge step
+when the workflow starts with a plan.
+
+The builder inserts the exact release label for either vote promise. The whole sentence must fit in 300 characters.
 This leaves 166 characters for the release option in `// promise person_where_needed`.
 The usual 200-character option limit fits `// promise person_said_yes`.
 The builder generates a separate proof that calls the matching
@@ -239,6 +402,12 @@ of the attributes in the example. Use ASCII function names without a raw prefix.
 | An incomplete or unsuccessful report, missing names or too few verified functions | Only the report can show these. `tools::check_names` and `Tools::coverage` require a complete result for the whole crate. |
 
 A problem in the Rust file has a line and column even when only the independent checker notices it.
+If a generated promise check fails, the builder points to the `// promise` line,
+then to the matching proof if the line is absent. If neither exists, it points to the
+start of `outline.json`. Errors in the generated model and wrappers point to the corresponding
+`initial`, `reacts`, `start` or `next` function in the program file.
+A table error points into `outline.json`. When there is no exact location, the builder
+names the rule and points to the start of the file.
 Excerpts in diagnostics are escaped and limited to 80 characters. Missing tools, broken reports
 and failures to read or write files are build errors.
 
@@ -248,14 +417,19 @@ The source hash covers the exact outline and Rust bytes, in that order, each pre
 unsigned 8-byte big-endian length. Keep whitespace and line endings. The record also has each
 file's SHA-256 in lowercase hexadecimal. The library field gives the workspace version and one
 SHA-256 over the other logical files, generated tables, checks, adapter, tool versions,
-coverage checker and compiler arguments. A proof-only change can change this field.
-`logic_sha256` hashes only the files sent to Verus (library, generated tables and wrappers, then
-the author's file) with SHA-256 in that order, prefixing each file name and then each file's contents
-with its own unsigned 8-byte big-endian byte count.
+coverage checker and compiler arguments. It leaves out how many threads the linker uses, because the
+module is the same with any number. A proof-only change can change this field.
+`logic_sha256` covers the files sent to Verus, first the shared kit and then
+the workflow crate. The builder adds a scheduling attribute to each private
+proof after it checks the author's syntax. The logic hash includes those
+attributes. The source hash covers the original text. Each file name and then
+each file's contents have their own unsigned 8-byte big-endian length prefix.
 
 Verus runs with `--no-cheating`. The builder checks the parsed function names and runs
-[the coverage check](../scripts/check_proofs.py) on the whole logical crate. Rust compiles
-that same source with unsafe code forbidden. Only the [adapter](../contracts/builder/adapter.rs)
+[the coverage check](../scripts/check_proofs.py) on each whole crate. The image
+stores the kit's proof data and compiled library read-only. The repository
+command builds the same kit in a temporary directory. Rust compiles the same
+source with unsafe code forbidden. Only the [adapter](../contracts/builder/adapter.rs)
 assigns export names. Two fresh builds must agree byte for byte.
 
 The [example host](../crates/contract-builder/src/examples.rs) loads the module in the
@@ -265,7 +439,9 @@ Going over budget refuses the build. The builder can repeat the call once at the
 engine ceiling to report its cost. It discards the result.
 Answers follow issue order. Work supplies sample values, checks pass, reviews approve
 and decisions choose the release option or the first option when all answers stop.
-The second run asks for changes on the first review. The host checks each answer
+In the second run, the first review asks for changes. With `reviewed`, the challenger
+accepts the plan and the second reviewer in Reviewing asks for changes once.
+Both reviewers then approve the repaired result. The host checks each answer
 against the history model before calling `next`. It also tries the all-good run with all
 yes-or-no inputs false. A failure refuses the build. This extra graph is never stored.
 A contract without a review gets one graph. Examples exercise particular histories.
@@ -297,7 +473,9 @@ publication and build times, then compares the module and the whole record byte 
    For example, run `scripts/build-builtin.sh write-a-text`. Include the generated
    [contract.wasm](../contracts/built-in/write-a-text/contract.wasm) and
    [version.json](../contracts/built-in/write-a-text/version.json) beside the sources.
-   Keep only these four files.
+   Keep only these four files. If this key follows another one, set its
+   `replaces` entry in the [catalog build script](../crates/guild-service/build.rs).
+   The earlier key must still exist.
 4. Follow [write_a_text.rs](../crates/contract-builder/tests/write_a_text.rs).
    Run the module in the engine, validate answers and turns, check state payloads,
    and cover success, failure and limits. Add one change that breaks each proof.

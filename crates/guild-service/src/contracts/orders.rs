@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 use super::{
-	runs::{invalid, item},
+	runs::{end, invalid, item},
 	turn::Checked,
 };
 use crate::{
@@ -45,8 +45,16 @@ fn expected(name: &str, kind: ValueType) -> ExpectedValue {
 	ExpectedValue { name: name.into(), kind, choices: vec![], required: true, description: String::new() }
 }
 
+fn last_plan<'a>(outline: &'a Outline, step: &StepOutline, rounds: guild_contract_kit::kit::Rounds) -> Option<&'a str> {
+	if rounds.used == rounds.limit && super::in_phase(outline, step, "PlanDecision") {
+		return outline.reviewed.as_ref()?.replan_choice.as_deref();
+	}
+	None
+}
+
 struct Child<'a> {
 	step: &'a StepOutline,
+	choices: Vec<String>,
 	wanted: CreateWorkItem,
 	subject: Option<NodeSubject>,
 }
@@ -59,7 +67,7 @@ fn subject(q: OrderNo, result: &Submission, expected: &[ExpectedValue]) -> Resul
 
 // Older outlines could declare more than one commit. The digest still
 // identifies the result, even if there is no single revision to check.
-fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
+pub(super) fn revision<'a>(result: &'a Submission, expected: &[ExpectedValue]) -> (Option<&'a str>, bool) {
 	let values = result.output.as_ref().and_then(|v| v.get("values"));
 	let mut ids =
 		expected.iter().filter(|e| e.kind == ValueType::Commit).filter_map(|e| values?.get(&e.name)?.as_str());
@@ -75,7 +83,6 @@ fn completed(item: &StoredItem) -> Option<&Submission> {
 // A new result may name another branch or keep the branch it received.
 fn describe(
 	details: &mut String,
-	priority: &mut String,
 	input: &mut Value,
 	target: &ItemDoc,
 	subject: &NodeSubject,
@@ -106,9 +113,6 @@ fn describe(
 		let returned = values.and_then(|v| v["branch"].as_str());
 		let branch = returned.or_else(|| source["branch"].as_str()).or_else(|| source["needs"]["branch"].as_str());
 		input["commit"] = json!(commit);
-		if !priority.is_empty() {
-			priority.insert_str(0, &format!("\n\nCommit {commit}"));
-		}
 		if let Some(branch) = branch {
 			input["branch"] = json!(branch);
 			let from_needs = input["branch"] == input["needs"]["branch"];
@@ -130,9 +134,6 @@ fn describe(
 					details.push_str(&format!("\n\nBranch (see the result of order {}, {name})", subject.of));
 				}
 			}
-		}
-		if kind != StepKind::Decide && priority.is_empty() {
-			details.push_str(&format!("\n\nCommit {commit}"));
 		}
 	}
 	if matches!(kind, StepKind::Check | StepKind::Review)
@@ -157,9 +158,9 @@ pub(super) async fn available(
 	assignee: &Assignee,
 	field: &str,
 	values: bool,
-	command: Option<&str>,
+	check: Option<&StepOutline>,
 ) -> Result<(), Fault> {
-	if let Some(agent) = eligible(cx, who, originator, assignee, field, values, command).await?
+	if let Some(agent) = eligible(cx, who, originator, assignee, field, values, check).await?
 		&& (!agent.enabled || agent.state != AgentState::Active)
 	{
 		return Err(Fault::field(field, "choose an active agent that can take work here"));
@@ -176,7 +177,7 @@ async fn eligible(
 	assignee: &Assignee,
 	field: &str,
 	values: bool,
-	command: Option<&str>,
+	check: Option<&StepOutline>,
 ) -> Result<Option<Agent>, Fault> {
 	if let Assignee::Department { id, role } = assignee {
 		cx.open_department(id, field).await?;
@@ -205,12 +206,32 @@ async fn eligible(
 			"this agent returns text only. Choose one that can return the required values",
 		));
 	}
-	if let Some(name) = command
-		&& (!agent.supports.iter().any(|s| s == "commands") || !agent.capabilities.contains(&format!("command:{name}")))
-	{
-		return Err(Fault::field(field, format!("choose an agent that offers the command {name}")));
+	if let Some(step) = check {
+		check_command(&agent, step)?;
 	}
 	Ok(Some(agent))
+}
+
+pub(super) fn check_command(agent: &Agent, step: &StepOutline) -> Result<(), Fault> {
+	let name = step.run.as_deref().ok_or_else(invalid)?;
+	let supports = |part: &str| agent.supports.iter().any(|s| s == part);
+	let field = format!("/checks/{name}");
+	if !supports("commands") || !agent.capabilities.contains(&format!("command:{name}")) {
+		return Err(Fault::field(field, format!("choose an agent that offers the command {name}")));
+	}
+	if step.report && !supports(CHECK_REPORTS) {
+		return Err(Fault::field(field, format!("choose an agent that can report what {name} checked")));
+	}
+	Ok(())
+}
+
+pub(super) fn report(values: &Value) -> Option<&str> {
+	values["report"].as_str().filter(|s| s.len() <= MAX_CHECK_REPORT_BYTES)
+}
+
+pub(super) fn exit_description(timed_out: bool, code: u64) -> String {
+	let timeout = if timed_out { "Timed out. " } else { "" };
+	format!("{timeout}Exit code {code}.")
 }
 
 impl ContractRunDoc {
@@ -291,6 +312,9 @@ impl ContractRunDoc {
 		let mut details = String::new();
 		let mut priority = String::new();
 		let mut wanted = item(&step.name);
+		if outline.reviewed.is_some() && matches!(step.kind, StepKind::Check | StepKind::Review) {
+			wanted.limits.max_attempts = Some(2);
+		}
 		wanted.parent_id = Some(root.item.id.clone());
 		wanted.project_id = root.item.project_id.clone();
 		wanted.priority = root.item.priority;
@@ -347,11 +371,8 @@ impl ContractRunDoc {
 			} else {
 				boxed(|| self.evidence_for(cx, outline, &subject, step, &input["needs"])).await?
 			};
-			if step.kind != StepKind::Decide {
-				notes.for_worker(&mut priority);
-			}
 			if pinned {
-				describe(&mut details, &mut priority, &mut input, &target, &subject, step.kind)?;
+				describe(&mut details, &mut input, &target, &subject, step.kind)?;
 			}
 			if step.kind == StepKind::Decide {
 				wanted.goal = goal::question(
@@ -363,6 +384,11 @@ impl ContractRunDoc {
 					turn.rounds,
 					(&root.item.key, &input),
 				)?;
+			} else {
+				if let Some(commit) = &subject.commit {
+					priority.push_str(&format!("\n\nCommit {commit}"));
+				}
+				notes.for_worker(&mut priority);
 			}
 			pinned.then_some(subject)
 		} else {
@@ -390,6 +416,13 @@ impl ContractRunDoc {
 			StepKind::Decide if matches!(assignee, Assignee::Member(_)) => vec![],
 			_ => return Err(invalid()),
 		};
+		if step.report {
+			wanted.expected_values.push(ExpectedValue {
+				required: false,
+				description: "Up to 2,048 bytes of UTF-8. A blank or missing report fails the check.".into(),
+				..expected("report", ValueType::Text)
+			});
+		}
 		if matches!(step.kind, StepKind::Review | StepKind::Check)
 			&& subject.as_ref().is_some_and(|s| s.commit.is_some())
 		{
@@ -405,6 +438,7 @@ impl ContractRunDoc {
 			Some(name) => format!("/checks/{name}"),
 			None => format!("/roles/{}", step.role.as_ref().ok_or_else(invalid)?),
 		};
+		super::binding(outline, step, &assignee, &field)?;
 		if !self.events.is_empty() {
 			eligible(
 				cx,
@@ -413,7 +447,7 @@ impl ContractRunDoc {
 				&assignee,
 				&field,
 				requires_values(&wanted.expected_values),
-				step.run.as_deref(),
+				(step.kind == StepKind::Check).then_some(step),
 			)
 			.await?;
 		}
@@ -432,11 +466,15 @@ impl ContractRunDoc {
 			Fault::Refused(r) => Fault::field(field, r.detail),
 			other => other,
 		})?;
-		Ok(Child { step, wanted, subject })
+		let mut choices = step.options.clone();
+		if let Some(choice) = last_plan(outline, step, turn.rounds) {
+			choices.retain(|v| v != choice);
+		}
+		Ok(Child { step, wanted, subject, choices })
 	}
 
 	async fn issue(&mut self, cx: &mut Cx<'_>, root: &mut ItemDoc, child: Child<'_>) -> Result<(), Fault> {
-		let Child { step, wanted, subject } = child;
+		let Child { step, wanted, subject, choices } = child;
 		let mut created = boxed(|| cx.create(wanted, root.item.originator.clone(), Some(root), None, None)).await?;
 		root.note_child();
 		self.run.steps.ordered += 1;
@@ -452,8 +490,7 @@ impl ContractRunDoc {
 		});
 		let ask = if step.kind == StepKind::Decide {
 			let Some(Assignee::Member(id)) = created.item.assignee.clone() else { return Err(invalid()) };
-			let body =
-				AskBody::Question { text: created.item.goal.clone(), choices: step.options.clone(), closed: true };
+			let body = AskBody::Question { text: created.item.goal.clone(), choices, closed: true };
 			Some(boxed(|| cx.put_ask(&mut created, Party::Member(id), body, None)).await?.id)
 		} else {
 			None
@@ -490,16 +527,19 @@ impl ContractRunDoc {
 				}
 				Outcome::Stopped => ContractRunState::Stopped,
 			};
-			return boxed(|| self.finish(cx, root, state, "contract", of.map(|q| q.0), None)).await;
+			return boxed(|| self.finish(cx, root, state, end(ContractEndReason::Contract, None), of.map(|q| q.0)))
+				.await;
 		}
-		let limits = cx.limits(&root.item).await?;
+		let mut limits = cx.limits(&root.item).await?;
+		limits.max_children = Some(outline.limits.steps);
 		let tree = Query::default().is("root", root.item.id.as_str());
 		let below = cx.tx.keys_of::<ItemDoc>(tree).await?.len().saturating_sub(1);
 		let mut children = vec![];
 		for i in 0..turn.new.len() {
 			let count = (self.steps.len() + i) as u64;
-			if work::tree_limit(root, &limits, count, (below + i) as u64).is_some() {
-				return boxed(|| self.finish(cx, root, ContractRunState::Failed, "work_limit", None, None)).await;
+			if let Some(limit) = work::tree_limit(root, &limits, count, (below + i) as u64) {
+				let ended = ContractEnd { limit: Some(limit), ..end(ContractEndReason::WorkLimit, None) };
+				return boxed(|| self.finish(cx, root, ContractRunState::Failed, ended, None)).await;
 			}
 			let child = boxed(|| self.prepare(cx, who, root, outline, &turn, i)).await;
 			match child {
@@ -509,7 +549,13 @@ impl ContractRunDoc {
 						return Err(Fault::Refused(r));
 					}
 					return self
-						.finish(cx, root, ContractRunState::Failed, "order_refused", None, Some(&r.detail))
+						.finish(
+							cx,
+							root,
+							ContractRunState::Failed,
+							end(ContractEndReason::OrderRefused, Some(&r.detail)),
+							None,
+						)
 						.await;
 				}
 				Err(fault) => return Err(fault),

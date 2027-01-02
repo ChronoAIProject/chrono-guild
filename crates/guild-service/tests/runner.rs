@@ -1,6 +1,10 @@
 //! `guild-runner` against a real Guild, with stand-ins for Codex and Claude Code.
 
 mod support;
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
+#[path = "contract_fixture/workflow.rs"]
+mod workflow;
 
 use std::{
 	collections::{BTreeMap, BTreeSet},
@@ -328,8 +332,10 @@ impl Setup {
 		until("the agent takes checks", 20, async || {
 			let agent =
 				office.person.get_agent(&office.workspace.id, &office.agents[0].id, &Default::default()).await?;
-			Ok((agent.supports == [EXPECTED_VALUES, "commands"] && agent.takes_work && agent.model.is_none())
-				.then_some(()))
+			Ok((agent.supports == [EXPECTED_VALUES, "commands", "check_reports"]
+				&& agent.takes_work
+				&& agent.model.is_none())
+			.then_some(()))
 		})
 		.await
 	}
@@ -1111,16 +1117,12 @@ async fn commands_remove_a_checkout_that_finishes_during_shutdown() -> Outcome {
 run = ["sh", "-c", 'touch "$OUTPUT/ran"']"#,
 	)
 	.await?;
-	let wrapper = setup.folder.join("git");
-	let script = r#"#!/bin/sh
-PATH=$ORIGINAL_PATH
+	let script = r#"PATH=$ORIGINAL_PATH
 case " $* " in
   *" worktree add "*) touch "$OUTPUT/adding"; sleep 2 ;;
 esac
-exec git "$@"
-"#;
-	fs::write(&wrapper, script)?;
-	fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+exec git "$@""#;
+	test_script::write(&setup.folder.join("git"), script, 0o755)?;
 	let path = std::env::var("PATH")?;
 	setup.environment.extend([("PATH", format!("{}:{path}", setup.folder.display())), ("ORIGINAL_PATH", path)]);
 	setup.again(|s| s).await?;
@@ -1366,7 +1368,7 @@ async fn an_agent_that_is_asked_again_knows_what_was_said() -> Outcome {
 	for n in 0..5 {
 		let long = |word: &str| format!("{word} {n} {}", "x".repeat(15_000));
 		let ask = ask(contact.clone(), long("question")).await?.id;
-		let answer = AnswerAsk { answer: Answer::Question { text: long("answer") }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: long("answer"), note: None }, usage: None };
 		bob.answer_ask(me, &ask, &answer, &random()).await?;
 	}
 	let (earlier, note) = knows(0, "last").await?;
@@ -2477,6 +2479,8 @@ async fn an_agent_hears_nothing_that_its_run_began_with() -> Outcome {
 	let other = json!([["write", "begun", "x"], ["wait_for_file", setup.folder.join("end")]]);
 	let other = setup.give(0, other).await?;
 	setup.wait_for_file(&other.id, "begun").await?;
+	// The other agent may still wait for its question: a look for work can be faster than the stream.
+	setup.has_every_event().await?;
 
 	busy.late.store(true, Ordering::Relaxed);
 	fs::write(setup.folder.join("answer"), "")?;
@@ -2657,8 +2661,15 @@ struct Busy {
 	/// What the runner says that its agents support, each time that it registers one.
 	supports: Arc<Mutex<Vec<Vec<String>>>>,
 	trouble: Arc<Mutex<Trouble>>,
+	hold_parts: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<HeldPart>>>>,
+	omit_note_detail: Arc<AtomicBool>,
 	/// Whether it answers as a later version of v1 can.
 	later: Arc<AtomicBool>,
+}
+
+struct HeldPart {
+	request: reqwest::Request,
+	answer: tokio::sync::oneshot::Sender<axum::response::Response>,
 }
 
 /// Some changes that go wrong on their way.
@@ -2792,9 +2803,28 @@ impl Busy {
 					}
 				}
 				let lost_part = lost && parts.uri.path().ends_with("/work-items");
+				let create = parts.method == Method::POST && parts.uri.path().ends_with("/work-items");
 				let sent = http.request(parts.method, format!("{guild}{}", parts.uri)).headers(parts.headers);
+				if create {
+					let hold = seen.hold_parts.lock().unwrap().clone();
+					if let Some(hold) = hold {
+						let (answer, wait) = tokio::sync::oneshot::channel();
+						let request = sent.body(body).build().unwrap();
+						hold.send(HeldPart { request, answer }).unwrap();
+						return wait.await.unwrap();
+					}
+				}
 				match sent.body(body).send().await {
 					Ok(_) if lost_part => (StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response(),
+					Ok(answer)
+						if answer.status() == StatusCode::CREATED
+							&& parts.uri.path().ends_with("/work-items")
+							&& seen.omit_note_detail.swap(false, Ordering::Relaxed) =>
+					{
+						let mut item: Value = serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
+						item["notes"][0].as_object_mut().unwrap().remove("detail").unwrap();
+						(StatusCode::CREATED, axum::Json(item)).into_response()
+					}
 					Ok(answer) if seen.later.load(Ordering::Relaxed) => from_a_later_version(answer).await,
 					Ok(answer) if !lost => match short {
 						Some(lasts) => hand_on_for(answer, lasts),
@@ -2914,6 +2944,47 @@ async fn a_claim_without_an_answer_is_repeated_and_gives_one_run() -> Outcome {
 	setup.clean().await
 }
 
+/// The first claim is refused late, after this many other offers came. The last one is still wanted, and it does not
+/// wait until Guild repeats it.
+async fn takes_the_last_offer_after(gone: usize) -> Outcome {
+	let mut setup = Setup::new().await?;
+	setup.again(|settings| settings.replace("at_once = 2", "at_once = 1")).await?;
+	// The other agent shows that the runner listens. The end of its work looks only for its own offers.
+	setup.ends_in_one_run(&setup.give(1, json!([["last", "Ready"]])).await?.id, "Ready").await?;
+	setup.line.hold(Stall::Everything);
+	let mut refused = vec![setup.give(0, json!([["last", "Never"]])).await?];
+	setup.line.hold(Stall::With(format!("{}/claim HTTP", refused[0].id).leak().as_bytes()));
+	for _ in 1..gone {
+		refused.push(setup.give(0, json!([["last", "Never"]])).await?);
+	}
+	let missed = setup.give(0, json!([["last", "Not forgotten"]])).await?;
+	// Events come in order. When the other agent has done this, the runner knows of the offers before it.
+	let later = setup.give(1, json!([["last", "Later"]])).await?;
+	setup.ends_in_one_run(&later.id, "Later").await?;
+	assert_eq!(setup.read(&missed.id).await?.status, Status::Queued);
+	let close = Close { outcome: CloseAs::Canceled, reason: "Not needed".into() };
+	for item in &refused {
+		setup.office.person.close_work_item(&setup.office.workspace.id, &item.id, &close, &random()).await?;
+	}
+	setup.line.hold(Stall::Nothing);
+	setup.ends_in_one_run(&missed.id, "Not forgotten").await?;
+	for item in &refused {
+		assert!(setup.runs(&item.id).await?.is_empty());
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_without_room_is_taken_when_a_claim_is_refused() -> Outcome {
+	takes_the_last_offer_after(1).await
+}
+
+/// More than the runner keeps in its own list.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_after_very_many_without_room_is_taken_too() -> Outcome {
+	takes_the_last_offer_after(52).await
+}
+
 /// The runner asks for most of a minute and then tells the agent that nobody knows whether it worked. The agent
 /// says the same once more.
 #[tokio::test(flavor = "multi_thread")]
@@ -2951,15 +3022,14 @@ async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<
 	setup.again_at(&port).await?;
 	*busy.agent_error.lock().unwrap() = Some(lookup);
 	*busy.trouble() = trouble;
-	let check = json!([["tool", "finish", { "summary": "Checked" }]]);
-	let give =
-		json!(["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": setup.office.agents[1].id }]);
+	let check = json!([["tool", "finish", { "summary": "Checked" }]]).to_string();
+	let to = &setup.office.agents[1].id;
 	let goal = json!({
 		"first": [
-			give,
+			["tool", "give_work", { "title": "Check", "goal": check, "to": to }],
 			["write", "first.txt", "$give_work"],
 			["wait_for_file", "../../../go"],
-			give,
+			["tool", "give_work", { "to": to, "goal": check, "title": "Check" }],
 			["write", "second.txt", "$give_work"],
 			["tool", "wait", { "for": "children" }],
 		],
@@ -2978,7 +3048,73 @@ async fn interrupted_give_work(lookup: StatusCode, trouble: Trouble) -> Outcome<
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Outcome {
+async fn overlap_reordered() -> Outcome {
+	let mut observed = vec![];
+	for second_status in [StatusCode::FORBIDDEN, StatusCode::CREATED] {
+		let mut setup = Setup::new().await?;
+		let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+		setup.again_at(&port).await?;
+		let http = reqwest::Client::new();
+		let (hold, mut parts) = tokio::sync::mpsc::unbounded_channel();
+		*busy.hold_parts.lock().unwrap() = Some(hold);
+		let to = &setup.office.agents[1].id;
+		let give = json!(["tool", "give_work", { "title": "Write", "goal": "Write", "to": to }]);
+		let goal = json!({
+			"first": [
+				["parallel",
+					[give, ["write", "first.txt", "$give_work"]],
+					[
+						["wait_for_file", "stored"],
+						["tool", "give_work", { "to": to, "goal": "Write", "title": "Write" }],
+						["write", "second.txt", "$give_work"],
+					],
+				],
+				give,
+				["write", "repeat.json", "$give_work"],
+				["tool", "wait", { "for": "children" }],
+			],
+			"again": [["tool", "finish", { "summary": "Done" }]],
+		});
+		let root = setup.give(0, goal).await?;
+		let mut keys = vec![];
+		let mut next = async || {
+			let part = tokio::time::timeout(Duration::from_secs(15), parts.recv()).await.unwrap().unwrap();
+			keys.push(part.request.headers()["idempotency-key"].clone());
+			part
+		};
+		let first = next().await;
+		assert_eq!(http.execute(first.request).await?.status(), StatusCode::CREATED);
+		let original = only_part(&setup, &root).await?;
+		fs::write(setup.file(&root.id, "stored"), "")?;
+		let second = next().await;
+		first.answer.send((StatusCode::BAD_GATEWAY, [("retry-after", "120")]).into_response()).unwrap();
+		setup.wait_for_file(&root.id, "first.txt").await?;
+		let reply = if second_status == StatusCode::FORBIDDEN {
+			StatusCode::FORBIDDEN.into_response()
+		} else {
+			hand_on(http.execute(second.request).await?)
+		};
+		second.answer.send(reply).unwrap();
+		let repeat = next().await;
+		repeat.answer.send(hand_on(http.execute(repeat.request).await?)).unwrap();
+		let done = setup.reach(&root.id, Status::Completed, 60).await?;
+		let lost = setup.committed(&done, "first.txt");
+		assert!(lost.contains("exactly the same words"), "{lost}");
+		let answer = setup.committed(&done, "second.txt");
+		assert_eq!(answer.starts_with("refused: "), second_status == StatusCode::FORBIDDEN, "{answer}");
+		let result: Value = serde_json::from_str(&setup.committed(&done, "repeat.json"))?;
+		let order: Vec<_> = keys.iter().map(|key| keys.iter().position(|k| k == key).unwrap() + 1).collect();
+		let query = WorkItemQuery { parent_id: Some(root.id), ..Default::default() };
+		let count = setup.office.person.list_work_items(&setup.office.workspace.id, &query).await?.items.len();
+		observed.push((count, order, result["work_item"] == original.id.as_str()));
+		setup.clean().await?;
+	}
+	assert_eq!(observed, [(1, vec![1, 2, 1], true), (2, vec![1, 2, 1], true)]);
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeating_give_work_with_reordered_fields_after_a_lost_answer_keeps_the_first_request() -> Outcome {
 	let lost = Trouble { with: "work-items", times: usize::MAX, done: true, keys: vec![] };
 	let (setup, busy, root, first) = interrupted_give_work(StatusCode::FORBIDDEN, lost).await?;
 	assert!(first.starts_with("refused: ") && first.contains("exactly the same words"), "{first}");
@@ -2988,13 +3124,47 @@ async fn repeating_give_work_after_a_lost_answer_keeps_the_first_request() -> Ou
 	let done = setup.reach(&root.id, Status::Completed, 60).await?;
 	let second = setup.committed(&done, "second.txt");
 	assert!(!second.starts_with("refused: "), "{second}");
+	assert_eq!(only_part(&setup, &root).await?.id, part.id);
 	assert_eq!(
 		serde_json::from_str::<Value>(&second)?,
 		json!({ "work_item": part.id, "key": part.key, "status": "queued", "material": "not_passed_on" })
 	);
-	assert_eq!(only_part(&setup, &root).await?.id, part.id);
 	let reads = busy.reads.lock().unwrap().clone();
 	assert!(!reads.iter().any(|path| path == root.id.as_str() || path.starts_with(AgentId::PREFIX)), "{reads:?}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repeating_give_work_with_reordered_fields_after_an_unreadable_note_creates_one_part() -> Outcome {
+	let mut setup = Setup::new().await?;
+	let (busy, port) = Busy::before(setup.guild.url.clone()).await?;
+	busy.omit_note_detail.store(true, Ordering::Relaxed);
+	setup.again_at(&port).await?;
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Written" }]],
+		"review": [[["tool", "review", { "approve": true }]]],
+	})
+	.to_string();
+	let to = &setup.office.agents[1].id;
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Write", "goal": write, "to": to, "reviewer": "me" }],
+			["write", "first.txt", "$give_work"],
+			["tool", "give_work", { "reviewer": "me", "to": to, "goal": write, "title": "Write" }],
+			["write", "second.json", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let root = setup.give(0, goal).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let first = setup.committed(&done, "first.txt");
+	assert!(first.starts_with("refused: "), "{first}");
+	let part = only_part(&setup, &root).await?;
+	let second: Value = serde_json::from_str(&setup.committed(&done, "second.json"))?;
+	assert_eq!(second["work_item"], json!(part.id));
+	assert!(first.contains("may already exist") && first.contains("list_work"), "{first}");
+	assert!(first.contains("next") && first.contains("same words"), "{first}");
 	setup.clean().await
 }
 
@@ -3375,6 +3545,102 @@ async fn a_lead_can_name_the_roles_that_do_and_review_a_part() -> Outcome {
 	let look: Value = serde_json::from_str(&setup.committed(&done, "look.json"))?;
 	assert_eq!(look["accepted"]["run"]["holder"], json!(is(1)));
 	assert_eq!(look["accepted"]["by"], json!(is(2)));
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn grandparent_reviewer() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let agents = &setup.office.agents;
+	let reviewer = &agents[2].id;
+	let lead = json!({
+		"first": [
+			["tool", "give_work", { "title": "Write", "goal": "Write", "to": agents[0].id }],
+			["tool", "give_work", { "title": "Check", "goal": "Check", "to": reviewer, "checks": "$give_work.work_item" }],
+			["write", "refused.txt", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [["tool", "finish", { "summary": "Done" }]],
+	});
+	let mut goal = give_part(&agents[1].id, lead);
+	goal["review"] = json!([[["tool", "review", { "approve": true }]]]);
+	let review = ReviewPolicy::Reviewer { reviewer: Party::Agent(reviewer.clone()) };
+	let task = CreateWorkItem { goal: goal.to_string(), review, ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	setup.reach(&root.id, Status::Completed, 60).await?;
+	let lead = only_part(&setup, &root).await?;
+	let refused = setup.committed(&lead, "refused.txt");
+	assert!(refused.contains("The assignee is named to review this work."), "{refused}");
+	assert!(refused.contains("your work or any work above it"), "{refused}");
+	assert!(refused.contains("give the part to somebody else"), "{refused}");
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn give_work_tells_the_lead_who_will_review_and_who_already_is() -> Outcome {
+	let setup = Setup::limited(3, WorkspaceLimits::default()).await?;
+	let agents = &setup.office.agents;
+	let (worker, reviewer) = (&agents[1].id, &agents[2].id);
+	let (reviewing, approve) = (setup.folder.join("reviewing"), setup.folder.join("approve"));
+	let write = json!({
+		"first": [["tool", "finish", { "summary": "Written" }]],
+		"review": [[["write", reviewing, "yes"], ["wait_for_file", approve], ["tool", "review", { "approve": true }]]],
+	});
+	let check = json!([["tool", "fail", { "reason": "Already reviewing this", "another_try_may_help": false }]]);
+	let goal = json!({
+		"first": [
+			["tool", "give_work", { "title": "Plan", "goal": "Plan the work", "to": worker }],
+			["write", "plain.json", "$give_work"],
+			["hear"],
+			["tool", "give_work", { "title": "Write", "goal": write.to_string(), "to": worker, "reviewer": reviewer }],
+			["write", "part.json", "$give_work"],
+			["wait_for_file", reviewing],
+			["tool", "look", { "work_item": "$give_work.work_item" }],
+			["write", "look.json", "$look"],
+			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": reviewer, "checks": "$give_work.work_item" }],
+			["write", "check.json", "$give_work"],
+			["tool", "give_work", { "title": "Check", "goal": check.to_string(), "to": worker, "checks": "$look.work_item.id" }],
+			["write", "refused.txt", "$give_work"],
+			["tool", "wait", { "for": "children" }],
+		],
+		"again": [
+			["write", "told.json", "$told"],
+			["write", approve, "yes"],
+			["hear"],
+			["tool", "finish", { "summary": "Reviewed once" }],
+		],
+	});
+	let blocker = setup.give(1, json!([["tool", "finish", { "summary": "Ready" }]])).await?;
+	let task = CreateWorkItem { goal: goal.to_string(), blocked_by: vec![blocker.id], ..setup.office.task(0) };
+	let root = setup.office.person.create_work_item(&setup.office.workspace.id, &task, &random()).await?;
+	let done = setup.reach(&root.id, Status::Completed, 60).await?;
+	let read = |name| serde_json::from_str::<Value>(&setup.committed(&done, name));
+	assert!(read("plain.json")?.get("notes").is_none());
+	assert!(told_of(&setup, &done, &blocker.title)?.get("reviews").is_none());
+	assert_eq!(told_of(&setup, &done, "Plan")?["reviews"], json!([]));
+	let (part, check) = (read("part.json")?, read("check.json")?);
+	assert_eq!(check["work_item"], told_of(&setup, &done, "Check")?["work_item_id"]);
+	let refused = setup.committed(&done, "refused.txt");
+	assert!(refused.contains("The assignee worked on what this work checks"), "{refused}");
+	let look = read("look.json")?;
+	let review = &look["work_item"]["reviews"][0];
+	assert_eq!(review["reviewer"], json!(Party::Agent(reviewer.clone())));
+	assert_eq!(review["open"], true);
+	assert_eq!(&told_of(&setup, &done, "Write")?["reviews"][0], review);
+	let key = part["key"].as_str().unwrap();
+	let since = review["since"].as_str().unwrap();
+	let created = check["key"].as_str().unwrap();
+	assert_eq!(
+		(&part["notes"], &check["notes"]),
+		(
+			&json!([format!(
+				"Guild starts the review of {key} by itself when a result is submitted. Its reviewer is set to {reviewer}. No separate work is needed for the review."
+			)]),
+			&json!([format!(
+				"{reviewer} has the open review of {key}. The review began at {since}. Guild created {created} anyway."
+			)]),
+		)
+	);
 	setup.clean().await
 }
 
@@ -4429,7 +4695,7 @@ async fn the_coordinator_reads_the_team_and_all_work_before_it_answers() -> Outc
 		let done = until("the coordinator answers", 30, async || {
 			Ok(Some(person.get_ask(me, &ask.id).await?).filter(|ask| ask.state == AskState::Answered))
 		});
-		let Some(Answer::Question { text }) = done.await?.answer else { return Err("no answer".into()) };
+		let Some(Answer::Question { text, .. }) = done.await?.answer else { return Err("no answer".into()) };
 		Ok(serde_json::from_str(&text)?)
 	};
 	let team = ask("overview").await?;
@@ -4538,7 +4804,7 @@ async fn a_lead_answers_for_a_person_or_tells_them_what_it_knows() -> Outcome {
 		});
 		let passed = passed.await?;
 		assert_eq!((passed.pass_note.as_deref(), passed.meant_for.as_ref()), (Some(note), Some(&bob)));
-		let answer = AnswerAsk { answer: Answer::Question { text: "Large".into() }, usage: None };
+		let answer = AnswerAsk { answer: Answer::Question { text: "Large".into(), note: None }, usage: None };
 		client(&setup.guild.url, "dev-person-bob").answer_ask(me, &passed.id, &answer, &random()).await?;
 		let done = setup.reach(&item.id, Status::Completed, 60).await?;
 
@@ -4800,7 +5066,7 @@ async fn an_answer_ends_when_nobody_waits_for_it_any_more() -> Outcome {
 	setup.has_every_event().await?;
 	seconds(2).await;
 	assert!(grows(&beat(3)).await);
-	let theirs = AnswerAsk { answer: Answer::Question { text: "Yes".into() }, usage: None };
+	let theirs = AnswerAsk { answer: Answer::Question { text: "Yes".into(), note: None }, usage: None };
 	bob.answer_ask(me, &fourth.id, &theirs, &random()).await?;
 	assert_eq!(ends(3, &fourth).await?.answered_by, Some(contact));
 
@@ -4848,8 +5114,8 @@ async fn a_runner_that_dies_while_it_answers_leaves_nothing_behind() -> Outcome 
 fn before_program(setup: &Setup, script: &str) -> Outcome {
 	let path = setup.folder.join("agent.sh");
 	fs::rename(&path, setup.folder.join("working.sh"))?;
-	fs::write(&path, format!("#!/bin/sh\nhere=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"\n"))?;
-	fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+	let body = format!("here=$(dirname \"$0\")\n{script}\nexec \"$here/working.sh\" \"$@\"");
+	test_script::write(&path, &body, 0o700)?;
 	Ok(())
 }
 
@@ -5887,5 +6153,142 @@ async fn a_person_removes_one_agent_and_the_runner_restarts() -> Outcome {
 	let back = setup.give(0, json!([["tool", "finish", {"summary":"Back"}]])).await?;
 	setup.reach(&back.id, Status::Completed, 40).await?;
 	assert_eq!(setup.log()?[before..].matches(removed).count(), 2);
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn command_reports_reach_the_review_and_history_even_after_a_lost_reply() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 1, 1).await?;
+	let (busy, port) = Busy::before(guild.url.clone()).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+	setup.again_at(&port).await?;
+	setup.environment.push(("TEST_SECRET", "abcdefgh".into()));
+	setup.environment.push(("BLANK_SECRET", " ".repeat(8)));
+	let script = r#"test -f "$CHECK_REPORT_FILE" && test ! -s "$CHECK_REPORT_FILE"
+case "$CHECK_REPORT_FILE" in "$PWD"/*) exit 7;; esac
+echo "$CHECK_REPORT_FILE" > "$OUTPUT/path"
+case "$(cat "$OUTPUT/case")" in
+missing) exit 0;;
+blank) printf '  \n' > "$CHECK_REPORT_FILE";;
+hidden) printf '%8s' '' > "$CHECK_REPORT_FILE";;
+long) printf '%02049d' 0 > "$CHECK_REPORT_FILE";;
+crossing) printf '%02044d%s' 0 "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
+secret) printf 'Checked %s' "$SOME_API_KEY" > "$CHECK_REPORT_FILE";;
+expanded) printf '%02038d%sé' 0 "$TEST_SECRET" > "$CHECK_REPORT_FILE";;
+invalid) printf '\377' > "$CHECK_REPORT_FILE";;
+fail) printf 'One failed' > "$CHECK_REPORT_FILE"; exit 8;;
+timeout) printf 'Still checking' > "$CHECK_REPORT_FILE"; sleep 30;;
+pass) printf 'Checked two cases\nBoth passed' > "$CHECK_REPORT_FILE";;
+esac"#;
+	setup
+		.use_commands(&format!(
+			"[agents.commands.validate]\ntimeout_seconds = 2\nrun = [\"sh\", \"-ec\", '''{script}''']"
+		))
+		.await?;
+	let o = &setup.office;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, approval) = workflow::reporting(&setup.guild, o).await?;
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	let commit = git(&setup.repository(), &["rev-parse", "HEAD"]);
+	let reader = client(&setup.guild.url, "dev-person-bob");
+	let expanded = format!("{}[removed]", "0".repeat(2038));
+	for (case, exit, text) in [
+		("pass", 0, Some("Checked two cases\nBoth passed")),
+		("missing", 0, None),
+		("blank", 0, None),
+		("hidden", 0, None),
+		("long", 0, None),
+		("crossing", 0, None),
+		("secret", 0, Some("Checked [removed]")),
+		("expanded", 0, Some(expanded.as_str())),
+		("invalid", 0, None),
+		("fail", 8, Some("One failed")),
+		("timeout", 124, Some("Still checking")),
+	] {
+		fs::write(setup.folder.join("case"), case)?;
+		if case == "pass" {
+			*busy.trouble() = Trouble { with: "submit", times: 2, done: true, keys: vec![] };
+		}
+		let (check, review) = workflow::to_check(o, &cid, &commit).await?;
+		let done = setup.reach(&check.id, Status::Completed, 30).await?;
+		assert_eq!(values(&done)["report"], json!(text), "{case}");
+		assert_eq!(values(&done)["exit_code"], exit, "{case}");
+		assert!(!Path::new(fs::read_to_string(setup.folder.join("path"))?.trim()).exists());
+		assert_eq!(setup.runs(&check.id).await?.len(), 1);
+		if case == "pass" {
+			until(
+				"the runner repeats the lost answer",
+				20,
+				async || Ok((busy.trouble().keys.len() == 2).then_some(())),
+			)
+			.await?;
+			let keys = busy.trouble().keys.clone();
+			assert_eq!(keys[0], keys[1]);
+		}
+		let graph = p.get_contract_graph(id, &check.root_id).await?;
+		let evidence = json!(graph.nodes[2].evidence);
+		let passed = matches!(case, "pass" | "secret" | "expanded");
+		assert_eq!(evidence["passed"], passed, "{case}");
+		assert_eq!(evidence["timed_out"] == true, case == "timeout");
+		assert_eq!(evidence["report"], json!(text));
+		let entries = p.list_contract_history(id, &check.root_id, &PageQuery::default()).await?.items;
+		assert_eq!(entries.iter().filter(|e| json!(e)["evidence"] == evidence).count(), 1);
+		let briefing = reader.claim_work_item(id, &review.id, &claim(None), &random()).await?;
+		let goal = &briefing.work_item.goal;
+		assert!(
+			goal.contains("Read this note") && goal.contains(if passed { "passed." } else { "did not pass." }),
+			"{goal}"
+		);
+		if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
+			assert!(goal.contains(&text.replace('\n', "\n> ")));
+			assert!(!setup.said(&check.id).await?.join("\n").contains(text));
+			assert!(entries.iter().all(|entry| !json!(entry.body).to_string().contains(text.lines().next().unwrap())));
+		}
+		assert!(p.verify_contract_run(id, &check.root_id).await?.ok);
+	}
+	setup.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_session_after_restart_gets_the_same_review_evidence() -> Outcome {
+	let guild = Guild::with(2, vec![("GUILD_CONTRACTS", "true".into())]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 1).await?;
+	let mut setup = Setup::with(guild, office, "token_command = [\"echo\", \"dev-service-svc\"]").await?;
+	setup.use_commands("[agents.commands.validate]\nrun = [\"true\"]").await?;
+	let o = &setup.office;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let (cid, mut approval) = workflow::reporting(&setup.guild, o).await?;
+	approval.roles.insert("reader".into(), Assignee::Agent(o.agents[1].id.clone()));
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	setup.runner.take().unwrap().kill().await?;
+	let commit = git(&setup.repository(), &["rev-parse", "HEAD"]);
+	let (check, review) = workflow::to_check(o, &cid, &commit).await?;
+	let worker = o.worker(0);
+	let held = worker.claim_work_item(id, &check.id, &claim(None), &random()).await?;
+	let answer = serde_json::from_value(json!({"result":{"summary":"Checked","output":{"values":{
+		"command":"validate","exit_code":0,"duration_ms":1,"output_sha256":"3".repeat(64),
+		"commit":commit,"report":"Two cases passed"
+	}}}}))?;
+	worker.submit_run(&guild_client::Held::from(&held), &answer, &random()).await?;
+
+	let steps = setup.folder.join("steps.json");
+	fs::write(&steps, json!([["write", "first", "$work.goal"], ["sleep", 600]]).to_string())?;
+	setup.run()?;
+	let first = setup.wait_for_file(&review.id, "first").await?;
+	setup.keeps_sessions().await?;
+	setup.runner.take().unwrap().kill().await?;
+	let goal = fs::read_to_string(first)?;
+	assert!(goal.contains("Report: Two cases passed") && goal.contains("Read this note"), "{goal}");
+	let mut run = setup.kept()?;
+	run["session"] = "gone".into();
+	fs::write(setup.kept_in()?, run.to_string())?;
+	fs::write(&steps, json!([["write", "second", "$work.goal"], ["sleep", 600]]).to_string())?;
+	setup.run()?;
+	let second = setup.wait_for_file(&review.id, "second").await?;
+	assert_eq!(fs::read_to_string(second)?, goal);
+	assert_eq!(setup.runs(&review.id).await?.len(), 1);
 	setup.clean().await
 }

@@ -7,25 +7,18 @@ use std::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{BuildResult as Result, excerpt, problem, source::PROGRAM, syntax::Functions};
+use crate::{BuildResult as Result, KIT_FILES, Phase, excerpt, problem, source::PROGRAM, syntax::Functions};
 
 pub const RUST: &str = "1.100.1";
 pub const VERUS: &str = "0.2026.12.20.7c69201";
 const TARGET: &str = "wasm32-unknown-unknown";
 const CHECK: &str = include_str!("../../../scripts/check_proofs.py");
 
-const PROOF: &[&str] = &[
-	"--crate-type",
-	"lib",
-	"--crate-name",
-	"contract_logic",
-	"--edition",
-	"2024",
-	"--no-cheating",
-	"--output-json",
-	"--error-format=json",
-	"lib.rs",
-];
+const PROOF: &[&str] =
+	&["--crate-type", "lib", "--edition", "2024", "--no-cheating", "--output-json", "--error-format=json", "lib.rs"];
+const EXPORT: &[&str] = &["--crate-name", "workflow_kit", "--export", "kit.vir", "--compile"];
+const IMPORT: &[&str] = &["--crate-name", "contract_logic", "--num-threads", "2"];
+const KIT_COVERAGE: &[&str] = &["-I", "-c", CHECK, "--kit", "results.json"];
 const COVERAGE: &[&str] = &["-I", "-c", CHECK, "--contract", "results.json"];
 const COMMON: &[&str] = &[
 	"--edition=2024",
@@ -44,7 +37,10 @@ const COMMON: &[&str] = &[
 	"codegen-units=1",
 	"--remap-path-prefix=.=src",
 ];
-const LOGIC: &[&str] = &["-Funsafe-code", "--crate-type=rlib", "--crate-name=contract_logic", "logic/lib.rs"];
+const KIT: &[&str] =
+	&["-Funsafe-code", "--crate-type=rlib", "--crate-name=workflow_kit", "--out-dir", "wasm", "lib.rs"];
+const LOGIC: &[&str] =
+	&["-Funsafe-code", "--crate-type=rlib", "--crate-name=contract_logic", "--extern", "workflow_kit", "logic/lib.rs"];
 const ADAPTER: &[&str] = &[
 	"--crate-type=cdylib",
 	"--extern",
@@ -80,7 +76,7 @@ pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
 	for part in ["adapter.rs", adapter, VERUS, RUST] {
 		add(&mut library, part);
 	}
-	for args in [PROOF, COVERAGE, COMMON, LOGIC, ADAPTER] {
+	for args in [PROOF, EXPORT, IMPORT, KIT_COVERAGE, COVERAGE, COMMON, KIT, LOGIC, ADAPTER] {
 		add(&mut library, &args.len().to_string());
 		for arg in args {
 			add(&mut library, arg);
@@ -94,6 +90,7 @@ pub fn identity(files: &[(&str, &str)], adapter: &str) -> Identity {
 
 pub struct Tools {
 	rustc: PathBuf,
+	linker: PathBuf,
 	verus: PathBuf,
 }
 
@@ -131,11 +128,37 @@ impl Tools {
 		}
 		let version = query(Command::new(&verus).arg("--version"), &format!("install Verus {VERUS} and set VERUS"))?;
 		versions(&rust, &version)?;
-		Ok(Self { rustc, verus })
+		// The absolute path lets rustc spawn the same linker without opening a socket pair for PATH lookup.
+		let host = query(Command::new(&rustc).args(["--print", "target-libdir"]), &missing)?;
+		let linker = Path::new(&host).with_file_name("bin").join("rust-lld");
+		Ok(Self { rustc, linker, verus })
 	}
 
-	pub(super) fn prove(&self, root: &Path, names: &Functions) -> Result<()> {
-		let report = run(Command::new(&self.verus).current_dir(root).args(PROOF), "verifier")?;
+	pub(super) fn prepare_kit(&self, dir: &Path) -> Result<()> {
+		for &(name, text) in KIT_FILES {
+			fs::write(dir.join(name), text)?;
+		}
+		let mut command = Command::new(&self.verus);
+		command.args(EXPORT);
+		Self::verify(&mut command, dir, &Functions::default(), KIT_COVERAGE)?;
+		fs::create_dir(dir.join("wasm"))?;
+		run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(KIT), "compiler")?;
+		Ok(())
+	}
+
+	pub(super) fn prove(&self, root: &Path, names: &Functions, kit: Option<&Path>) -> Result<()> {
+		let mut command = Command::new(&self.verus);
+		command.args(IMPORT);
+		if let Some(kit) = kit {
+			let mut metadata = std::ffi::OsString::from("workflow_kit=");
+			metadata.push(kit.join("kit.vir"));
+			command.arg("-L").arg(kit).args(["--extern", "workflow_kit", "--import"]).arg(metadata);
+		}
+		Self::verify(&mut command, root, names, COVERAGE)
+	}
+
+	fn verify(command: &mut Command, root: &Path, names: &Functions, coverage: &[&str]) -> Result<()> {
+		let report = run(command.current_dir(root).args(PROOF), "verifier")?;
 		if report.trim_ascii().is_empty() {
 			return Err(stopped("verifier"));
 		}
@@ -144,15 +167,19 @@ impl Tools {
 		let parsed: Value = serde_json::from_slice(&report).map_err(|_| io::Error::other("invalid Verus report"))?;
 		check_names(&parsed, names)?;
 		fs::write(root.join("results.json"), report)?;
-		Self::coverage(root)
+		Self::coverage(root, names, coverage)
 	}
 
-	fn coverage(root: &Path) -> Result<()> {
+	fn coverage(root: &Path, names: &Functions, coverage: &[&str]) -> Result<()> {
 		let checked = Command::new("python3")
 			.current_dir(root)
-			.args(COVERAGE)
+			.args(coverage)
 			.output()
 			.map_err(|_| io::Error::other("install Python 3"))?;
+		Self::check_coverage(checked, names)
+	}
+
+	fn check_coverage(checked: Output, names: &Functions) -> Result<()> {
 		if !checked.status.success() {
 			let stderr = String::from_utf8_lossy(&checked.stderr);
 			let mut fields = stderr.trim().splitn(4, ':');
@@ -166,20 +193,56 @@ impl Tools {
 			}
 			return Err(io::Error::other(excerpt(stderr.trim())).into());
 		}
+		let report = std::str::from_utf8(&checked.stdout).map_err(|_| stopped("coverage checker"))?;
+		let mut lines = report.lines();
+		for (prefix, label, expected) in
+			[("Verus checked ", " rules: ", &names.rules), ("and ", " proofs about them: ", &names.proofs)]
+		{
+			let Some((count, list)) =
+				lines.next().and_then(|s| s.strip_prefix(prefix)).and_then(|s| s.split_once(label))
+			else {
+				return Err(stopped("coverage checker"));
+			};
+			let entries: std::collections::BTreeSet<_> = list.split(", ").filter(|s| !s.is_empty()).collect();
+			let author = entries.iter().filter_map(|s| s.strip_prefix("contract::"));
+			if count.parse::<usize>() != Ok(entries.len()) || !author.eq(expected.keys().map(String::as_str)) {
+				return Err(stopped("coverage checker"));
+			}
+		}
+		// A report that stops early has too few names for its count, or its last name has no end.
+		if lines.next().is_some() || !report.ends_with('\n') {
+			return Err(stopped("coverage checker"));
+		}
 		Ok(())
 	}
 
-	fn compile(&self, dir: &Path) -> Result<Vec<u8>> {
+	fn compile(&self, dir: &Path, kit: &Path) -> Result<Vec<u8>> {
 		for args in [LOGIC, ADAPTER] {
-			run(Command::new(&self.rustc).current_dir(dir).args(COMMON).args(args), "compiler")?;
+			let mut command = Command::new(&self.rustc);
+			command.current_dir(dir).args(COMMON).args(args).arg("-L").arg(kit.join("wasm"));
+			if args == ADAPTER {
+				let mut linker = std::ffi::OsString::from("linker=");
+				linker.push(&self.linker);
+				// The linker starts one thread for each processor of the host. The module is the same with one.
+				command.arg("-C").arg(linker).args(["-C", "link-arg=--threads=1"]);
+			}
+			run(&mut command, "compiler")?;
 		}
 		match fs::read(dir.join("adapter.wasm")) {
+			Ok(bytes) if bytes.is_empty() => Err(stopped("compiler")),
 			Err(e) if e.kind() == io::ErrorKind::NotFound => Err(stopped("compiler")),
 			result => Ok(result?),
 		}
 	}
 
-	pub fn module(&self, files: &[(&str, &str)], adapter: &str, names: &Functions) -> Result<Vec<u8>> {
+	pub fn module(
+		&self,
+		files: &[(&str, &str)],
+		adapter: &str,
+		names: &Functions,
+		kit: &Path,
+		phase: &mut dyn FnMut(Phase),
+	) -> Result<Vec<u8>> {
 		let first = tempfile::tempdir()?;
 		let second = tempfile::tempdir()?;
 		for dir in [&first, &second] {
@@ -190,8 +253,10 @@ impl Tools {
 			}
 			fs::write(dir.path().join("adapter.rs"), adapter)?;
 		}
-		self.prove(&first.path().join("logic"), names)?;
-		Ok(identical(self.compile(first.path())?, self.compile(second.path())?)?)
+		phase(Phase::Proof);
+		self.prove(&first.path().join("logic"), names, Some(kit))?;
+		phase(Phase::Translation);
+		Ok(identical(self.compile(first.path(), kit)?, self.compile(second.path(), kit)?)?)
 	}
 }
 
@@ -199,7 +264,7 @@ fn check_names(report: &Value, names: &Functions) -> io::Result<()> {
 	if report["verus"]["version"] != VERUS {
 		return Err(io::Error::other(format!("expected a report from Verus {VERUS}")));
 	}
-	for name in names.rules.union(&names.proofs) {
+	for name in names.rules.keys().chain(names.proofs.keys()) {
 		if report["func-details"].get(format!("contract_logic::contract::{name}")).is_none() {
 			return Err(io::Error::other(format!("Verus did not check contract::{}", excerpt(name))));
 		}
@@ -215,7 +280,7 @@ fn identical(a: Vec<u8>, b: Vec<u8>) -> io::Result<Vec<u8>> {
 }
 
 fn stopped(tool: &str) -> crate::BuildError {
-	problem(PROGRAM, 1, 1, format!("the {tool} stopped without reporting a result")).into()
+	io::Error::other(format!("the {tool} stopped without reporting a result")).into()
 }
 
 fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
@@ -223,12 +288,18 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 	if status.success() {
 		return Ok(stdout);
 	}
+	if status.code().is_none() {
+		return Err(stopped(tool));
+	}
 	let mut message = None;
 	for line in stderr.split(|b| *b == b'\n') {
 		if let Ok(d) = serde_json::from_slice::<Value>(line)
 			&& d["level"] == "error"
 			&& let Some(text) = d["message"].as_str()
 		{
+			if text.contains("Resource temporarily unavailable") {
+				return Err(io::Error::other(format!("{tool} could not start a process")).into());
+			}
 			message.get_or_insert_with(|| text.to_owned());
 			if let Some(spans) = d["spans"].as_array()
 				&& let Some(s) = spans.iter().find(|s| s["is_primary"] == true).or_else(|| spans.first())
@@ -245,11 +316,15 @@ fn run(cmd: &mut Command, tool: &str) -> Result<Vec<u8>> {
 		}
 	}
 	let reason = message.unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_owned());
-	if status.code().is_none() || reason.is_empty() {
+	if reason.is_empty() {
 		return Err(stopped(tool));
 	}
 	Err(io::Error::other(format!("{tool} failed with {status}: {}", excerpt(&reason))).into())
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../scripts/test_script.rs"]
+mod test_script;
 
 #[cfg(test)]
 mod tests {
@@ -266,6 +341,22 @@ mod tests {
 		assert!(identical(vec![1, 2], vec![1, 3]).is_err());
 	}
 	#[test]
+	fn kit_coverage_requires_the_shared_rules() {
+		let dir = tempfile::tempdir().unwrap();
+		let root = dir.path();
+		for &(name, text) in KIT_FILES {
+			fs::write(root.join(name), text).unwrap();
+		}
+		let report = serde_json::json!({
+			"verification-results":{"success":true,"errors":0,"is-verifying-entire-crate":true,"verified":200},
+			"func-details":{}
+		});
+		fs::write(root.join("results.json"), report.to_string()).unwrap();
+		let error = Tools::coverage(root, &Functions::default(), KIT_COVERAGE).unwrap_err();
+		assert!(matches!(error, crate::BuildError::Tool(e) if e.to_string().contains("workflow_kit::kit::")));
+	}
+
+	#[test]
 	fn coverage_requires_every_file_name_and_a_whole_crate_run() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
@@ -280,7 +371,7 @@ mod tests {
 		});
 		let check = |v: &Value| {
 			fs::write(root.join("results.json"), v.to_string()).unwrap();
-			Tools::coverage(root).map_err(|e| match e {
+			Tools::coverage(root, &names, COVERAGE).map_err(|e| match e {
 				crate::BuildError::Tool(e) => e,
 				crate::BuildError::Refused(p) => panic!("unexpected source problem {p:?}"),
 			})
@@ -303,11 +394,18 @@ mod tests {
 	}
 	#[cfg(unix)]
 	fn script(root: &Path, name: &str, body: &str) -> PathBuf {
-		use std::os::unix::fs::PermissionsExt;
 		let path = root.join(name);
-		fs::write(&path, format!("#!/bin/sh\nset -eu\n{body}\n")).unwrap();
-		fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+		test_script::write(&path, &format!("set -eu\n{body}"), 0o700).unwrap();
 		path
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn a_rewritten_tool_runs_while_an_old_writer_is_open() {
+		let dir = tempfile::tempdir().unwrap();
+		let _writer = fs::File::create(dir.path().join("tool")).unwrap();
+		let tool = script(dir.path(), "tool", "echo ready");
+		assert_eq!(run(&mut Command::new(tool), "compiler").unwrap(), b"ready\n");
 	}
 
 	#[cfg(unix)]
@@ -345,40 +443,93 @@ case " $* " in
     *) exit 2 ;;
 esac"#,
 		);
-		let tools = Tools { rustc, verus: verifier(&report.to_string()) };
-		assert_eq!(tools.module(&files, "", &names).unwrap(), b"module\n");
+		let tools = Tools { linker: "rust-lld".into(), rustc, verus: verifier(&report.to_string()) };
+		assert_eq!(tools.module(&files, "", &names, root, &mut |_| {}).unwrap(), b"module\n");
 		// Python sees every name in the files. Only the parsed inventory can catch this one.
-		names.proofs.insert("absent".into());
-		let error = tools.module(&files, "", &names).unwrap_err();
+		names.proofs.insert("absent".into(), 1);
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("absent")));
 		names.proofs.remove("absent");
 		let mut partial = report;
 		partial["verification-results"]["is-verifying-entire-crate"] = false.into();
 		verifier(&partial.to_string());
-		let error = tools.module(&files, "", &names).unwrap_err();
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("whole")));
 		verifier("not a report");
-		let error = tools.module(&files, "", &names).unwrap_err();
+		let error = tools.module(&files, "", &names, root, &mut |_| {}).unwrap_err();
 		assert!(matches!(error,crate::BuildError::Tool(e) if e.to_string().contains("invalid Verus")));
 	}
 
 	#[cfg(unix)]
 	#[test]
-	fn interrupted_tools_report_a_source_problem() {
+	fn interrupted_or_silent_tools_are_tool_faults() {
 		let dir = tempfile::tempdir().unwrap();
 		let root = dir.path();
-		for body in ["echo 'fatal runtime error' >&2; kill -TERM $$", "exit 1", "exit 0"] {
+		for body in [
+			"echo 'fatal runtime error' >&2; kill -TERM $$",
+			r#"echo '{"level":"error","message":"partial","spans":[{"line_start":2}]}' >&2; kill -TERM $$"#,
+			"exit 1",
+			"exit 0",
+		] {
 			let tool = script(root, "stop", body);
-			let tools = Tools { rustc: tool.clone(), verus: tool };
+			let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
 			for (name, error) in [
-				("verifier", tools.prove(root, &Functions::default()).unwrap_err()),
-				("compiler", tools.compile(root).unwrap_err()),
+				("verifier", tools.prove(root, &Functions::default(), None).unwrap_err()),
+				("compiler", tools.compile(root, root).unwrap_err()),
 			] {
-				let crate::BuildError::Refused(p) = error else { panic!("{error:?}") };
-				assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 1, 1));
-				assert!(p.text.contains(name) && p.text.contains("stopped"), "{p:?}");
+				let crate::BuildError::Tool(error) = error else { panic!("{error:?}") };
+				let text = error.to_string();
+				assert!(text.contains(name) && text.contains("stopped"), "{text}");
 			}
 		}
+		let silent = Command::new(script(root, "silent", "exit 0")).output().unwrap();
+		assert!(matches!(Tools::check_coverage(silent, &Functions::default()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn coverage_counts_must_match_the_inventory_and_the_source() {
+		let names = crate::syntax::parse(include_str!("../../../contracts/builder/tests/small/contract.rs")).unwrap();
+		let rules = "2 rules: contract::next, contract::start";
+		let proofs = "2 proofs about them: contract::one_order, contract::outline";
+		for (rules, proofs) in [
+			("2 rules: contract::next", proofs),
+			("1 rules: contract::next", proofs),
+			("2 rules: contract::next, contract::next", proofs),
+			(rules, "2 proofs about them: contract::outline"),
+			(rules, "1 proofs about them: contract::outline"),
+		] {
+			let checked = Command::new("echo").arg(format!("Verus checked {rules}\nand {proofs}")).output().unwrap();
+			assert!(matches!(Tools::check_coverage(checked, &names), Err(crate::BuildError::Tool(_))), "{rules}");
+		}
+		let report = format!(
+			"Verus checked {rules}\nand 3 proofs about them: contract::one_order, contract::outline, wire::round_trip\n"
+		);
+		for (end, complete) in [(0, true), (1, false), (4, false), (16, false), (report.len() - 40, false)] {
+			let checked = Command::new("printf").args(["%s", &report[..report.len() - end]]).output().unwrap();
+			assert_eq!(Tools::check_coverage(checked, &names).is_ok(), complete, "{end} bytes missing");
+		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn empty_module_is_a_tool_fault() {
+		let dir = tempfile::tempdir().unwrap();
+		let tool = script(dir.path(), "empty", ": > adapter.wasm");
+		let tools = Tools { linker: "rust-lld".into(), rustc: tool.clone(), verus: tool };
+		assert!(matches!(tools.compile(dir.path(), dir.path()), Err(crate::BuildError::Tool(_))));
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn unable_to_start_a_tool_is_not_a_source_diagnostic() {
+		let dir = tempfile::tempdir().unwrap();
+		let msg = serde_json::json!({
+			"level":"error", "message":"could not exec the linker: Resource temporarily unavailable (os error 11)",
+			"spans":[{"file_name":PROGRAM,"line_start":1}]
+		});
+		let tool = script(dir.path(), "error", &format!("echo '{msg}' >&2; exit 1"));
+		assert!(matches!(run(&mut Command::new(tool), "compiler"), Err(crate::BuildError::Tool(_))));
 	}
 
 	#[cfg(unix)]
@@ -413,7 +564,9 @@ esac"#,
 		let root = dir.path();
 		fs::write(root.join("lib.rs"), "pub mod contract;").unwrap();
 		fs::write(root.join(PROGRAM), "\nfn extra() {}").unwrap();
-		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root) else { panic!("expected a source problem") };
+		let Err(crate::BuildError::Refused(p)) = Tools::coverage(root, &Functions::default(), COVERAGE) else {
+			panic!("expected a source problem")
+		};
 		assert_eq!((p.file.as_str(), p.line, p.column), (PROGRAM, 2, 1));
 		assert!(p.text.contains("extra promises nothing"));
 	}

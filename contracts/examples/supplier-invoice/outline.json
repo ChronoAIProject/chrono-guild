@@ -1,0 +1,45 @@
+{
+  "name": "Check a supplier invoice",
+  "needs": [
+    {"name":"invoice", "type":"text", "required":true, "about":"Supplier invoice and line items"},
+    {"name":"order", "type":"text", "required":true, "about":"Purchase order with agreed prices and quantities"},
+    {"name":"receipt", "type":"text", "required":true, "about":"Goods received, including any shortages"}
+  ],
+  "roles": [
+    {"name":"accounts_payable", "about":"Prepare or correct the invoice record. Include each line, the total and any differences."},
+    {"name":"checker", "about":"Compare the record with the invoice, purchase order and goods received. Report any differences.", "never":["accounts_payable","finance_manager"]},
+    {"name":"finance_manager", "about":"Accept the checked record or stop. If checks still fail, decide how to proceed by hand.", "person":true}
+  ],
+  "limits": {"steps":8, "at_once":1, "days":5},
+  "steps": [
+    {"number":1, "name":"Prepare the invoice record", "kind":"work", "role":"accounts_payable",
+     "gives":[{"name":"record", "type":"text", "required":true}]},
+    {"number":2, "name":"Check the record against the order and goods received", "kind":"review", "role":"checker"},
+    {"number":3, "name":"Correct the invoice record", "kind":"work", "role":"accounts_payable",
+     "gives":[{"name":"record", "type":"text", "required":true}]},
+    {"number":4, "name":"Accept the invoice record?", "kind":"decide", "role":"finance_manager",
+     "options":["Yes", "Stop"], "release":"Yes"},
+    {"number":5, "name":"The record still fails review. What next?", "kind":"decide", "role":"finance_manager",
+     "options":["Stop", "I continue by hand"]}
+  ],
+  "states": [
+    {"number":1, "name":"Preparing", "phase":"Building", "steps":[1], "next":[
+      {"to":2, "when":"Record ready"},
+      {"to":7, "when":"Preparation failed"}]},
+    {"number":2, "name":"Reviewing", "phase":"Checking", "steps":[2], "next":[
+      {"to":3, "when":"First or second review did not pass"},
+      {"to":4, "when":"Record passed review"},
+      {"to":5, "when":"Third review did not pass"}]},
+    {"number":3, "name":"Correcting", "phase":"Repairing", "steps":[3], "next":[
+      {"to":2, "when":"Correction ready"},
+      {"to":7, "when":"Correction failed"}]},
+    {"number":4, "name":"Awaiting approval", "phase":"Deciding", "steps":[4], "next":[
+      {"to":6, "when":"Finance manager accepts the record"},
+      {"to":7, "when":"Approval refused or failed"}]},
+    {"number":5, "name":"Asking what to do", "phase":"Asking", "steps":[5], "next":[
+      {"to":7, "when":"Either answer or a failed decision"}]},
+    {"number":6, "name":"Done", "steps":[], "next":[]},
+    {"number":7, "name":"Stopped", "steps":[], "next":[]}
+  ],
+  "commands": []
+}

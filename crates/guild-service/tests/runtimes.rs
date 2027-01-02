@@ -741,7 +741,7 @@ async fn a_list_of_questions_shows_what_each_caller_may_read() -> Outcome {
 			)
 			.await?,
 	);
-	let answer = AnswerAsk { answer: Answer::Question { text: "This one".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "This one".into(), note: None }, usage: None };
 	person.answer_ask(id, &asks[1].id, &answer, &random()).await?;
 	let release = Release { reason: "Not mine".into(), counts: true, continuation: None, usage: None };
 	second.release_run(&Held::from(&run), &release, &random()).await?;

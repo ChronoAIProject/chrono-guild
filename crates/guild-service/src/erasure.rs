@@ -671,6 +671,7 @@ impl Job<'_> {
 				outline.needs.clear();
 				outline.roles.clear();
 				outline.commands.clear();
+				outline.reviewed = None;
 				outline.steps.clear();
 				outline.states.clear();
 				version.examples.clear();
@@ -860,6 +861,9 @@ impl Own {
 			doc = cx.tx.get(&doc.key()).await?.ok_or_else(not_found)?;
 		}
 		doc.erased = true;
+		if let Some(end) = &mut doc.run.ended {
+			end.detail = None;
+		}
 		doc.approval.roles.clear();
 		doc.approval.checks.clear();
 		doc.needs.clear();
@@ -935,8 +939,9 @@ impl Own {
 						choices.clear();
 					}
 				}
-				if author && let Some(Answer::Question { text }) = &mut doc.ask.answer {
+				if author && let Some(Answer::Question { text, note }) = &mut doc.ask.answer {
 					*text = GONE.into();
+					*note = None;
 				}
 			})
 			.await?;
@@ -975,7 +980,10 @@ impl Own {
 			}
 			if let Some(answer) = doc.ask.answer.as_mut().filter(|_| answered) {
 				match answer {
-					Answer::Question { text } => *text = GONE.into(),
+					Answer::Question { text, note } => {
+						*text = GONE.into();
+						*note = None;
+					}
 					Answer::Review { feedback: text, .. }
 					| Answer::Routing { note: text, .. }
 					| Answer::Decision { note: text, .. } => text.clear(),

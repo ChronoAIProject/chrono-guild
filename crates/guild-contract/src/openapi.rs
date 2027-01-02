@@ -5,6 +5,7 @@ use crate::{
 	CONTRACT_VERSION, PRODUCT_NAME,
 	common::HIGHEST,
 	confirmation::{ConfirmedAnswer, ConfirmedRequest, RequestOperation},
+	contracts::StoppedResult,
 	error::{ErrorCode, Problem},
 	ids::StreamId,
 	operation::*,
@@ -17,9 +18,9 @@ pub fn document() -> Value {
 	let mut generator =
 		SchemaSettings::draft2020_12().with(|s| s.definitions_path = "/components/schemas".into()).into_generator();
 	let problem = generator.subschema_for::<Problem>();
-	// No operation has it as its own body. It stands in `input`, which can be any JSON.
+	// Operations carry these in free JSON fields or in a confirmation token.
 	generator.subschema_for::<GithubIssue>();
-	// The same. It stands in a token.
+	generator.subschema_for::<StoppedResult>();
 	generator.subschema_for::<ConfirmedAnswer>();
 	generator.subschema_for::<ConfirmedRequest>();
 
@@ -195,7 +196,7 @@ fn who(operation: &Operation) -> String {
 	if let Some(approved) = RequestOperation::named(operation.id) {
 		let limits = match approved {
 			RequestOperation::UpdateWorkspace => {
-				" A page can approve only `coordinator` and `coordinator_reads_all`. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it."
+				" A page can approve the coordinator, `limits`, or both in one request. Send the agent id with `coordinator_reads_all` true to appoint it, or null for `coordinator` to remove it. Omit `coordinator_reads_all` without `coordinator`. In `limits`, send at least one number. Keep or lower each ceiling and keep or lengthen `period_seconds`. Compare with the stored value or, if absent, its default. A raise, a shorter period, a null limit or any other workspace setting needs a signed-in person."
 			}
 			RequestOperation::CreateTrigger => " A page can approve only a `schedule`.",
 			RequestOperation::UpdateTrigger => {

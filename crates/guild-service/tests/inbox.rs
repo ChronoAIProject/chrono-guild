@@ -113,7 +113,7 @@ async fn people_find_what_waits_for_them() -> Outcome {
 	assert_eq!(alice.update_inbox_entry(&entries[1].id, Read).await?.state, Read);
 	assert_eq!(code(bob.update_inbox_entry(&entries[0].id, Read).await), Some(ErrorCode::NotFound));
 	assert_eq!(reasons(alice).await?, [(Ask, Unread), (Ask, Read)]);
-	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Red".into(), note: None }, usage: None };
 	alice.answer_ask(id, &first.id, &answer, &random()).await?;
 	worker.cancel_ask(id, &second.id, &random()).await?;
 	assert_eq!(reasons(alice).await?, [(Ask, Archived), (Ask, Archived)]);

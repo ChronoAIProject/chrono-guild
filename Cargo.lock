@@ -489,6 +489,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "closed-builder"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "contract-builder",
+ "futures-util",
+ "guild-contract",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rustix",
+ "seccompiler",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2346,7 +2366,7 @@ dependencies = [
 [[package]]
 name = "nyxid-client"
 version = "0.3.1"
-source = "git+https://github.com/ChronoAIProject/NyxID?rev=f13456b0b87f4226166d0b81c6f7084714b68ae8#f13456b0b87f4226166d0b81c6f7084714b68ae8"
+source = "git+https://github.com/ChronoAIProject/NyxID?rev=0027890e40517884fc5557d269781f114994be74#0027890e40517884fc5557d269781f114994be74"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -3137,6 +3157,15 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "security-framework"

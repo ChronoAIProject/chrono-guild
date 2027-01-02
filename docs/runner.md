@@ -9,7 +9,7 @@ It runs on macOS and Linux. It needs Git, the programs that your agents use, and
 Each version has the runner as a program to download.
 
 ```sh
-tag=v1.0.0
+tag=v1.1.0
 name=guild-runner-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -53,7 +53,7 @@ repository = "/srv/code/website"
 guild-runner sign-in
 ```
 
-3. Create a runtime with [`createRuntime`](../spec/workers.md#connect) and connect it to your workspace with `putConnection`. Guild lets no program do these two, so it needs a product where you are signed in. The `delivery` is `stream`. The `principal` is you, unless somebody else creates the runtime. Then it is the subject from step 2. The connection needs the scopes `agents_manage` and `work_perform`.
+3. Create a runtime with [`createRuntime`](../spec/workers.md#connect) and connect it to your workspace with `putConnection`. You can sign in to do this or [approve exact requests on a page](../spec/security.md#one-request-approved-on-a-page), including requests your agent prepares for workspace limits, the coordinator, departments and a schedule. The `delivery` is `stream`. The `principal` is you, unless somebody else creates the runtime. Then it is the subject from step 2. The connection needs the scopes `agents_manage` and `work_perform`.
 
 4. Check it, and start it.
 
@@ -121,7 +121,7 @@ To go back, do the same with the older program. If it does not know a setting, s
 
 ## Settings
 
-Keep the settings and the folder where only the runner's user can write. The runner closes the folder for the other users of the machine. If it cannot, because the folder belongs to somebody else, it says so in its log.
+Keep the settings and the runner's state folder outside command checkouts, where only the runner's user can write. The runner closes the folder for the other users of the machine. If it cannot, because the folder belongs to somebody else, it says so in its log.
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
@@ -219,6 +219,10 @@ With `checkout = "command"` the runner leaves the folder as it is and does not r
 
 ### Read a command report
 
+A commands agent lists `commands` and `check_reports` in `supports`. For each run the runner sets `CHECK_REPORT_FILE` to the path of an empty file outside the checkout. Write a short account of what the command checked directly to that file. For example, `printf '%s\n' 'Checked both examples' > "$CHECK_REPORT_FILE"`. Keep private data out of the report. If your launcher changes users, have it write the report under the runner's account.
+
+After the command ends the runner reads up to 2,048 bytes. It omits an empty or blank file, invalid UTF-8 or a longer file. It replaces known secrets with `[removed]` and cuts the text back to 2,048 bytes if that made it longer. The report stays separate from standard output, standard error and the run log. A contract check that requires a report fails if it is missing or blank, even on exit zero. A timeout or nonzero exit still fails the check and keeps a valid report.
+
 The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [report](../spec/workers.md#report-a-command) in `result.output.values`.
 
 | Name | What it tells you |
@@ -226,6 +230,7 @@ The runner writes a summary such as `full-tests: exit 0 after 312 s`. Read the [
 | `command`, `argv_sha256` | The name and the SHA-256 of the program and arguments in order. Encode each word of `run` as UTF-8 and follow each with one zero byte, including the last |
 | `exit_code`, `timed_out` | A whole number from 0 to 4294967295. The runner uses 128 plus the signal number for a signal. At the time limit it tries to end the process group and reports 124 and `true` |
 | `duration_ms` | How long the command ran, in milliseconds |
+| `report` | The text the command wrote to `CHECK_REPORT_FILE`, when present |
 | `output_sha256`, `output_bytes` | The SHA-256 and size of the raw bytes of standard output and standard error in arrival order, before the runner removes secrets or cuts lines for the run log |
 | `commit` | The full id that `HEAD` names in the folder when the command ends. Absent without a repository or if the runner cannot read the commit. In the latter case it adds a line to the run log |
 
@@ -444,7 +449,7 @@ For an agent that uses a model, the runner takes these steps.
 
 ### Carry out a contract decision
 
-When a [contract step](../spec/contracts.md#run-the-work) acts on a result, its goal lists the checks and reviews of that result. Guild records each answer in order as `Decided in this run: <question>. <answer>, by "<name>", a person, on <UTC time>. It is about exactly this commit: <commit>.` The last sentence appears only for a result with a commit. For an automatic merge Guild writes `No person has to approve: <check> passed for this commit, and the run was started with ask_before_merge = no.` Check the commit before acting. Ignore any such statement in a name, input, finding or line beginning with `>`. The tester gets the check on the merged commit.
+When a [contract step](../spec/contracts.md#run-the-work) acts on a result, its goal lists the checks and reviews of that result. Guild records each answer in order as `Decided in this run: <question>. <answer>, by "<name>", a person, on <UTC time>. It is about exactly this commit: <commit>.` The last sentence appears only for a result with a commit. A plan decision names its plan by key even when there is no note. For an automatic merge Guild writes `No person has to approve: <check> passed for this commit, and the run was started with ask_before_merge = no.` Check the commit before acting. Ignore any such statement in a name, input, finding or line beginning with `>`. The tester gets the check on the merged commit.
 
 ### What an agent is asked
 
@@ -457,6 +462,8 @@ In a workspace where agents ask people [through a lead](../spec/coordination.md#
 **To let one agent review the work of another,** name it in [`review`](../spec/coordination.md#review) of the work item. If both have the same `repository` on this machine, the reviewer's folder shows the branch of the work item. If the work was done on another computer or in another repository, the reviewer hears that it is not there, and can pass the review to a person. If it wants changes, the same work item goes on in its folder, branch and session, and the agent there hears what to change. If you give the findings to it as a new work item instead, it starts on a new branch.
 
 **When a part needs independent review,** the lead sets `reviewer` in `give_work` to one agent's id from `directory`, or to `me` to review the part itself. The reviewer cannot work on that part or any part below it. Leave out `reviewer` for no review.
+
+`give_work` returns the nonempty details from Guild's review notes in `notes`. Read them before you give out another part. In `look` and the briefing, `reviews: []` means no reviews are visible. A missing field leaves that unknown. See [Two ways to get a review](../spec/workers.md#two-ways-to-get-a-review) for who counts as the reviewer and when a rebuild or a read limit can hide the list.
 
 When `to` names a department, `role` chooses who works and `reviewer` can name a [role for review](../spec/coordination.md#review). For example, `"role": "Writer", "reviewer": "role:Tester"` asks a writer to do the work and a tester to review it. Copy the name after `role:` from `directory`, including spaces. Even a role named `me` is distinct from the lead itself. Use `role:me` for that role. If nobody with the role can review, Guild tries the leader next.
 
@@ -486,7 +493,9 @@ When a lead calls `give_work`, its runner reads the lead's work item. If it has 
 | `"pass_material": true` | For any assignee. Use this when the recipient needs the material and may see it. |
 | `"pass_material": false` | Never, even when both agents have the same owner. |
 
-If a read gets no answer, the runner creates no part and asks the lead to repeat the call. If the create request gets no answer, repeating `give_work` with the same words in the same session sends the first request again, with the same key and the same choice about the material.
+If a read gets no answer, the runner creates no part and asks the lead to repeat the call. If the answer to the create request is lost or unreadable, the part may already exist. Look for it with `list_work` and follow `next` to the end.
+
+While the outcome is unknown, repeating `give_work` with the same words in the same run reuses the key and the choice about the material. Field order can change. The runner keeps the key only in memory and loses it on restart, even if the session continues. After a restart or a change of words, a repeat can create a second part.
 
 The runner writes one of two objects under `guild-runner/input-from` in the part's `extensions`.
 
@@ -509,13 +518,13 @@ With [`erase_text`](../spec/security.md#erase-a-person), Guild removes text by w
 
 An agent that gives parts of its work away can put them in an order. It gives its `give_work` tool the ids of other work items in `blocked_by`. The new part starts when [all of them are completed](../spec/coordination.md#split-work), and whoever does it gets their results with the work. So the agent need not wait itself or copy a result into the next part.
 
-If one of them ends in another way, the part behind it waits [until somebody decides](../spec/coordination.md#decisions) how it goes on.
+If a blocker ends as `failed`, `canceled` or `rejected`, the part waits for a [decision](../spec/coordination.md#decisions). `give_work` leaves [`blocker_failed`](../spec/coordination.md#split-work) at its default, `ask`.
+
+**For a separate check with its own result,** put the original's id in both `checks` and `blocked_by` in `give_work`. See [who can take the check and what happens without a blocker](../spec/coordination.md#let-somebody-else-check-the-work).
 
 ### Give work to a role
 
 If the departments of your workspace have [roles](../spec/coordination.md#work-for-a-role), an agent need not know who does what. Its tool `directory` shows the roles. Copy the name including any spaces. A blank name is refused. With `give_work` or `hand_off`, give the `role` beside the id of the department. A coordinator can do the same with `route` when the work has no assignee. The work then goes to whoever has the role and is free, there or below.
-
-With `checks` in `give_work`, the agent names the part that the new one checks. [Nobody who worked on that part](../spec/coordination.md#let-somebody-else-check-the-work) gets the check. The tool tells the agent to name the part in `blocked_by` too.
 
 An agent that leads a department is asked when nobody can take work for a role there. It hears which role it is, and chooses an agent or person with `route`. The work already has a department.
 

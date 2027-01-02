@@ -71,7 +71,7 @@ async fn ask(office: &Office, who: &Client) -> Result<Ask, Error> {
 }
 
 async fn answer(office: &Office, who: &Client, ask: &Ask) -> Result<Ask, Error> {
-	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "All is well".into(), note: None }, usage: None };
 	who.answer_ask(&office.workspace.id, &ask.id, &answer, &random()).await
 }
 
@@ -269,7 +269,7 @@ async fn an_answer_from_before_the_question_came_back_does_not_count() -> Outcom
 	let query = UsageQuery { by: UsageBy::Workspace, from, to, id: None, limit: None, cursor: None };
 	let used = async || Outcome::Ok(office.person.get_usage(id, &query).await?.items.remove(0).input_tokens);
 	let old = AnswerAsk {
-		answer: Answer::Question { text: "From before".into() },
+		answer: Answer::Question { text: "From before".into(), note: None },
 		usage: Some(Usage { input_tokens: 9, ..Default::default() }),
 	};
 	let coordinator = office.worker(0);

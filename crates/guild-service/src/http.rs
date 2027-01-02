@@ -506,6 +506,7 @@ async fn run(
 	let caller = match operation.access {
 		Access::Public | Access::Signed => Caller {
 			subject: String::new(),
+			app: None,
 			name: Called::Nothing,
 			person_present: false,
 			operator: false,
@@ -553,13 +554,18 @@ async fn run(
 		audit_id: crate::vault::new_id(arrived),
 	};
 	let reply = tokio::time::timeout(LONGEST_REQUEST, boxed(|| perform(app, &call))).await;
-	let reply = reply.unwrap_or_else(|_| {
+	let mut reply = reply.unwrap_or_else(|_| {
 		if call.asking.load(Ordering::Relaxed) {
 			tracing::warn!(operation = operation.id, call.request_id, "NyxID did not answer in time");
 			return Err(Missing::Silent.into());
 		}
 		Err(Fault::Unreachable)
 	});
+	if let Err(Fault::Refused(refusal)) = &mut reply
+		&& refusal.code == ErrorCode::PersonRequired
+	{
+		refusal.approvable_on_page.get_or_insert_with(|| RequestOperation::named(operation.id).is_some());
+	}
 	if matches!(reply, Err(Fault::Unreachable)) {
 		tracing::warn!(operation = operation.id, call.request_id, "the database does not answer");
 		return Err(no_database());
@@ -1008,6 +1014,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 		at: Timestamp(call.arrived),
 		actor: Some(cx.actor.clone()).filter(|actor| *actor != Actor::System),
 		subject: call.caller.subject.clone(),
+		app: call.caller.app.clone(),
 		operation: call.operation.id.to_owned(),
 		target,
 		request_id: call.request_id.clone(),
@@ -1024,6 +1031,7 @@ async fn record(cx: &mut Cx<'_>, outcome: AuditOutcome) -> Result<(), Fault> {
 	if workspace_id.is_some() && !cx.changed_fields.is_empty() {
 		let mut told = record.clone();
 		(told.id, told.subject) = (new_id(call.arrived), PLATFORM_ADMINISTRATOR.to_owned());
+		told.app = None;
 		cx.tx.put(&AuditDoc { workspace_id, record: told }).await?;
 	}
 	cx.tx.put(&AuditDoc { workspace_id: None, record }).await

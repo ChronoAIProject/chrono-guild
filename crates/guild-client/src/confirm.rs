@@ -223,7 +223,8 @@ mod tests {
 		let ask: Ask = serde_json::from_value(ask).unwrap();
 		assert!(matches!(ask.to, Party::Member(_)));
 		let workspace = serde_json::from_value(json!("wsp_01jgfj0000e8g9q8q8q8q8q8q8")).unwrap();
-		let answer = AnswerToConfirm::new(&workspace, &ask, Answer::Question { text: "Use the blue one.".into() });
+		let answer =
+			AnswerToConfirm::new(&workspace, &ask, Answer::Question { text: "Use the blue one.".into(), note: None });
 		let stored = serde_json::to_string(&answer).unwrap();
 		let answer: AnswerToConfirm = serde_json::from_str(&stored).unwrap();
 

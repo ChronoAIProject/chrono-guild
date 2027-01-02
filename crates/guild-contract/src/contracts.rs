@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+	ask::StopReason,
 	common::{Actor, Assignee, Party, Revision, Timestamp},
 	ids::*,
 	org::Lifecycle,
@@ -46,6 +47,9 @@ pub struct Contract {
 pub struct BuiltInContract {
 	pub key: String,
 	pub name: String,
+	/// Key of the preceding built-in version of this workflow.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub replaces: Option<String>,
 	pub version: ContractVersion,
 }
 
@@ -86,7 +90,11 @@ pub struct Promise {
 	#[schemars(length(max = 300))]
 	pub text: String,
 	pub proven: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reason: Option<PromiseReason>,
 }
+
+growing_enum!(PromiseReason { AuthorRule, NoProof });
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct BuildRecord {
@@ -149,6 +157,44 @@ pub struct Outline {
 	pub states: Vec<StateOutline>,
 	#[schemars(inner(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$")))]
 	pub commands: Vec<String>,
+	/// Selects the library blocks for a reviewed plan and two stages of checks.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub reviewed: Option<Reviewed>,
+}
+
+impl Outline {
+	pub fn library_phase<'a>(&self, state: &'a StateOutline) -> Option<&'a str> {
+		let phase = state.phase.as_deref().unwrap_or(&state.name);
+		if self.reviewed.as_ref().is_some_and(|r| {
+			matches!(phase, "Challenging" | "Reviewing" | "Trying" | "Draining")
+				|| r.plan_input.is_some() && matches!(phase, "PlanDecision" | "RiskChecks" | "Judging")
+		}) {
+			Some(phase)
+		} else {
+			state.library_phase()
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Reviewed {
+	pub replans: u32,
+	pub repairs: u32,
+	/// Name of the required yes/no input that asks for a vote.
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub vote_input: String,
+	/// Required yes/no input for a person to confirm the plan. Set with delegate_input and replan_choice.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub plan_input: Option<String>,
+	/// Required yes/no input for a judge to decide risks after the data check passes.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 64), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
+	pub delegate_input: Option<String>,
+	/// Exact option in PlanDecision that requests a new plan.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(min = 1, max = 200))]
+	pub replan_choice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -212,6 +258,9 @@ pub struct StepOutline {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[schemars(length(min = 1, max = 56), regex(pattern = "^[A-Za-z0-9_.-]+$"))]
 	pub run: Option<String>,
+	/// Only for a check. Passing also requires a nonblank report from the command.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub report: bool,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	#[schemars(length(max = 10), inner(length(min = 1, max = 200)))]
 	pub options: Vec<String>,
@@ -220,6 +269,9 @@ pub struct StepOutline {
 	#[schemars(length(max = 200))]
 	pub release: Option<String>,
 }
+
+pub const CHECK_REPORTS: &str = "check_reports";
+pub const MAX_CHECK_REPORT_BYTES: usize = 2048;
 
 growing_enum!(StepKind { Work, Check, Review, Decide });
 
@@ -390,9 +442,81 @@ pub struct ContractRun {
 	pub started_at: Timestamp,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub ended_at: Option<Timestamp>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ended: Option<ContractEnd>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ContractEnd {
+	pub reason: ContractEndReason,
+	/// Only for `work_limit`. One of `depth`, `children` or `descendants`.
+	/// Runs that ended before this field was added omit it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub limit: Option<StopReason>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub code: Option<InvalidTurnCode>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
+}
+
+growing_enum!(ContractEndReason {
+	Contract,
+	Closed,
+	AssigneeGone,
+	AccessLost,
+	OrderRefused,
+	InvalidTurn,
+	WorkLimit,
+	TimeLimit
+});
+growing_enum!(InvalidTurnCode { TooMuchComputing, TooMuchMemory, StepNotAllowed });
+
 growing_enum!(ContractRunState { Running, Stopped, Done, Failed, Canceled });
+
+/// The output of a delegated contract run that stopped, as returned by `getWorkItem`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedResult {
+	pub open_points: Vec<OpenPoint>,
+	pub merges: Vec<StoppedOrder>,
+	/// True when the caller cannot see every step.
+	pub partial: bool,
+	/// Number of entries left out to keep the output within 64 KiB.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub omitted: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenPoint {
+	pub reason: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(length(max = 500))]
+	pub findings: Option<String>,
+	/// Present with `findings`. True if Guild shortened them.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub cut: Option<bool>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
+	pub report: Option<String>,
+	#[serde(flatten)]
+	pub source: StoppedOrder,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StoppedOrder {
+	pub step: String,
+	pub order: u32,
+	pub key: String,
+	pub work_item_id: WorkItemId,
+	/// Path to the work item.
+	pub item: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub run_id: Option<RunId>,
+	/// Path to the run log when there is a run.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub log: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub commit: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Head {
@@ -571,6 +695,13 @@ pub enum Evidence {
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		#[schemars(regex(pattern = "^([0-9a-f]{40}|[0-9a-f]{64})$"))]
 		commit: Option<String>,
+		/// Up to 2,048 bytes of UTF-8 from the command, including on failure.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		#[schemars(extend("x-max-bytes" = MAX_CHECK_REPORT_BYTES))]
+		report: Option<String>,
+		/// Why a required report check failed, including a timeout or nonzero exit when the report is missing.
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		reason: Option<String>,
 		passed: bool,
 		#[serde(default, skip_serializing_if = "Option::is_none")]
 		run_id: Option<RunId>,
@@ -623,6 +754,9 @@ pub struct ChainEntry {
 	/// Always an object. Absent only after erasure.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub body: Option<BTreeMap<String, Value>>,
+	/// Current evidence for a visible child. Outside the hashed body and absent after erasure.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub evidence: Option<Evidence>,
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub erased: bool,
 }

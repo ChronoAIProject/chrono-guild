@@ -56,7 +56,15 @@ pub async fn update_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 			return Err(refuse(ErrorCode::InvalidState, why).is(doc.item.status));
 		}
 		let originator = doc.item.originator.clone();
-		cx.check_review(&who, &originator, review, Some(&doc), doc.item.department_id.as_ref()).await?;
+		cx.check_review(
+			&who,
+			&originator,
+			review,
+			doc.item.parent_id.as_ref(),
+			Some(&doc),
+			doc.item.department_id.as_ref(),
+		)
+		.await?;
 	}
 	if let Some(Some(id)) = wanted.project_id.as_ref().filter(|id| **id != doc.item.project_id) {
 		cx.open_project(id, "/project_id").await?;

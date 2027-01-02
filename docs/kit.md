@@ -64,7 +64,7 @@ The mock never belongs on a network that others can reach. It accepts pushes onl
 Each version has the mock as a program to download. This is all that a CI on Linux needs.
 
 ```sh
-tag=v1.0.0
+tag=v1.1.0
 name=guild-mock-$tag-linux-x86_64
 from=https://github.com/ChronoAIProject/chrono-guild/releases/download/$tag
 curl -fsSL --remote-name-all "$from/$name.tar.gz" "$from/SHA256SUMS"
@@ -138,7 +138,7 @@ This is not yet a worker. It shows what the calls look like. [What you build](..
 
 ```toml
 [dependencies]
-guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.0.0" }
+guild-client = { git = "https://github.com/ChronoAIProject/chrono-guild", tag = "v1.1.0" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 ```
 

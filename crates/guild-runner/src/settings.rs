@@ -7,6 +7,7 @@ use std::{
 };
 
 use guild_client::contract::{
+	contracts::CHECK_REPORTS,
 	ids::{RuntimeId, WorkspaceId},
 	runtime::{AgentAccess, NewAgentOwner, PutAgent},
 	values::EXPECTED_VALUES,
@@ -311,7 +312,7 @@ impl Agent {
 	pub fn registration(&self, usual_owner: &NewAgentOwner) -> PutAgent {
 		let mut supports = vec![EXPECTED_VALUES.into()];
 		if self.program == Program::Commands {
-			supports.push("commands".into());
+			supports.extend(["commands".into(), CHECK_REPORTS.into()]);
 		}
 		PutAgent {
 			name: self.name.clone(),

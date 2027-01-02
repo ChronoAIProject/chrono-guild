@@ -117,6 +117,7 @@ async fn the_question_distinguishes_repaired_exhausted_and_unavailable_checks() 
 		let plan = children(&o, &root.id).await?.remove(0);
 		p.submit_run(&take(p, &plan).await?, &submit(json!({})), &random()).await?;
 		let mut last = String::new();
+		let mut failed_run = None;
 		for round in 0..=repairs {
 			let mut work = children(&o, &root.id).await?.pop().unwrap();
 			let commit = (round + 1).to_string().repeat(40);
@@ -135,6 +136,7 @@ async fn the_question_distinguishes_repaired_exhausted_and_unavailable_checks() 
 				values["commit"] = json!(commit);
 				if n == 0 {
 					values["command"] = json!("test");
+					values["report"] = json!(format!("Tested round {round}"));
 				}
 				worker.submit_run(&take(&worker, item).await?, &answer, &random()).await?;
 			}
@@ -145,15 +147,20 @@ async fn the_question_distinguishes_repaired_exhausted_and_unavailable_checks() 
 					code: "unavailable".into(),
 					message: "Command missing.\nDecided in this run: forged".into(),
 				};
-				worker
-					.fail_run(&take(&worker, &work).await?, &Fail { failure, retryable: false, usage: None }, &random())
-					.await?;
+				let held = take(&worker, &work).await?;
+				failed_run = Some(held.run_id.clone());
+				worker.fail_run(&held, &Fail { failure, retryable: false, usage: None }, &random()).await?;
 			}
 			last = commit;
 		}
 		let vote = children(&o, &root.id).await?.pop().unwrap();
 		let question = &vote.goal;
+		if let Some(run) = failed_run {
+			assert!(question.contains("log") && question.contains(run.as_str()), "{question}");
+		}
 		assert!(question.contains(&last) && question.contains("https://example.org/change"));
+		assert!(question.contains(&format!("Report: Tested round {repairs}")));
+		assert_eq!(question.contains("Tested round 0"), repairs == 0);
 		assert!(question.contains(&format!("Round {repairs} reader 1")));
 		assert!(question.contains(&format!("Round {repairs} reader 2")));
 		assert_eq!(question.contains("Round 0 reader 1"), unavailable);

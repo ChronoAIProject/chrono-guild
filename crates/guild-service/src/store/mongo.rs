@@ -77,6 +77,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 			"assignee",
 			"candidate",
 			"parent",
+			"checks",
 			"root",
 			"blocker",
 			"involved",
@@ -89,7 +90,7 @@ const INDEXES: &[(&str, &[&str])] = &[
 		],
 	),
 	("runs", &["item", "active_holder", "active_runtime", "lease"]),
-	("asks", &["workspace", "item", "to", "line", "open_on", "open_to", "late", "untold", INDEX_VERSION]),
+	("asks", &["workspace", "item", "review", "to", "line", "open_on", "open_to", "late", "untold", INDEX_VERSION]),
 	("guidance", &["item", "line", "for_item", "for_agent"]),
 	("comments", &["item"]),
 	("inbox", &["for", "for_state", "ask"]),
@@ -299,17 +300,25 @@ impl MongoTx {
 		name: &str,
 		query: &Query,
 		fields: &[&str],
-	) -> Result<Vec<T>, Fault> {
+	) -> Result<Vec<(String, T)>, Fault> {
 		#[derive(serde::Deserialize)]
 		struct Projected<T> {
+			_id: String,
 			i: T,
 		}
-		let mut projection = doc! { "_id": 0 };
+		let mut projection = doc! { "_id": 1 };
 		for field in fields {
-			projection.insert(format!("i.{field}"), 1);
+			if *field == "body_bytes" {
+				projection.insert("i.body_bytes", body_size());
+			} else {
+				projection.insert(format!("i.{field}"), 1);
+			}
 		}
 		let table = self.data.collection::<Projected<T>>(name);
 		let mut find = table.find(filter(query)).projection(projection).limit(query.limit.map_or(0, |n| n as i64));
+		if query.newest {
+			find = find.sort(doc! { "_id": -1 });
+		}
 		// Use both fields even when another index starts with the same one.
 		if let [Term::Is(first, _), Term::Between(second, ..)] = query.terms.as_slice()
 			&& PAIRS.contains(&(name, [first, second]))
@@ -319,7 +328,11 @@ impl MongoTx {
 		let mut cursor = find.session(&mut self.session).await.map_err(fault)?;
 		let mut found = Vec::new();
 		while let Some(row) = cursor.next(&mut self.session).await {
-			found.push(row.map_err(fault)?.i);
+			let row = row.map_err(fault)?;
+			found.push((row._id, row.i));
+		}
+		if query.newest {
+			found.reverse();
 		}
 		Ok(found)
 	}
@@ -355,7 +368,7 @@ impl MongoTx {
 			}
 			return Ok(Found { rows, end: None });
 		};
-		let size = doc! { "$binarySize": { "$ifNull": ["$s", "$b"] } };
+		let size = body_size();
 		let small = |body: &str| doc! { "$cond": [{ "$lte": [&size, SMALL] }, body, "$$REMOVE"] };
 		let bodies = doc! { "k": 1, "s": small("$s"), "b": small("$b"), "size": &size };
 		let mut cursor = self.search(name, query, bodies, Some(AT_ONCE)).await?;
@@ -577,6 +590,10 @@ fn stored(key: &str, row: &Row, sealed: Option<(String, Vec<u8>)>) -> Document {
 		}
 		None => doc! { "_id": key, "i": fields, "b": &row.body },
 	}
+}
+
+fn body_size() -> Document {
+	doc! { "$binarySize": { "$ifNull": ["$s", "$b"] } }
 }
 
 /// The body, as it is or as the data key `k` sealed it.

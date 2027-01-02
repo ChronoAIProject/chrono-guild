@@ -10,6 +10,7 @@ use guild_contract_kit::{
 	validate::{Limits, StepRule, check_turn},
 	wire,
 };
+use program_engine::Run;
 use serde_json::{Value, json};
 
 pub(super) fn value(kind: &ValueType, choices: &[String], v: &Value) -> Option<Val> {
@@ -83,7 +84,22 @@ pub(super) struct Checked {
 	pub new: Vec<Order>,
 }
 
-pub(super) fn checked(
+pub(super) type Answer = Result<Run<Vec<u8>>, InvalidTurnCode>;
+pub(super) type CheckedAnswer = Result<(Checked, Run<Vec<u8>>), InvalidTurnCode>;
+
+pub(super) fn check_answer(
+	outline: &Outline,
+	previous: Option<u32>,
+	orders: &[Order],
+	events: &[Event],
+	answer: Answer,
+) -> CheckedAnswer {
+	let run = answer?;
+	let turn = checked(outline, previous, orders, events, &run.value).ok_or(InvalidTurnCode::StepNotAllowed)?;
+	Ok((turn, run))
+}
+
+fn checked(
 	outline: &Outline,
 	previous: Option<u32>,
 	orders: &[Order],
@@ -115,17 +131,45 @@ pub(super) fn checked(
 		return None;
 	}
 	if let Some(Event { order, what, .. }) = events.last()
-		&& let issued @ Order::Decide { .. } = orders.get(order.0.checked_sub(1)? as usize)?
+		&& let issued @ Order::Decide { of, .. } = orders.get(order.0.checked_sub(1)? as usize)?
 	{
 		let step = super::orders::step_of(outline, issued).ok()?;
-		let released = match what {
-			What::Decided { choice, .. } => {
-				step.release.as_ref() == Some(step.options.get(choice.checked_sub(1)? as usize)?)
-			}
-			_ => false,
+		let choice = match what {
+			What::Decided { choice, .. } => Some(step.options.get(choice.checked_sub(1)? as usize)?),
+			_ => None,
 		};
+		let released = choice.is_some() && step.release.as_ref() == choice;
 		if !released && !matches!(turn.orders.as_slice(), [Order::End { outcome: Outcome::Stopped, of: None }]) {
-			return None;
+			let profile = outline.reviewed.as_ref()?;
+			let old = outline.states.iter().find(|s| Some(s.number) == previous)?;
+			if outline.library_phase(old) != Some("PlanDecision")
+				|| old.steps != [step.number]
+				|| step.release.is_none()
+				|| profile.delegate_input.is_none()
+				|| choice != Some(profile.replan_choice.as_ref()?)
+				|| rounds.limit != profile.replans
+			{
+				return None;
+			}
+			let plans = &outline.states.iter().find(|s| outline.library_phase(s) == Some("Planning"))?.steps;
+			let issued_plans =
+				orders.iter().filter(|o| matches!(o, Order::Work { step, .. } if plans.contains(&step.0))).count()
+					as u32;
+			let valid = match (outline.library_phase(here), turn.orders.as_slice()) {
+				(Some("Planning"), [Order::Work { after, .. }]) => {
+					issued_plans > 0
+						&& issued_plans <= rounds.limit
+						&& rounds.used == issued_plans
+						&& after.as_slice() == [*of, OrderNo(of.0.checked_add(1)?), *order]
+				}
+				(Some("Asking"), [Order::Decide { of: subject, .. }]) => {
+					subject == of && issued_plans.checked_sub(1)? == rounds.limit && rounds.used == rounds.limit
+				}
+				_ => false,
+			};
+			if !valid {
+				return None;
+			}
 		}
 	}
 	let state = wire::encode_state_frame(&turn.state)?;
@@ -154,6 +198,51 @@ pub(super) fn input(needs: &str, state: &[u8], event: &Event) -> Option<Vec<u8>>
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn only_the_plan_return_can_continue_without_release() {
+		use guild_contract_kit::state::{Payload, encode_state};
+		let mut outline: Outline = serde_json::from_str(include_str!(
+			"../../../../contracts/built-in/chrono-harness-engineering-v2/outline.json"
+		))
+		.unwrap();
+		let q = OrderNo(1);
+		let orders = [
+			Order::Work { step: Step(1), role: Role(1), after: vec![] },
+			Order::Review { step: Step(2), role: Role(2), of: q },
+			Order::Decide { step: Step(17), role: Role(6), of: q },
+		];
+		let accepts = |outline: &Outline, choice, phase, used, new| {
+			let events = [
+				Event {
+					order: q,
+					issued: 1,
+					what: What::Worked { values: outline.steps[0].gives.iter().map(|_| Val::Hidden).collect() },
+				},
+				Event { order: OrderNo(2), issued: 2, what: What::Reviewed { of: q, by: Who(2), approved: true } },
+				Event { order: OrderNo(3), issued: 3, what: What::Decided { choice, by: Who(3) } },
+			];
+			let rounds = Rounds { used, limit: outline.reviewed.as_ref().unwrap().replans };
+			let state = encode_state(phase, rounds, Payload::Plain).unwrap();
+			let bytes = wire::encode_turn(&Turn { state, orders: vec![new] }).unwrap();
+			checked(outline, Some(16), &orders, &events, &bytes).is_some()
+		};
+		let plan = || Order::Work { step: Step(1), role: Role(1), after: vec![q, OrderNo(2), OrderNo(3)] };
+		let build = || Order::Work { step: Step(3), role: Role(3), after: vec![q, OrderNo(2), OrderNo(3)] };
+		let ask = || Order::Decide { step: Step(16), role: Role(6), of: q };
+		assert!(accepts(&outline, 3, 1, 1, plan()));
+		assert!(!accepts(&outline, 3, 1, 0, plan()));
+		assert!(!accepts(&outline, 3, 3, 0, build()));
+		assert!(!accepts(&outline, 3, 13, 0, ask()));
+		assert!(!accepts(&outline, 1, 1, 1, plan()));
+		assert!(!accepts(&outline, 1, 3, 0, build()));
+		assert!(accepts(&outline, 2, 3, 0, build()));
+		outline.reviewed.as_mut().unwrap().replans = 0;
+		assert!(accepts(&outline, 3, 13, 0, ask()));
+		assert!(!accepts(&outline, 3, 1, 1, plan()));
+		outline.steps[16].release = None;
+		assert!(!accepts(&outline, 3, 13, 0, ask()));
+	}
 
 	#[test]
 	fn inputs_follow_the_outline_and_keep_text_out_of_the_guest() {

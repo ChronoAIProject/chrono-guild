@@ -197,6 +197,81 @@ async fn work_for_a_large_department_asks_the_database_no_more_often() -> Outcom
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn review_reads_cost_the_same_with_and_without_questions() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 2, 9).await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let question = CreateAsk {
+		to: Party::Member(person.get_me().await?.memberships[0].member_id.clone()),
+		text: "Which colour?".into(),
+		choices: vec![],
+		escalate_after_seconds: None,
+		extensions: Default::default(),
+	};
+	let mut costs = vec![];
+	for count in [0, 120] {
+		let parent = office.assign(0).await?;
+		let task = CreateWorkItem { parent_id: Some(parent.id.clone()), ..office.task(1) };
+		let child = person.create_work_item(id, &task, &random()).await?;
+		few_at_a_time((0..count).map(|_| async { person.create_ask(id, &child.id, &question, &random()).await }))
+			.await?;
+		line.heard();
+		let item = person.get_work_item(id, child.id.as_str()).await?;
+		assert_eq!(item.reviews, Some(vec![]));
+		let heard = line.heard();
+		let read =
+			heard.iter().find(|a| a.what == "find work_items" && a.command().to_string().contains(child.id.as_str()));
+		let own = read.and_then(|a| a.transaction.as_ref()).ok_or("no read of the child")?;
+		let get = heard.iter().filter(|a| a.transaction.as_ref() == Some(own)).count();
+		let briefing = office.worker(0).claim_work_item(id, &parent.id, &claim(None), &random()).await?;
+		assert_eq!(briefing.related[0].reviews, Some(vec![]));
+		costs.push((get, asked(&line)?.len()));
+	}
+	println!("Review (read, claim): {costs:?}");
+	assert_eq!(costs[0], costs[1], "(read, claim)");
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn review_notes_use_the_blockers_already_read() -> Outcome {
+	let line = Line::listening(mongodb_port()).await?;
+	let url = format!("mongodb://127.0.0.1:{}/?directConnection=true", line.port);
+	let guild = Guild::with(1, vec![("GUILD_MONGODB_URL", url)]).await?;
+	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
+	let office = Office::open_as(callers, Delivery::Stream, 3, 9).await?;
+	let (id, person, worker) = (&office.workspace.id, &office.person, office.worker(0));
+	let task = CreateWorkItem {
+		goal: "字".repeat(20_000),
+		input: Some(json!("x".repeat(65_000))),
+		review: ReviewPolicy::Reviewer { reviewer: Party::Agent(office.agents[1].id.clone()) },
+		..office.task(0)
+	};
+	let result = Submission { summary: "Done".into(), output: None };
+	let submit = Submit { result, artifacts: vec![], model: None, usage: None, continuation: None };
+	let blocker = async || -> Outcome<WorkItemId> {
+		let item = person.create_work_item(id, &task, &random()).await?;
+		let run = worker.claim_work_item(id, &item.id, &claim(None), &random()).await?;
+		worker.submit_run(&Held::from(&run), &submit, &random()).await?;
+		Ok(item.id)
+	};
+	let blocked_by = few_at_a_time((0..50).map(|_| blocker())).await?;
+	let mut costs = vec![];
+	for (agent, notes) in [(2, 0), (1, 50)] {
+		let wanted = CreateWorkItem { blocked_by: blocked_by.clone(), ..office.task(agent) };
+		line.heard();
+		let made = person.create_work_item(id, &wanted, &random()).await?;
+		assert_eq!(made.notes.len(), notes);
+		costs.push(asked(&line)?.len());
+	}
+	println!("Review notes: {costs:?}");
+	assert_eq!(costs[0], costs[1], "without and with notes");
+	guild.clean().await
+}
+
 /// Each open question is about other work, and to know who may see it, Guild looks at that work, at the work above it
 /// and at who holds that. It does so for all of them together.
 #[tokio::test(flavor = "multi_thread")]

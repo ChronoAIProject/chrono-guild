@@ -51,12 +51,13 @@ pub const CONTRACTS_VERSION: i64 = 1;
 pub const CONTRACT_VERSIONS_VERSION: i64 = 1;
 pub const CONTRACT_RUNS_VERSION: i64 = 1;
 pub const RUNTIMES_VERSION: i64 = 2;
-pub const ITEMS_VERSION: i64 = 5;
+pub const ITEMS_VERSION: i64 = 7;
+pub const ITEMS_WITH_TIMING: i64 = 5;
 /// The first version that includes the label marks.
 pub const ITEMS_WITH_LABELS: i64 = 4;
 /// Before work was found by its labels.
 const ITEMS_WITHOUT_LABELS: i64 = 3;
-pub const ASKS_VERSION: i64 = 2;
+pub const ASKS_VERSION: i64 = 4;
 pub const EVENTS_VERSION: i64 = 2;
 /// An event that says not yet what it is about.
 pub const EVENTS_WITHOUT_FILTERS: i64 = 1;
@@ -786,6 +787,10 @@ pub struct GuidanceDoc {
 	pub line: Option<WorkItemId>,
 }
 
+pub fn open_review_key(item: &WorkItemId) -> String {
+	format!("open/{item}")
+}
+
 impl AskDoc {
 	/// The work item. A question to the coordinator is filed under the workspace.
 	pub fn place(&self) -> &str {
@@ -924,6 +929,25 @@ impl From<AuditDoc> for StoredAudit {
 		let owner_change = record.owner_change.take_if(|change| change.erasure_id.is_none());
 		Self { workspace_id, record, owner_change }
 	}
+}
+
+#[test]
+fn stored_audit_records_accept_missing_and_unknown_fields() {
+	let mut stored = serde_json::json!({
+		"workspace_id": null,
+		"record": {
+			"id": "aud_01jgfj0000e8g9q8q8q8q8q8q8", "at": "2026-01-01T00:00:00Z", "subject": "admin",
+			"operation": "putMember", "target": "member", "request_id": "request", "outcome": "denied", "fields": []
+		}
+	});
+	let old: AuditDoc = serde_json::from_value(stored.clone()).unwrap();
+	assert_eq!(serde_json::to_value(&old).unwrap(), stored);
+	stored["record"]["future_field"] = "extra".into();
+	let new: AuditDoc = serde_json::from_value(stored.clone()).unwrap();
+	assert_eq!(new.record, old.record);
+	stored["record"]["app"] = "shop".into();
+	let named: AuditDoc = serde_json::from_value(stored).unwrap();
+	assert_eq!(named.record.app.as_deref(), Some("shop"));
 }
 
 /// The first response to an `Idempotency-Key`. The body is encrypted, because some hold a secret.
@@ -1433,6 +1457,14 @@ docs! {
 		"assignee" => d.item.assignee.as_ref().map(assignee_id),
 		"candidate" => d.candidates.iter().map(party_id).collect::<Vec<_>>(),
 		"parent" => d.item.parent_id.as_ref().map(|id| id.as_str()),
+		"checks" => d.item.checks_id.as_ref().map(|id| id.as_str()),
+		"check_id" => d.item.checks_id.as_ref().map(|_| d.item.id.as_str()),
+		"check_start" => d.item.checks_id.as_ref().map(|_| d.item.created_at.0.to_string()),
+		"check_end" => d.item.checks_id.as_ref().and(d.item.closed_at).map(|at| at.0.to_string()),
+		"check_role" => d.item.checks_id.as_ref().and(d.role()).map(|_| 1),
+		"submitter" => d.item.checks_id.as_ref().and_then(|_| d.timing.as_ref()?.last_submitter.as_ref()).map(AgentId::as_str),
+		"active_run" => d.item.run_id.as_ref().map(RunId::as_str),
+		"speaking" => d.speaking_departments().map(DepartmentId::as_str).collect::<Vec<_>>(),
 		"root" => [d.item.root_id.as_str()],
 		"department" => d.item.department_id.as_ref().map(|id| id.as_str()),
 		"project" => d.item.project_id.as_ref().map(|id| id.as_str()),
@@ -1466,6 +1498,14 @@ docs! {
 	AskDoc "asks" together, |d| within(&d.workspace_id, &d.ask.id), [
 		"workspace" => [d.workspace_id.as_str()],
 		"item" => [d.place()],
+		"review" => match (&d.ask.body, d.ask.state) {
+			(AskBody::Review { .. }, AskState::Open | AskState::Answered) => d.ask.work_item_id.as_ref().map(WorkItemId::as_str),
+			_ => None,
+		},
+		"review" => match (&d.ask.body, d.ask.state) {
+			(AskBody::Review { .. }, AskState::Open) => d.ask.work_item_id.as_ref().map(open_review_key),
+			_ => None,
+		},
 		"state" => [word(d.ask.state)],
 		"to" => [party_id(&d.ask.to)],
 		"line" => d.line.as_ref().map(|id| id.as_str()),

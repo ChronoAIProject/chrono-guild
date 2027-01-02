@@ -76,6 +76,7 @@ impl Cx<'_> {
 		};
 		self.bill_ask(&mut stored).await?;
 		self.put_to_them(Some(doc), &mut stored).await?;
+		self.reviewer_changed(doc, &stored.ask).await?;
 		Ok(stored.ask)
 	}
 
@@ -83,6 +84,9 @@ impl Cx<'_> {
 		ask.ask.state = AskState::Canceled;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(ask).await?;
+		if let Some(doc) = doc {
+			self.reviewer_changed(doc, &ask.ask).await?;
+		}
 		if ask.untold {
 			return Ok(());
 		}
@@ -135,6 +139,9 @@ impl Cx<'_> {
 		ask.ask.escalates_at = None;
 		ask.ask.revision = next(ask.ask.revision);
 		self.tx.put(&ask).await?;
+		if let Some(doc) = &doc {
+			self.reviewer_changed(doc, &ask.ask).await?;
+		}
 		if ask.untold {
 			return Ok(());
 		}
@@ -302,10 +309,14 @@ impl Cx<'_> {
 		if !matches!(answer, Answer::Question { .. }) {
 			return Err(Fault::field("/answer/kind", "must be `question`, like the ask"));
 		}
-		if let (AskBody::Question { closed: true, choices, .. }, Answer::Question { text }) = (&ask.ask.body, &answer)
+		if let (AskBody::Question { closed: true, choices, .. }, Answer::Question { text, .. }) =
+			(&ask.ask.body, &answer)
 			&& !choices.contains(text)
 		{
 			return Err(Fault::field("/answer/text", "must be one of the choices"));
+		}
+		if let Answer::Question { text, note: Some(_) } = &answer {
+			self.check_plan_note(&doc.item, &ask.ask.id, text).await?;
 		}
 		self.add_usage(doc, &mut ask, usage).await?;
 		ask.ask.answered_by = Some(ask.ask.to.clone());

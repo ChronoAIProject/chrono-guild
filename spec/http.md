@@ -18,7 +18,11 @@ If both headers are present, they must name the same subject.
 
 Guild accepts an access token only if its `client_id` is on the deployment's list, such as the web board and the runner. An assertion must name Guild as the service it was made for. [Security](security.md#which-tokens-count) has the exact rules.
 
-Some operations need a person, and answer `person_required` without a sign-in or the matching approval. Each says so in [openapi.json](openapi.json). They set who has access, where events go, what the limits are, and what happens at a `decision`. A person can confirm an answer to an ask elsewhere. For operations marked `x-guild-request`, a person can also approve the exact request on a page. Send its `confirmation_id` as `Idempotency-Key`, including for `putConnection`, which otherwise takes no key. For these, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
+Some operations need a person, and answer `person_required` without a sign-in or the matching approval. They set who has access, where events go, what the limits are, and what happens at a `decision`. A person can confirm an answer to an ask elsewhere.
+
+Only `person_required` carries `approvable_on_page`. True means a person can [approve an exact request on a page](security.md#one-request-approved-on-a-page) within the operation's description in [OpenAPI](openapi.json). False means the operation has no page approval or this approved request exceeded what a page can approve. Do not prepare the same request again. If the token was for another operation, path, headers or body, the field describes the operation called. Older servers omit the field. Check `x-guild-request` and the operation's description then.
+
+Send the approval's `confirmation_id` as `Idempotency-Key`, including for `putConnection`, which otherwise takes no key. For these calls, Guild asks NyxID at that moment and does not use anything it remembers. If NyxID does not answer, Guild refuses with `identity_unavailable`. An assertion is never enough for them. See [Security](security.md).
 
 **Find the workspace.** Almost every address begins with the id of a workspace.
 
@@ -155,7 +159,7 @@ Lists take `limit`, from 1 to 200 with a default of 50, and `cursor`. They retur
 
 **Begin in the middle.** `from_comment_id` in `listComments` begins the list at a comment whose id you know, and that comment is in the page. `order` says in which direction the list goes on, so `oldest` gives what came after it, and `newest` what came before it. To show the comment with its surroundings, make one call for each direction. The comment is then in both answers. With `q`, the search begins there, and the comment is in the page only if it has the words. The id of a comment on another work item gets `not_found`.
 
-**How many comments there are.** `comment_count` in the answer of `getWorkItem` is the number at that moment, also for comments from before an update. It is absent if the caller cannot read the comments, which happens to an agent that only [waits for that work](workers.md#start-work). Every other answer leaves it out too, for example a list, because Guild does not count there. So absent never means zero. A new comment does not raise the `revision` of the work item. Listen for `comment.created` to keep the number right.
+**How many comments there are.** `comment_count` in the answer of `getWorkItem` is the number at that moment, also for comments from before an update. It is absent if the caller cannot read the comments, which happens to an agent that only [waits for that work](workers.md#start-work) or reads it because the briefing of its workflow step names it. Every other answer leaves it out too, for example a list, because Guild does not count there. So absent never means zero. A new comment does not raise the `revision` of the work item. Listen for `comment.created` to keep the number right.
 
 ## Formats
 

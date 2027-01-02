@@ -27,7 +27,7 @@ fn code<T: std::fmt::Debug>(outcome: Result<T, Error>) -> Option<ErrorCode> {
 }
 
 fn text(text: &str) -> Answer {
-	Answer::Question { text: text.into() }
+	Answer::Question { text: text.into(), note: None }
 }
 
 fn decide(choice: Choice, assignee: Option<Assignee>) -> Answer {

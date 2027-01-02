@@ -106,7 +106,7 @@ async fn a_member_key_can_withdraw_the_root_but_cannot_answer_or_close_a_decide_
 		member.close_work_item(id, step, &cancel, &random()).await.unwrap_err().code(),
 		Some(ErrorCode::PersonRequired)
 	);
-	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into() }, usage: None };
+	let answer = AnswerAsk { answer: Answer::Question { text: "Publish".into(), note: None }, usage: None };
 	assert_eq!(
 		member.answer_ask(id, ask, &answer, &random()).await.unwrap_err().code(),
 		Some(ErrorCode::PersonRequired)
@@ -219,5 +219,100 @@ async fn end_still_requires_the_routed_holder_to_belong_to_the_approved_departme
 	assert_eq!(item.failure.unwrap().code, "assignee_gone");
 	assert_eq!(p.get_contract_run(id, &first.root_id).await?.state, ContractRunState::Stopped);
 	follows(&o, &first.root_id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_check_waits_for_a_person_before_the_program_hears_an_answer() -> Outcome {
+	use guild_client::contract::ask::StopReason;
+
+	let (guild, o) = setup(2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	write(&o, &children(&o, &root.id).await?[0]).await?;
+	let items = children(&o, &root.id).await?;
+	let check = &items[1];
+	let reviewer = o.worker(1);
+	let yes = submit(json!({"approved":true,"commit":"a".repeat(40)}));
+	reviewer.submit_run(&take(&reviewer, &items[2]).await?, &yes, &random()).await?;
+	let before = p.get_contract_run(id, &root.id).await?;
+	let worker = o.worker(0);
+	for attempt in 1..=3 {
+		let held = take(&worker, check).await?;
+		let failure = Failure { code: "unavailable".into(), message: format!("Tool missing on attempt {attempt}") };
+		let fail = Fail { failure, retryable: true, usage: None };
+		let item = worker.fail_run(&held, &fail, &random()).await?;
+		assert_eq!(item.id, check.id);
+		assert_eq!(item.attempts, attempt);
+		assert_eq!(p.get_contract_run(id, &root.id).await?, before);
+		if attempt < 3 {
+			next_check_attempt(&guild, &o, &item).await?;
+			continue;
+		}
+		assert_eq!(item.status, Status::Waiting);
+		assert_eq!(p.list_runs(id, &item.id, &PageQuery::default()).await?.items.len(), 3);
+		let Some(WaitFor::Decision { ask_id }) = item.waiting_for else { panic!() };
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		let AskBody::Decision { reason: StopReason::Attempts, detail, .. } = ask.body else { panic!() };
+		let answer = Answer::Decision { choice: Choice::Cancel, assignee: None, note: String::new() };
+		p.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+		let entries = p.list_contract_history(id, &root.id, &PageQuery::default()).await?.items;
+		let events: Vec<_> = entries
+			.iter()
+			.filter_map(|e| e.body.as_ref())
+			.filter(|body| body.get("order") == Some(&json!(2)))
+			.collect();
+		assert_eq!(events.len(), 1);
+		let event = BASE64_STANDARD.decode(events[0]["event"].as_str().unwrap())?;
+		assert!(matches!(
+			guild_contract_kit::wire::decode_event(&event).unwrap().what,
+			guild_contract_kit::kit::What::Failed
+		));
+		assert_eq!(children(&o, &root.id).await?.len(), 4);
+		let detail = detail.expect("the decision needs the last runner failure");
+		for part in ["Check", "Tool missing on attempt 3", "log", held.run_id.as_str()] {
+			assert!(detail.contains(part), "{detail}");
+		}
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_question_names_the_check_after_three_expired_leases() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	write(&o, &children(&o, &root.id).await?[0]).await?;
+	let check = children(&o, &root.id).await?.remove(1);
+	for attempt in 1..=3 {
+		let held = take(&o.worker(0), &check).await?;
+		let past = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+		guild
+			.edit_due(("runs", "i.lease"), &format!("{id}/{}", held.run_id), past, |doc| {
+				doc["run"]["lease_expires_at"] = past.to_string().into();
+			})
+			.await?;
+		let item = until("lease expiry", 20, async || {
+			let item = p.get_work_item(id, check.id.as_str()).await?;
+			Ok((item.attempts == attempt).then_some(item))
+		})
+		.await?;
+		if attempt < 3 {
+			next_check_attempt(&guild, &o, &item).await?;
+			continue;
+		}
+		assert_eq!(item.status, Status::Waiting);
+		let query = AskQuery { work_item_id: Some(item.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		let AskBody::Decision { detail, .. } = ask.body else { panic!() };
+		let detail = detail.expect("missing reason for the expired check");
+		for part in ["Check", "runner stopped answering", held.run_id.as_str()] {
+			assert!(detail.contains(part), "{detail}");
+		}
+	}
 	guild.clean().await
 }

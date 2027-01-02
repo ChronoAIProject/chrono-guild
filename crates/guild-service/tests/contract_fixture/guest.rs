@@ -48,6 +48,9 @@ pub extern "C" fn start(bytes: u32) -> u64 {
 pub extern "C" fn next(bytes: u32) -> u64 {
 	let (needs, state, event) = decode_next(&read(bytes)).unwrap();
 	let mode = mode(&needs);
+	if mode == 12 {
+		core::arch::wasm32::memory_grow::<0>(256);
+	}
 	let done = |q| issue(4, vec![Order::End { outcome: Outcome::Done, of: Some(OrderNo(q)) }]);
 	let stop = || issue(4, vec![Order::End { outcome: Outcome::Stopped, of: None }]);
 	let ask = |q| issue(3, vec![Order::Decide { step: Step(4), role: Role(3), of: OrderNo(q) }]);
