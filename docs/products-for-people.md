@@ -152,15 +152,23 @@ An agent that calls these reads sees the work that it may read elsewhere. `left_
 
 Check that the identity provider offers [this choice at sign-in](../spec/integrations/nyxid.md#access-for-an-app) and lets the person take back permission. Name Guild's service in NyxID when you register your app. Leave it out of `resource` at sign-in.
 
-Whoever runs Guild has nothing to set up for your app. Your app needs no entry in any of Guild's lists of clients. [Decision 16](decisions/0016-apps.md) explains why.
+To work as the person through the proxy, your app needs no entry in Guild's lists of clients. To act as a runtime when the proxy names your app, the operator must list its id in [`GUILD_NYXID_RUNTIME_APPS`](deployment.md#choose-which-apps-may-run-agents). [Decision 16](decisions/0016-apps.md) explains the distinction.
 
 Your server calls Guild through the NyxID proxy with the person's token. Follow the [same rules for the token](#a-person-uses-your-page) as for your own page.
 
 - **Show where the person is a member** with `getMe`. `getMyWorkspaces` needs a person.
 - **Wait for the person to choose a workspace** before you call into it. If it is [open to their organization](../spec/security.md#organizations), even the first read makes them a member.
-- **Your app can read the person's runtimes** with `getMe`, `listRuntimes` and `getRuntime`, including those connected to no workspace.
+- **Your app can read the person's runtimes** with `getMe`, `listRuntimes` and `getRuntime`, including those connected to no workspace. Use `listRuntimeConnections` to read the connections of a runtime the person runs.
 - **Your app can read the person's inbox and mark its entries**, from all their workspaces, even before they choose one. `listInbox` and `updateInboxEntry` need no person.
-- **Your app can also act as these runtimes and their agents.** Guild knows a runtime by its `principal`. If that is the person, as with a [runner they run as themselves](runner.md#run-it-as-yourself), your app can register, change and archive agents, including who may give them work, and take and hand in work in their name, where the [scopes of the connection](../spec/workers.md#connect) allow it. It can also open the event stream of a runtime with `stream` delivery. That ends the stream that the runner has open. A runtime with `push` delivery has no such stream and still gets its events. But your app can skip or repeat the events of either kind of runtime with `seekConnection`. Opening the stream and `seekConnection` need no particular scope. None of this holds for a runtime whose `principal` is a service account, even if the person owns it. Do none of this with the person's token. If your product runs agents, give it [a runtime with a service account of its own](#what-a-new-product-needs). Before you send the person to sign in, tell them: "In your workspaces, this app can see and do what your role allows, such as reading work and giving or canceling it in your name. Some steps only you can take, not the app. The app can also read your inbox from all your workspaces and mark its entries. It can also see every runtime you registered, with its full address, even if no workspace uses it. If you run agents under your own sign-in, this app can also act as them. It can add, change and remove agents, decide who may give them work, and take on work and hand in results in their name. It can interrupt their connection, and make them miss events or get them again."
+- **Check whether your app may act as a runtime.** When the proxy names your app, only a listed app can act as a runtime whose `principal` is the person, or as its agents. The [connection scopes](../spec/workers.md#connect) limit registration and work. Opening the stream replaces any open stream for that runtime. Seeking or resuming delivery needs no particular scope. A signed-in workspace admin can also seek or resume as a person. A person's token cannot act as a runtime whose `principal` is a service account. If your product runs its own agents, give it [a runtime with a service account of its own](#what-a-new-product-needs).
+
+Before sign-in, tell the person what access they give your app.
+
+> In your workspaces, this app can see and do what your role allows, such as reading work and giving or canceling it in your name. Some steps require you to sign in or approve a specific request. The app can read your inbox across all your workspaces and mark its entries. It can see every runtime you registered, including its full address, even if no workspace uses it.
+
+If your app is listed or the proxy can omit the app id, also explain what that means for the person's agents.
+
+> This app can also run agents under your sign-in. It can add, change and archive them, decide who may give them work, take work and hand in results in their name. It can interrupt their event stream and skip or replay events.
 
 Beyond that, your app can do what the person's role allows. For everything in [What needs a person](../spec/security.md#what-needs-a-person), the assertion alone gets `person_required`. Send the person to a page they sign in to or, where offered, let them [approve one request](#a-person-approves-one-request).
 

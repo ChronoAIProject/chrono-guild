@@ -544,6 +544,7 @@ async fn run(
 		body,
 		caller,
 		asked_name: Default::default(),
+		log_runtime_refusal: std::sync::Once::new(),
 		session,
 		profile,
 		received,
@@ -829,7 +830,7 @@ async fn attempt(
 			cx.commit().await?;
 			Ok(reply)
 		}
-		Err(Fault::Refused(refusal)) if stays(refusal.code) && !cx.held_back() => {
+		Err(Fault::Refused(refusal)) if stays(refusal.code) && !cx.held_back() && !cx.runtime_app_refused => {
 			drop(cx);
 			// What follows touches nothing that others write.
 			*turn = None;

@@ -42,6 +42,7 @@ pub struct App {
 	pub directory_accounts: BTreeSet<String>,
 	/// Subjects of services that a connection can name to report what runs cost.
 	pub spend_reporters: BTreeSet<String>,
+	pub runtime_apps: BTreeSet<String>,
 	pub work_stats: bool,
 	pub contracts: bool,
 	pub reviewed_contracts: bool,
@@ -119,6 +120,7 @@ impl App {
 			keys,
 			directory_accounts: BTreeSet::new(),
 			spend_reporters: BTreeSet::new(),
+			runtime_apps: BTreeSet::new(),
 			work_stats: false,
 			contracts: false,
 			reviewed_contracts: false,

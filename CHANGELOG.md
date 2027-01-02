@@ -16,6 +16,7 @@ This version is not out yet. It adds reviewed workflows and review information t
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust contracts.** Add `reason: None` to `Promise` literals and `ended: None` to `ContractRun` literals
 - **Rust audit records.** Add `app: None` to existing `AuditRecord` literals
+- **Operators.** List the apps that may act as runtimes through the proxy in [`GUILD_NYXID_RUNTIME_APPS`](docs/deployment.md#choose-which-apps-may-run-agents) on every Guild replica. The list is empty by default and takes full effect only once every replica of the identity provider sends the app id and the provider's setting for Guild's service is on. An unlisted product then stops acting as a runtime.
 
 **New**
 

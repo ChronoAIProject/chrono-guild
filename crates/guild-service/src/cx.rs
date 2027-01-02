@@ -113,6 +113,7 @@ pub struct Call {
 	pub caller: Caller,
 	/// What NyxID calls the caller, if it had to be asked for that alone.
 	pub asked_name: std::sync::OnceLock<Option<Named>>,
+	pub log_runtime_refusal: std::sync::Once,
 	/// The session of the web board that signed the caller in.
 	pub session: Option<crate::board::SignedIn>,
 	/// Only for the operation that shows it.
@@ -177,6 +178,7 @@ pub struct Cx<'a> {
 	/// Whether NyxID can be asked about someone whom Guild chooses by itself. Whoever sets this runs the transaction
 	/// again after a [`Fault::Wish`], and without it if there was no answer.
 	pub(crate) asks: bool,
+	pub(crate) runtime_app_refused: bool,
 	/// What it says about an owner who was named with an erasure.
 	pub(crate) owner_change: Option<OwnerChange>,
 	/// Why a workspace was stopped, as it says too.
@@ -259,6 +261,7 @@ impl<'a> Cx<'a> {
 			changed_fields: vec![],
 			moved: None,
 			asks: false,
+			runtime_app_refused: false,
 			owner_change: None,
 			reason: None,
 		})
@@ -472,7 +475,9 @@ impl<'a> Cx<'a> {
 			self.actor = who.actor();
 			return Ok(who);
 		}
-		let unnamed = self.header("acting-as").is_none() && !self.call().caller.person_present;
+		let unnamed = self.header("acting-as").is_none()
+			&& !self.call().caller.person_present
+			&& !self.call().path.contains_key("runtime_id");
 		let who = match self.load_workspace(self.segment("workspace_id")).await {
 			Ok(()) => self.who().await,
 			Err(fault) => Err(fault),
@@ -866,7 +871,30 @@ impl<'a> Cx<'a> {
 	pub async fn own_runtime(&mut self, id: &RuntimeId) -> Result<Runtime, Fault> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal.as_ref() == Some(&self.call().caller.subject));
-		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
+		let runtime = runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)?;
+		let call = self.call();
+		if let Some(app) = &call.caller.app
+			&& !self.app.runtime_apps.contains(app)
+		{
+			call.log_runtime_refusal.call_once(|| {
+				tracing::warn!(
+					app,
+					operation = call.operation.id,
+					request_id = call.request_id,
+					"Cannot act as a runtime because the app is missing from GUILD_NYXID_RUNTIME_APPS"
+				);
+			});
+			if let Some(workspace) = &self.workspace {
+				let key = within(&workspace.workspace.id, id);
+				let connection: Option<ConnectionDoc> = self.tx.get(&key).await?;
+				if !connection.is_some_and(|doc| doc.connected) {
+					return Err(not_found());
+				}
+			}
+			self.runtime_app_refused = true;
+			return Err(refuse(ErrorCode::Forbidden, "This app may not act as a runtime."));
+		}
+		Ok(runtime)
 	}
 
 	pub async fn member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {

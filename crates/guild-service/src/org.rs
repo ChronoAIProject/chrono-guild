@@ -1267,6 +1267,7 @@ pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault>
 	if cx.own_runtime(&runtime_id).await.is_err() {
 		cx.enter_as(Role::Admin).await?;
 		cx.need_person()?;
+		cx.runtime_app_refused = false;
 	} else {
 		cx.actor = Actor::Runtime(runtime_id.clone());
 	}
