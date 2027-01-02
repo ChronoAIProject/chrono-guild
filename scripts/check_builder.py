@@ -169,7 +169,7 @@ class Service:
 @contextlib.contextmanager
 def serve(image, folder, options=OPTIONS):
     env = dict(os.environ, BUILDER_KEY=(folder / "server.key").read_text())
-    container = docker("run", "-d", *options, "--oom-score-adj=-1000", "-p", "127.0.0.1::8443", "-p", "127.0.0.1::9090",
+    container = docker("run", "-d", *options, "-p", "127.0.0.1::8443", "-p", "127.0.0.1::9090",
                        "-v", f"{folder}/ca.pem:/certs/ca.pem:ro", "-v", f"{folder}/server.pem:/certs/server.pem:ro",
                        "-e", "BUILDER_KEY", image, "serve", env=env)
     service = Service(container, folder)
@@ -351,18 +351,23 @@ def faults(service):
         print(marker, "limit stopped the build")
 
 
-def check_memory_protection():
-    for command, score, reason in [("check-filter", "1000", "oom_score_adj"),
-                                   ("judge", "1000", "oom_score_adj"),
-                                   ("serve", "0", "--oom-score-adj=-1000")]:
-        result = subprocess.run(["docker", "run", "--rm", "--network", "none", *OPTIONS,
-                                 "--oom-score-adj", score, IMAGE, command], capture_output=True, text=True)
-        assert result.returncode != 0 and reason in result.stderr, (command, result.returncode, result.stderr)
-    print("builder rejected an unprotected service and a build that cannot set its memory kill preference")
+def check_memory_scores(folder):
+    for options in (OPTIONS, [*OPTIONS, "--oom-score-adj=950"]):
+        with serve(IMAGE, folder, options) as service:
+            service.build((SMALL / "contract.rs").read_text(), "built", SMALL)
+            score = docker("exec", service.container, "cat", "/proc/1/oom_score_adj")
+            logs = docker("logs", service.container, stderr=subprocess.STDOUT)
+            lines = [line for line in logs.splitlines() if "oom_score_adj=" in line]
+            assert len(lines) == 1 and f"oom_score_adj={score}" in lines[0], lines
+            assert ("restart" in lines[0]) == (score != "-1000"), lines
+            docker("stop", service.container)
+            assert docker("wait", service.container, timeout=10) == "0"
+            print(f"service built the small example at oom_score_adj={score} and exited 0")
 
 
 def check(folder):
-    check_memory_protection()
+    certificates(folder)
+    check_memory_scores(folder)
     with neighbor():
         local = json.loads(docker("run", "--rm", "--pull=never", "--network", "none", *OPTIONS, "-v",
                                   f"{TEXT.absolute()}:/input:ro", IMAGE, "trial"))
@@ -374,7 +379,6 @@ def check(folder):
                                "--tmpfs", "/opt/verus/tools:mode=777", IMAGE, "serve"], text=True, capture_output=True)
     assert writable.returncode != 0 and "writable tool path /opt/verus/tools" in writable.stderr, writable.stderr
     print("writable tool path rejected")
-    certificates(folder)
     with serve(IMAGE, folder) as service:
         idle_connection(service)
         inputs = folder / "input"
@@ -397,7 +401,7 @@ USER 56419:56419
             faults(service)
         restart(test, folder)
         small = ["768m" if s == "3g" else s for s in OPTIONS]
-        with serve(test, folder, [*small, "--memory-swap", "768m"]) as service:
+        with serve(test, folder, [*small, "--memory-swap", "768m", "--oom-score-adj=-1000"]) as service:
             service.build((SMALL / "contract.rs").read_text() + "\n// memory\n", "too_much_memory", SMALL)
             assert service.get("/ready")[0] == 200 and service.clean()
             print("kernel memory kill reported as too_much_memory, service still ready")

@@ -606,14 +606,15 @@ BUILDER_KEY="$(cat private/server.key)" docker run --rm --read-only --cap-drop A
   chrono-guild-builder:local serve
 ```
 
-For `serve`, the container runtime must set `/proc/1/oom_score_adj` to `-1000`.
-The kernel can kill several processes before it recovers memory. Excluding
-the service from those kills lets it return `too_much_memory` and accept the
-next build. This also protects PID 1 when the host runs out of memory.
-Keep the container memory limit in place. The service refuses
-to start without this protection or if its startup probe cannot raise the
-score to `900`. Each judge must make the same change before it reads the
-input. Its tools inherit that score. Only `serve` needs the launch flag.
+Start `serve` with `--oom-score-adj=-1000` whenever you can.
+This protects the service from memory kills so it can report `too_much_memory`
+and accept the next build. Without the flag, a build that exhausts container
+memory can stop the service once before the platform restarts it and Guild
+retries the build. Keep the container memory limit in place.
+
+The service logs its own score at startup and accepts any value.
+Its startup probe checks that a child can set its score to `1000`.
+Each judge sets that score before it reads the input. Its tools inherit it.
 
 The kernel must allow a second seccomp filter, disabling dumps, process limits
 and reading process status under `/proc`. A read-only root is recommended.

@@ -12,7 +12,6 @@ This version is not out yet. It adds reviewed workflows and review information t
 
 **What you must change**
 
-- **Workflow builder.** Start [the separate service](docs/deployment.md#workflow-builder) with `--oom-score-adj=-1000`. It refuses to start without protection from memory kills. Each build drops that protection so the service can report `too_much_memory` and stay ready.
 - **Rust contract fields.** Add `reviewed: None` to existing `Outline` literals and `replaces: None` to `BuiltInContract` literals for a first version. For existing checks, set `report: false` in `StepOutline`, and `report: None` and `reason: None` in `Evidence::Check`. Set `evidence: None` in `ChainEntry` literals. Set `note: None` when you construct `Answer::Question`.
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust errors.** Add `approvable_on_page: None` to `Problem` literals.
@@ -49,6 +48,7 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **Workflow builder.** [The separate service](docs/deployment.md#workflow-builder) starts with any memory kill score. Each build sets its score to `1000`. Use `--oom-score-adj=-1000` when possible so the service can report `too_much_memory` and stay ready. Without it, the service can stop and restart, and Guild retries the build.
 - **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected.
 - **[Audit](spec/security.md#audit).** A disconnected runtime's principal leaves no workspace audit entry unless they are or were a member.
 - **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.
