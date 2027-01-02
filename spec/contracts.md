@@ -125,7 +125,11 @@ The originator can use a [member key to withdraw](security.md#what-needs-a-perso
 
 For a department step, the [ordinary routing rules](coordination.md#assign) apply. If the leader is unavailable, lacks access, passes or misses the question, the escalation contact can choose a worker within the approved department and role. Only this routing choice passes to the contact. A review or decision stays with its approved assignee. To ask the same leader again, the contact sends `assignWorkItem` without an assignee. If nobody can be asked, Guild sends the usual `work_item.unrouted` notice.
 
-The outline's step limit counts only the orders the contract gives, including End. The steps are direct children of the run item. Parts a worker creates below a step keep the ordinary limits on children, descendants and depth. The run item's default descendant limit adds the outline's step limit to the ordinary allowance so parts leave room for later orders. Explicit workspace, department and item limits still apply. If the originator lets a step go past the limit on descendants, the run item gets the same extra allowance.
+Only the contract can add direct children to the run item. Its approved outline sets the order limit, including End. Workspace and department `max_children` limits apply to parts a worker creates below a step. Changing those limits leaves the run's order limit unchanged.
+
+An explicit `max_descendants` on the workspace or the run's department counts the whole tree below the run item, including workers' parts. If either limit is below the outline's order limit, `startContract` returns `invalid_request` and creates nothing. The error names the limit, its value and how many orders the workflow may need. The field is `/version` if the caller supplies a version and the empty string otherwise. An equal limit permits the run to start.
+
+By default, the run item adds the outline's order limit to the ordinary descendant allowance so parts leave room for later orders. Workers' parts keep the ordinary limits on descendants and depth. If the originator lets a step go past the descendant limit, the run item gets the same extra allowance. Limits on runs per period and spending still apply.
 
 Closed runs have no open steps. A failed step goes back to the program. It can order another attempt. Guild checks the whole turn against the outline before creating any children. If the program exceeds the step or concurrency limit or gives an invalid turn, the run fails. The limit in days counts from the start of the run. Stopping the workspace does not extend the deadline.
 
@@ -347,10 +351,11 @@ The service also records delivery `facts` on each event.
     "at": "2026-12-31T12:00:06.123Z",
     "body": {
       "outcome": "done",
+      "reason": "contract",
       "result_of": 1
     },
-    "body_sha256": "affc60ae1a2feec901f2544c4512e2915e0db031c83a49b5a6693c82db459a3d",
-    "hash": "4dea50733f456f7917d53a2e66004c70e3f26caa2047124b695a08dc5d2261e0"
+    "body_sha256": "d8f3759f341298ca41168d7a727f1099a3a4c6e29dc594d645a46d9a2245d210",
+    "hash": "4d5d3497e3a04e5001428d76e6f9c0a042453557665b27ca0ae50a7c36bc5a1f"
   }
 ]
 ```
@@ -364,24 +369,28 @@ The service also records delivery `facts` on each event.
 | `stopped`, `continued` | `reason`, and `by` if somebody caused it |
 | `ended` | `outcome`, `reason`, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
-The `reason` in an `ended` entry tells you why the run ended.
+Verification compares the saved steps with the orders in the history. Each step keeps the phase
+of the turn that issued it and has a work item of its own. Each decision also has a question of
+its own. Other steps have none.
+While the run is in progress, each unanswered order counts as open. Every ended run has zero
+open steps. Verification checks the end even when an older server omitted `ended` from the run.
 
-| Reason | Meaning |
-| --- | --- |
-| `"contract"` | The program ordered a successful end or a stop. |
-| `"closed"` | The run item was closed. |
-| `"assignee_gone"` | The person assigned to an open decision left or became a viewer. |
-| `"access_lost"` | The starter lost membership or permission to give work. |
-| `"order_refused"` | A later order could no longer be issued. |
-| `"invalid_turn"` | The program failed to return an allowed turn within its limits. |
-| `"work_limit"` | The next orders would exceed a work tree limit. |
-| `"time_limit"` | The run reached its deadline. |
+| State or end reason | Meaning | Orders with a saved step |
+| --- | --- | --- |
+| Running | The history has no `ended` entry. | All orders |
+| `"contract"` | The program ordered a successful end or a stop. | All except the end order, which still counts toward `ordered` |
+| `"closed"` | The run item was closed. | All orders |
+| `"assignee_gone"` | The person assigned to an open decision left or became a viewer. | All orders, including the unanswered decision |
+| `"access_lost"` | After an answer, Guild found that the starter had lost membership or permission to give work. | All recorded orders. Guild recorded no new turn. |
+| `"order_refused"` | Guild could no longer issue a later order. | All except the last turn's orders |
+| `"invalid_turn"` | The program failed to return an allowed turn within its limits. | All recorded orders. Guild recorded no new turn. |
+| `"work_limit"` | The next orders would exceed a work tree limit. A depth limit can block the first turn. Workers' parts or a lower `max_descendants` can leave too little room for later orders. | All except the last turn's orders |
+| `"time_limit"` | The run reached its deadline. | All orders |
 
-Verification compares the last turn with the steps the run issued. For `work_limit` and
-`order_refused`, none of that turn's orders went out. A work limit can apply on the first
-turn. A refused order before the first answer leaves no run. For `time_limit` and `closed`,
-all orders from the last turn went out. Only `access_lost`, `order_refused` and
-`assignee_gone` can include `detail`.
+For `work_limit` and `order_refused`, the end immediately follows the turn. A work limit can
+apply on the first turn. A refused order before the first answer leaves no run.
+Only a `contract` end with outcome `done` adopts a result. Its order number must match `result_of`.
+Only `access_lost`, `order_refused` and `assignee_gone` can include `detail`.
 
 For `invalid_turn`, read `code`.
 Verification checks the code against the replay. Older histories can omit it.

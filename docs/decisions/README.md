@@ -20,3 +20,4 @@ A record describes the time of the decision. Words such as "today" mean that tim
 14. [Run contracts with Wasmi](0014-program-engine.md)
 15. [Share the contract rules and wire format](0015-contract-kit.md)
 16. [Let a person give an app access to their workspaces](0016-apps.md)
+17. [Build workflows outside Guild](0017-builder.md)
