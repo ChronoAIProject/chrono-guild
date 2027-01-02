@@ -7,7 +7,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use contract_builder::BuildError;
+use contract_builder::{BuildError, Phase};
 use guild_contract::builder::{Outcome, Record, Refusal, Request, ResultLine};
 
 use crate::{
@@ -17,6 +17,7 @@ use crate::{
 
 const REPORT: usize = 256 << 10;
 const MODULE: usize = 1 << 20;
+pub const KIT: &str = "/opt/workflow-kit";
 const INPUT: &str = "/tmp/input";
 pub const IMAGE: &str = match option_env!("GUILD_COMMIT") {
 	Some(value) => value,
@@ -24,7 +25,9 @@ pub const IMAGE: &str = match option_env!("GUILD_COMMIT") {
 };
 
 pub fn judge() -> Result<()> {
-	let outcome = match contract_builder::build(Path::new(INPUT)) {
+	let start = Instant::now();
+	let phase = |phase: Phase| eprintln!("{} {}", phase as usize, start.elapsed().as_micros());
+	let outcome = match contract_builder::build_with_kit(Path::new(INPUT), Path::new(KIT), phase) {
 		Ok(mut artifact) => {
 			artifact.version.source = None;
 			let record = Box::new(Record {
@@ -40,6 +43,7 @@ pub fn judge() -> Result<()> {
 		Err(BuildError::Refused(p)) => Outcome::Refused { refusal: Refusal::Problems { problems: vec![p] } },
 		Err(BuildError::Tool(_)) => Outcome::ToolFault,
 	};
+	eprintln!("end {}", start.elapsed().as_micros());
 	serde_json::to_writer(io::stdout(), &outcome)?;
 	Ok(())
 }
@@ -87,7 +91,7 @@ impl Drop for Cleanup {
 	}
 }
 
-async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result<Outcome> {
+async fn supervise(input: &Request, start: Instant, usage: &mut Usage, timings: Stdio) -> Result<Outcome> {
 	let _cleanup = Cleanup;
 	let free = isolation::free_disk()?;
 	let before = isolation::oom_kills();
@@ -101,7 +105,7 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result
 		.current_dir("/tmp")
 		.stdin(Stdio::null())
 		.stdout(output.try_clone()?)
-		.stderr(Stdio::null())
+		.stderr(timings)
 		.spawn()?;
 	loop {
 		usage.sample(free)?;
@@ -134,12 +138,18 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage) -> Result
 
 pub async fn run(input: Request, start: Instant) -> (ResultLine, Usage) {
 	let mut usage = Usage::default();
-	let result = supervise(&input, start, &mut usage).await.unwrap_or(Outcome::ToolFault);
+	let result = supervise(&input, start, &mut usage, Stdio::null()).await.unwrap_or(Outcome::ToolFault);
 	(result_line(input.attempt_id, result), usage)
 }
 
 fn result_line(attempt_id: String, result: Outcome) -> ResultLine {
-	let mut line = ResultLine { attempt_id, image_id: IMAGE.into(), result };
+	let message = matches!(result, Outcome::TooLong).then(|| {
+		format!(
+			"The build reached its limit of {} seconds. Split long proofs into smaller lemmas and try again.",
+			TIME.as_secs()
+		)
+	});
+	let mut line = ResultLine { attempt_id, image_id: IMAGE.into(), message, result };
 	let module = match &line.result {
 		Outcome::Built { module, .. } if STANDARD.decode(module).is_ok_and(|bytes| bytes.len() <= MODULE) => {
 			module.len()
@@ -168,7 +178,34 @@ pub async fn trial() -> Result<()> {
 	Ok(())
 }
 
+pub fn outcome(result: &Outcome) -> &'static str {
+	match result {
+		Outcome::Built { .. } => "built",
+		Outcome::Refused { .. } => "refused",
+		Outcome::TooLong => "too_long",
+		Outcome::TooMuchMemory => "too_much_memory",
+		Outcome::ToolFault | Outcome::Unknown => "tool_fault",
+	}
+}
+
+fn phase_times(trace: &str, elapsed: Duration) -> [u64; 4] {
+	let mut times = [0; 4];
+	let mut end = elapsed.as_micros() as u64;
+	for line in trace.lines().rev() {
+		let Some((phase, time)) = line.split_once(' ') else { continue };
+		let Ok(start) = time.parse::<u64>() else { continue };
+		if let Ok(index) = phase.parse::<usize>()
+			&& let Some(duration) = times.get_mut(index)
+		{
+			*duration = end.saturating_sub(start) / 1000;
+		}
+		end = start;
+	}
+	times
+}
+
 pub async fn measure() -> Result<()> {
+	let mut failures = 0;
 	for name in [
 		"built-in/write-a-text",
 		"supplier-invoice",
@@ -177,19 +214,44 @@ pub async fn measure() -> Result<()> {
 		"built-in/chrono-harness-engineering-v2",
 	] {
 		for repetition in 1..=5 {
-			let request = example(&format!("/examples/{name}"))?;
+			let Ok(request) = example(&format!("/examples/{name}")) else {
+				println!("{name} {repetition} outcome=input_error");
+				failures += 1;
+				break;
+			};
+			// Keep phase boundaries even when the supervisor has to kill the judge.
+			let mut timings = tempfile::tempfile_in("/tmp")?;
+			let mut usage = Usage::default();
 			let start = Instant::now();
-			let (line, usage) = run(request, start).await;
-			let Outcome::Built { record, .. } = line.result else { return Err(format!("{name} did not build").into()) };
+			let result =
+				supervise(&request, start, &mut usage, timings.try_clone()?.into()).await.unwrap_or(Outcome::ToolFault);
+			let line = result_line(request.attempt_id, result);
+			let elapsed = start.elapsed();
+			timings.rewind()?;
+			let mut trace = String::new();
+			timings.take(128).read_to_string(&mut trace)?;
+			let [source, proof, translation, examples] = phase_times(&trace, elapsed);
+			let status = outcome(&line.result);
+			let module = match line.result {
+				Outcome::Built { record, .. } => record.version.build.map(|b| b.module_sha256),
+				_ => None,
+			};
 			println!(
-				"{name} {repetition} ms={} rss_bytes={} disk_bytes={} processes={} module_sha256={}",
-				start.elapsed().as_millis(),
+				"{name} {repetition} outcome={status} ms={} source_ms={source} proof_ms={proof} translation_ms={translation} examples_ms={examples} rss_bytes={} disk_bytes={} processes={} module_sha256={}",
+				elapsed.as_millis(),
 				usage.memory,
 				usage.disk,
 				usage.processes,
-				record.version.build.ok_or("missing build")?.module_sha256
+				module.as_deref().unwrap_or("-")
 			);
+			if module.is_none() {
+				failures += 1;
+				break;
+			}
 		}
+	}
+	if failures > 0 {
+		return Err(format!("{failures} workflows failed").into());
 	}
 	Ok(())
 }
@@ -197,6 +259,13 @@ pub async fn measure() -> Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn phase_times_stop_at_completion_or_at_the_kill() {
+		let trace = "0 0\n1 12000\n2 53000\n3 60000\nend 63000\n";
+		assert_eq!(phase_times(trace, TIME), [12, 41, 7, 3]);
+		assert_eq!(phase_times("0 0\n1 12000\n", Duration::from_millis(100)), [12, 88, 0, 0]);
+	}
 
 	#[test]
 	fn timeout_tells_the_author_the_limit_and_what_to_simplify() {

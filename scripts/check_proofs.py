@@ -8,8 +8,8 @@ from pathlib import Path
 crate, report_path = sys.argv[1:]
 # The builder runs this in a fresh directory containing only the logical crate.
 contract = crate == "--contract"
-root = Path(".") if contract else Path("crates") / crate / "src"
-crate_name = "contract_logic" if contract else crate.replace("-", "_")
+root = Path(".") if contract or crate == "--kit" else Path("crates") / crate / "src"
+crate_name = {"--contract": "contract_logic", "--kit": "workflow_kit"}.get(crate, crate.replace("-", "_"))
 # Everything here gives a way around the proofs. A macro could hide a function from this check.
 SKIP = (
     r"\b(assume\w*|admit|axiom|external\w*|verifier|verus_verify|unimplemented|todo|cfg|cfg_attr|include\w*|path"
@@ -91,6 +91,8 @@ def functions(file, module):
         refuse(file, text.index('"'), "a text could hide a brace from this check")
     # Only the prelude, the contracts and the proofs may differ between Cargo and Verus.
     text = re.sub(re.escape("#[cfg(verus_only)]\nuse vstd::prelude::*;"), blank, text)
+    if contract and file == Path("contract.rs"):
+        text = re.sub(re.escape("#[verifier::spinoff_prover] "), blank, text)
     # Steps of a proof inside a function. They cannot change what the function does.
     text, steps = without_blocks(text, r"#\[cfg\(verus_only\)\]\s+proof! \{", file)
     text, blocks = without_blocks(text, r"#\[cfg\(verus_only\)\]\nverus! \{", file)

@@ -268,30 +268,30 @@ The service also records delivery `facts` on each event.
         "output": 65536,
         "program": 1048576
       },
-      "module_sha256": "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7",
+      "module_sha256": "991180af3a3f131f81f7d395e75f3f47e48ab7ce94274cbc6c41bb274a0da89e",
       "needs": "AQAAAAAAAAABAAAAAAAAAAMAAAAAAAAA",
       "version": 1
     },
-    "body_sha256": "be4c0496d145a1d3f1f8e8e74fc10f2cf37bd91bc65f7828f5ceff3b8ab70a2a",
-    "hash": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada"
+    "body_sha256": "4c781c681444c9d10739ceaa67c7b36ba97b303be1dafb577c317ec113f7356b",
+    "hash": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7"
   },
   {
     "number": 2,
-    "prev": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada",
+    "prev": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:01.123Z",
     "body": {
-      "fuel": 21231,
+      "fuel": 21234,
       "orders": "AQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAAAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA=="
     },
-    "body_sha256": "c3f648468d053361635ba79acd894b1365d8795b6ea9c98f6ba95b7b7762abd8",
-    "hash": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1"
+    "body_sha256": "e15b5d723e937fd75bb5fec2a473923d15ae5d23f80fe958bb2547b4372428dd",
+    "hash": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b"
   },
   {
     "number": 3,
-    "prev": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1",
+    "prev": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:02.123Z",
@@ -300,25 +300,25 @@ The service also records delivery `facts` on each event.
       "order": 1
     },
     "body_sha256": "c726d1cf6e913c18387875ebcc0682f73a70d3e59e6d1146b1f698c3b805b2d8",
-    "hash": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3"
+    "hash": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0"
   },
   {
     "number": 4,
-    "prev": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3",
+    "prev": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:03.123Z",
     "body": {
-      "fuel": 30824,
+      "fuel": 30837,
       "orders": "AQAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
-    "body_sha256": "3eda38dde02c4eac766248716d08e54be7c04b07d1e49b0f5128891dd3bd14ef",
-    "hash": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494"
+    "body_sha256": "a3dd5ba2a94be378e67841f6d39e4fe092f11e421145fc9cca83cbedda9280d0",
+    "hash": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6"
   },
   {
     "number": 5,
-    "prev": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494",
+    "prev": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:04.123Z",
@@ -327,25 +327,25 @@ The service also records delivery `facts` on each event.
       "order": 2
     },
     "body_sha256": "2271f2cc0cd407e4ec88d3a6afd97d75347546a649664dc889f6f115f5806011",
-    "hash": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3"
+    "hash": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298"
   },
   {
     "number": 6,
-    "prev": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3",
+    "prev": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:05.123Z",
     "body": {
-      "fuel": 27366,
+      "fuel": 27373,
       "orders": "AQAAAAAAAAABAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAA=="
     },
-    "body_sha256": "1e30478edd185b0b4d5d1c1d16c2dd275f42b8e6311295cc32b58a7423b14614",
-    "hash": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a"
+    "body_sha256": "8a2792664bc12b85cb83cd7f3a8bb852ec86a3af3659cd91c22ebf5824cedafc",
+    "hash": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a"
   },
   {
     "number": 7,
-    "prev": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a",
+    "prev": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "ended",
     "at": "2026-12-31T12:00:06.123Z",
@@ -355,7 +355,7 @@ The service also records delivery `facts` on each event.
       "result_of": 1
     },
     "body_sha256": "d8f3759f341298ca41168d7a727f1099a3a4c6e29dc594d645a46d9a2245d210",
-    "hash": "4d5d3497e3a04e5001428d76e6f9c0a042453557665b27ca0ae50a7c36bc5a1f"
+    "hash": "988cb2e1f95d147d147de5ec44c2b5dc70705e44fc2536fcc38bf84739a020d0"
   }
 ]
 ```

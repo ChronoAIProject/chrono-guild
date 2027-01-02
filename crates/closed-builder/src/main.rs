@@ -18,6 +18,11 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 fn main() -> Result<()> {
 	use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 	let command = std::env::args().nth(1).ok_or("expected serve, trial or measure")?;
+	if command == "prepare-kit" {
+		let kit = std::path::Path::new(build::KIT);
+		std::fs::create_dir(kit)?;
+		return contract_builder::prepare_kit(kit).map_err(|error| format!("cannot build kit: {error:?}").into());
+	}
 	if command == "judge" {
 		// Prefer killing the build over PID 1. Disabling dumps can make this file root-owned.
 		let _ = std::fs::write("/proc/self/oom_score_adj", "900");
