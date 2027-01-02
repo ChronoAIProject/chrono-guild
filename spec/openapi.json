@@ -14403,6 +14403,181 @@
         ],
         "description": "This list can grow in v1."
       },
+      "StoppedResult": {
+        "type": "object",
+        "properties": {
+          "open_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenPoint"
+            }
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StoppedOrder"
+            }
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "True when the caller cannot see every step."
+          },
+          "omitted": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0,
+            "description": "Number of entries left out to keep the output within 64 KiB.",
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "open_points",
+          "merges",
+          "partial"
+        ],
+        "description": "The output of a delegated contract run that stopped, as returned by `getWorkItem`."
+      },
+      "OpenPoint": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "findings": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 500
+          },
+          "cut": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Present with `findings`. True if Guild shortened them."
+          },
+          "report": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-max-bytes": 2048
+          },
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "reason",
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
+      },
+      "RunId": {
+        "type": "string",
+        "description": "Identifies one claim of a work item and the attempt that follows.",
+        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+      },
+      "StoppedOrder": {
+        "type": "object",
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "key": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "$ref": "#/components/schemas/WorkItemId"
+          },
+          "item": {
+            "type": "string",
+            "description": "Path to the work item."
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "log": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Path to the run log when there is a run."
+          },
+          "commit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "step",
+          "order",
+          "key",
+          "work_item_id",
+          "item"
+        ]
+      },
       "ConfirmedAnswer": {
         "type": "object",
         "additionalProperties": false,
@@ -16150,11 +16325,6 @@
           }
         ],
         "description": "What the spend belongs to. This list can grow in v1."
-      },
-      "RunId": {
-        "type": "string",
-        "description": "Identifies one claim of a work item and the attempt that follows.",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
       "StartFor": {
         "description": "The work that somebody wants to give to an agent. Either a work item's id, for this work or a new part of it, or `new` for work without a parent.",
@@ -20284,7 +20454,7 @@
             "maxLength": 20000
           },
           "output": {
-            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends."
+            "description": "Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into\n`values`. A command report includes `values.commit` when the folder has a repository.\nIt is the full id at HEAD when the command ends.\nFor a run that ended as `stopped` with delegation on, `getWorkItem` returns\nthe root's output as described by `StoppedResult`."
           }
         },
         "required": [

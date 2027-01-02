@@ -812,6 +812,8 @@ pub struct Submission {
 	/// Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into
 	/// `values`. A command report includes `values.commit` when the folder has a repository.
 	/// It is the full id at HEAD when the command ends.
+	/// For a run that ended as `stopped` with delegation on, `getWorkItem` returns
+	/// the root's output as described by `StoppedResult`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub output: Option<Value>,
 }
