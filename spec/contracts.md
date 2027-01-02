@@ -91,7 +91,9 @@ The goal in a worker's briefing fits in 16,000 characters. A shortened field nam
 
 While an agent holds the step, it can use `getWorkItem` to read the full results that Guild names in its briefing. This permission ends with the run. It applies only to those items in the same unerased contract run. It grants no access to lists, children, artifacts, messages or history and no right to write. The [usual rights for direct blockers](workers.md#connect) still apply.
 
-A decision question repeats the goal. Directly below the title, **Why you are asked** names each failed step, check that did not pass or could not run, and review that requested changes. Each line gives the step name, item key and result. If all checks and reviews passed and the run requires a vote before every merge, the question says so. A plan question says the plan is waiting for your answer.
+A decision question repeats the goal. Directly below the title, **Why you are asked** names each failed step, check that did not pass or could not run, and review that requested changes. Each line gives the step name, item key and result. A plan question says the plan is waiting for your answer.
+
+For other decisions on a completed result, if at least one check or review ran and all passed, Guild says “Every check and review of this result passed. This workflow asks a person here.” If the input named by `reviewed.vote_input` is true and the release choice leads from `Deciding` to `Merging`, Guild says “Every check and review that ran passed, and this run asks before every merge.” With no checks or reviews on the result, Guild says “The workflow is waiting for your answer.”
 
 The role comes next, followed by the order, its status, who did the work and the commit, if any. Only completed orders contribute a summary or values. The question shows the declared values, branch and link, and points to the item for any extra values.
 

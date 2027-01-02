@@ -127,8 +127,13 @@ fn decision(step: &StepOutline, choice: u32, by: &str, at: Timestamp, subject: &
 	Ok(line)
 }
 
-fn vote_input(outline: &Outline) -> &str {
-	outline.reviewed.as_ref().map_or("ask_before_merge", |profile| &profile.vote_input)
+fn vote_input<'a>(outline: &'a Outline, state: &StateOutline) -> Option<&'a str> {
+	let declared = outline.reviewed.as_ref().map(|profile| profile.vote_input.as_str());
+	match outline.library_phase(state)? {
+		"Merging" => Some(declared.unwrap_or("ask_before_merge")),
+		"Deciding" if state.next.iter().any(|edge| phase(outline, edge.to) == Some("Merging")) => declared,
+		_ => None,
+	}
 }
 
 fn phase(outline: &Outline, number: u32) -> Option<&str> {
@@ -266,7 +271,8 @@ impl ContractRunDoc {
 		let original = self.steps.get(target).ok_or_else(invalid)?;
 		let question = next.kind == StepKind::Decide;
 		let work = next.kind == StepKind::Work;
-		let stage = self.run.ordered_in.and_then(|p| phase(outline, p));
+		let state = outline.states.iter().find(|s| Some(s.number) == self.run.ordered_in);
+		let stage = state.and_then(|s| outline.library_phase(s));
 		let merging = stage == Some("Merging");
 		let extended = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
 		let mut notes = Notes { show_reviews: extended && (merging || stage == Some("Judging")), ..Notes::default() };
@@ -353,13 +359,14 @@ impl ContractRunDoc {
 		if matches!(stage, Some("Repairing" | "Judging")) {
 			notes.findings.sort_by_key(Finding::green);
 		}
-		let vote = vote_input(outline);
+		let vote = state.and_then(|s| vote_input(outline, s));
 		if work
+			&& merging
 			&& notes.decisions.is_empty()
 			&& subject.commit.is_some()
 			&& self.run.steps.open == 0
+			&& let Some(vote) = vote
 			&& needs[vote] == false
-			&& merging
 			&& safety.len() == if extended { 2 } else { 1 }
 			&& notes.findings.iter().all(Finding::green)
 		{
@@ -371,10 +378,11 @@ impl ContractRunDoc {
 		if question {
 			notes.when_clear = match stage {
 				Some("PlanDecision") => Some("The plan is waiting for your answer."),
-				Some("Deciding") if subject.commit.is_some() && needs[vote] == true && !notes.findings.is_empty() => {
-					Some("All checks and reviews passed, and this run asks before every merge.")
+				_ if notes.findings.is_empty() => None,
+				Some("Deciding") if next.release.is_some() && vote.is_some_and(|name| needs[name] == true) => {
+					Some("Every check and review that ran passed, and this run asks before every merge.")
 				}
-				_ => None,
+				_ => Some("Every check and review of this result passed. This workflow asks a person here."),
 			};
 			if next.release.is_none() {
 				notes.earlier = self.earlier_rounds(cx, &orders, &events, target).await?;
@@ -615,13 +623,18 @@ mod tests {
 	use guild_contract_kit::kit::{Role, Step};
 
 	#[test]
-	fn merge_uses_the_outlines_vote_input() {
+	fn a_vote_input_only_explains_a_decision_that_leads_to_a_merge() {
 		let mut outline: Outline = serde_json::from_value(json!({
-			"name":"Edit","roles":[],"needs":[],"commands":[],"states":[],"steps":[],
+			"name":"Edit","roles":[],"needs":[],"commands":[],"steps":[],
+			"states":[
+				{"number":1,"name":"Deciding","steps":[1],"next":[{"to":2}]},
+				{"number":2,"name":"Merge","phase":"Merging","steps":[2],"next":[]}
+			],
 			"limits":{"steps":56,"at_once":3,"days":1}
 		}))
 		.unwrap();
-		assert_eq!(vote_input(&outline), "ask_before_merge");
+		assert_eq!(vote_input(&outline, &outline.states[0]), None);
+		assert_eq!(vote_input(&outline, &outline.states[1]), Some("ask_before_merge"));
 		outline.reviewed = Some(Reviewed {
 			replans: 2,
 			repairs: 3,
@@ -630,7 +643,10 @@ mod tests {
 			delegate_input: None,
 			replan_choice: None,
 		});
-		assert_eq!(vote_input(&outline), "vote");
+		assert_eq!(vote_input(&outline, &outline.states[0]), Some("vote"));
+		assert_eq!(vote_input(&outline, &outline.states[1]), Some("vote"));
+		outline.states[0].next.clear();
+		assert_eq!(vote_input(&outline, &outline.states[0]), None);
 	}
 
 	#[test]

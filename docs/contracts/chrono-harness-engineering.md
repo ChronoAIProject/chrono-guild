@@ -37,7 +37,7 @@ Guild runs `test`, `prove` and `rules` together. Only three passes send the same
 | Pass | No pass | Yes | Judge |
 | Pass | No pass | No | Person |
 
-**Why you are asked** appears just below the merge question. If `keeps_data` exits with code 4, this section names the data check, its item key and the exit code. If all checks and reviews passed, it explains that **Ask before merge** is on.
+**Why you are asked** appears just below the merge question. If `keeps_data` exits with code 4, this section names the data check, its item key and the exit code. With **Ask before merge** set to **Yes**, the two risk checks do not run. Guild says “Every check and review that ran passed, and this run asks before every merge.”
 
 Read the report under **What was found about it** before deciding. Negative findings come first here and in the briefings for Repair and the judge.
 
@@ -223,7 +223,7 @@ When the test passes and both reviewers approve that version, **ask_before_merge
   A later pass cannot cancel a negative answer on the same version.
 
 When a person is asked, only **Yes** lets the merger proceed. A refusal or a failed vote stops the run.
-**Why you are asked** names the safety check that did not pass or explains that the run asks before every merge.
+**Why you are asked** names the safety check that did not pass. When the test and both reviews pass and `safe` does not run, it says “Every check and review of this result passed. This workflow asks a person here.”
 The question then shows the builder, summary, link and commit. The tests, both reviews
 and any safety check follow, with negative results first. Each one names who answered and what they found.
 The inputs come last. Guild shortens inputs before findings and result values and
