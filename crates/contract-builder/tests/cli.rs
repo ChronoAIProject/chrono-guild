@@ -85,7 +85,7 @@ fn fail_proof(file: &str, change: &str) -> String {
 		&shim,
 		&format!(
 			r#"
-if [ "$1" != "--version" ]; then
+if [ -f contract.rs ]; then
     sed '{change}' {file} > changed
     mv changed {file}
 fi

@@ -848,7 +848,7 @@ pub proof fn person_where_needed(r: Trace, i: int)
                     assert(j == i - 1);
                 }
             }
-            assert(merge_permission(model(), d, r, i, q));
+            assert(merge_permission(model(), d, r, i, q)) by {};
         }
     }
 }

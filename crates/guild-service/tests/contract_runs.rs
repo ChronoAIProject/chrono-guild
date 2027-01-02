@@ -1942,20 +1942,29 @@ async fn approve_engineering(office: &Office) -> Outcome<(ContractId, ContractVe
 }
 
 #[cfg(guild_builtin = "chrono-harness-engineering")]
-#[tokio::test(flavor = "multi_thread")]
-async fn an_earlier_workspace_copy_starts_continues_and_replays_with_its_original_build() -> Outcome {
-	let (guild, office, cid, version) = engineering().await?;
-	let (id, person) = (&office.workspace.id, &office.person);
-	let original = "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7";
-	let proof = "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8";
-	assert_eq!(version.build.unwrap().module_sha256, original);
+async fn original_engineering() -> Outcome<(Guild, Office, ContractId)> {
+	let (guild, office, cid, _) = engineering().await?;
+	let id = &office.workspace.id;
+	let module = include_bytes!("contract_fixture/version-one.wasm");
 	guild
 		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+			doc["module"] = json!(BASE64_STANDARD.encode(module));
 			let build = &mut doc["version"]["build"];
-			build["logic_sha256"] = json!(proof);
+			build["module_sha256"] = json!(body_digest(module));
+			build["logic_sha256"] = json!("d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8");
 			build["library"] = json!("0.1.0+69cce8c71b7e4181b340677025fd6ef7e404ad9b09b8950849b9b3cf25e6a8e6");
 		})
 		.await?;
+	Ok((guild, office, cid))
+}
+
+#[cfg(guild_builtin = "chrono-harness-engineering")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_workspace_copy_starts_continues_and_replays_with_its_original_build() -> Outcome {
+	let (guild, office, cid) = original_engineering().await?;
+	let (id, person) = (&office.workspace.id, &office.person);
+	let original = "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7";
+	let proof = "d53e16d90123cf7a6380e55fac439700a1090fb6435dbf7e2a9aed0dedebddd8";
 	let input = serde_json::from_value(json!({"needs":{"goal":"Review a change","ask_before_merge":true}}))?;
 	let root = person.start_contract(id, &cid, &input, &random()).await?;
 	let history = person.list_contract_history(id, &root.id, &PageQuery::default()).await?;

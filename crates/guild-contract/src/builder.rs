@@ -23,6 +23,8 @@ pub struct Accepted {
 pub struct ResultLine {
 	pub attempt_id: String,
 	pub image_id: String,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub message: Option<String>,
 	#[serde(flatten)]
 	pub result: Outcome,
 }

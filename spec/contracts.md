@@ -63,7 +63,7 @@ Only a `built` version can have approval. Approving another version replaces the
 
 A role with `person` set to true needs a named member. For each role in `never`, the two workers must differ. With `apart` set to `owners`, their owners must differ too. A person counts as their own owner. An agent owned by a personal workspace counts as an agent of the person who owns that workspace. Each approval request, even a repeat, checks the current workers and owners. An unknown `apart` rule prevents approval. A department can choose its worker later. An exclusion applies in both directions, with the `apart` rule of the role that declared it. It covers fixed assignments from the start. In a department it covers the worker named on the other role's open order and whoever holds or has answered it. When two roles review the same result, their reviewers must differ. Their owners must also differ if either role says `apart: owners`. Canceling someone else's step does not count as working on it.
 
-Anyone who has run a part at any depth below a step or holds an open part counts as a worker of that step, even for later revisions. The same rules apply to each part. A part of a review cannot go to anyone who did the work under review. A part of a work step cannot go to a check agent or a fixed reviewer of the run.
+Anyone who has run a part at any depth below a step or holds an open part counts as a worker of that step, even for later revisions. When the outline sets `reviewed.delegate_input`, both [ways to review a part](workers.md#two-ways-to-get-a-review) count for that step. Guild counts the recipient of an open review request and whoever answered it. A canceled request does not count. For a separate check with `checks_id`, Guild counts the named worker while the check is open and everyone who ran it. The same rules apply to each part. A part of one step cannot check a part of another step that needs different workers. `createWorkItem` refuses it with `not_independent`. Create that check without a parent. A part of a review cannot go to anyone who did the work under review. A part of a work step cannot go to a check agent or a fixed reviewer of the run.
 
 A fixed reviewer or check agent cannot hold **any** work role in this version, even if `never` names fewer roles. In a `reviewed` outline, the two reviewers in the Reviewing phase always review the same result. Approval and start reject the same fixed worker for both. A department can supply both roles if different workers take them.
 
@@ -77,7 +77,7 @@ A connected application can start work with the rights of the signed-in member. 
 
 Approval checks all assignments for the person approving them. Starting checks every assignment again for the starter, including roles needed only in later turns. Assign a decision to a named person. A named agent must be active and able to take work from the starter and the originator under its current `access`. An agent that must return values needs `expected_values` in `supports`. A check also needs `commands` there and the exact capability `command:<name>`. A check with `report` set to true also needs `check_reports` in `supports`. Guild checks the command and report support at approval, start, order and claim. Guild checks the assignment again before issuing each later order. If a fixed agent is now paused or switched off, Guild issues the step and holds it with `capacity` until the agent is back. The [usual time limit](coordination.md#when-nobody-takes-it) for work that nobody claims still applies, and the originator then decides. A temporarily silent agent also keeps its assignment. If the agent has been archived or has left, or the assignment no longer qualifies, the run ends with `reason` set to `"order_refused"`. The history names the role or check, and no order from that turn goes out.
 
-For a reviewed outline with a `Judging` phase, assign that review to one named agent. A department or a person cannot judge. The judge cannot run a fixed check in the same contract. Guild checks the assignment on approval, start, order, claim and submission. The judge cannot plan, build, repair, read, break or merge in the same run. Exclusions work both ways and cover every attempt and part, including whoever reviews a part. A member of a department can still submit after leaving it if the claim was valid. A silent judge leaves the order pending. The ordinary unclaimed notice does not authorize a substitute.
+**Who may judge.** For a reviewed outline with a `Judging` phase, assign that review to one named agent. A department or a person cannot judge. The judge and anyone who works on or reviews a part of Judging must be independent of everyone who runs a fixed check, works on a part of it or reviews that part. This holds whether the check comes before or after Judging. Guild checks the assignment on approval, start, order, claim and submission. The judge cannot plan, build, repair, read, break or merge in the same run. Exclusions work both ways and cover every attempt and part, including whoever reviews a part. A member of a department can still submit after leaving it if the claim was valid. A silent judge leaves the order pending. The ordinary unclaimed notice does not authorize a substitute.
 
 The root and every child have the same `originator`, the member who started the run or on whose behalf it was started. Each answer records its own authenticated actor. Guild refuses to start if the stored module is missing or its digest differs from `build.module_sha256`.
 
@@ -87,9 +87,9 @@ For every contract version, the reviewer's briefing gives the values of the work
 
 A repair gets the answers that led to it. A new plan after a refusal gets the previous plan and the challenge. A repair or merge also gets the plan that the earlier result depends on. The runner keeps the goal from the briefing when it starts a new session for the same step after a restart. These details do not enter the program or its history bodies.
 
-The goal in a worker's briefing fits in 16,000 characters. A shortened field names the key and the id of the item with the full text. If even the labels and short excerpts would exceed the limit, the last line counts the omitted fields and lists the keys and ids of their items. A question to a person names only the key.
+The goal in a worker's briefing fits in 16,000 characters. A shortened run input points to `input.needs.<name>`, or to the order itself if other evidence leaves too little room. A shortened result or finding names the key and the id of the item with the full text. If even the labels and short excerpts would exceed the limit, the last line counts the omitted fields and lists the keys and ids of their items. A question to a person names only the key.
 
-While an agent holds the step, it can use `getWorkItem` to read the full results that Guild names in its briefing. This permission ends with the run. It applies only to those items in the same unerased contract run. It grants no access to lists, children, artifacts, messages or history and no right to write. The [usual rights for direct blockers](workers.md#connect) still apply.
+While an agent holds the step, it can use `getWorkItem` to read the full results that Guild supplies as evidence in its briefing. This permission ends with the run. It applies only to those items in the same unerased contract run. It grants no access to lists, children, artifacts, messages or history and no right to write. The [usual rights for direct blockers](workers.md#connect) still apply. A key in a decision or note about a returned plan identifies that plan. It gives the challenger no right to read it. The challenger reviews the new plan.
 
 A decision question repeats the goal. After the question and role come the order, its status, who did the work and the commit, if any. Only completed orders contribute a summary or values. The question shows the declared values, branch and link, and points to the item for any extra values. It lists checks and reviews of that exact result with their authors, verdicts and findings. If a step could not run, the question names the step, gives the reason and identifies the run for `listRunLog` when one exists. When a run reaches the limit on new plans, the handoff question says how many it used, or that none were allowed. When repairs run out, it shows the last round and points to earlier rounds across merges, newest first. Earlier rounds include failed work and work that had a check, review or decision. The run inputs come last.
 
@@ -99,7 +99,7 @@ Work that acts on a result carries its checks and reviews in brief and the answe
 
 With the three decision inputs, the judge and the person see the accepted plan, exact commit, positive and negative reviews, and both risk reports when the commands ran. A required check with a missing, blank or invalid report cannot pass. Its evidence gives the reason `no report` together with any timeout or nonzero exit code. The merge order names the judge, the person or the commands that released the commit. These details come from the orders and their answers. Report text never selects who can approve.
 
-To request a new plan, send the exact `reviewed.replan_choice` in `answer.text`. You can add `answer.note` with up to 2,000 characters for the next planner. Only this choice on a plan decision accepts a note. Until a plan is accepted, each new planner and challenger sees the return decision and feedback. A returned plan is never the accepted plan. The last plan question says that no further plan is available and omits the return choice. Guild seals the text with the answer, quotes it in the next plan order and removes it on erasure. The next reviewer and the judge can read the note in the full plan item while they hold their orders. The note never enters the program input or history body.
+To request a new plan, send the exact `reviewed.replan_choice` in `answer.text`. You can add `answer.note` with up to 2,000 characters for the next planner. Only this choice on a plan decision accepts a note. Until a plan is accepted, each new planner and challenger sees who returned each plan and when. The decision line names the plan by its work item key even when there is no note. Each note repeats that key. A returned plan is never the accepted plan. The last plan question omits the return choice. After the role description, Guild adds “You can no longer ask for another plan. Choose one of the offered answers.” Guild seals the note with the answer, quotes it in the next plan order and removes it on erasure. The challenger can read the note in that new order. The judge can read it if that plan is accepted. The note never enters the program input or history body.
 
 A decision stands alone. Finish every open order before issuing it and wait for its answer before issuing anything else. A vote names the latest successful work result. A decision without a release may also name a failed order if no successful work followed it. In the outline, a `decide` step can name in `release` the one option that lets work go on, exactly as it appears in `options`. Only the declared `reviewed.replan_choice` on `PlanDecision` can instead request another plan, charging the same budget as a rejected challenge. If an older question still offers that choice at the limit, choosing it ends planning. The program asks who takes over or stops the run. All other refusals must stop the run. Without `release`, every answer requires that end. A signed-in person answers the question. To cancel the question, close its step instead of declining it. A failed decision also requires the program to stop. If it tries to continue or report success, the turn is invalid. A successful end adopts the latest successful work in answer order.
 
@@ -268,30 +268,30 @@ The service also records delivery `facts` on each event.
         "output": 65536,
         "program": 1048576
       },
-      "module_sha256": "9ac3c1257d578ea22e3496c24b1eab98d8decdf16b508d98cb057964d91e88e7",
+      "module_sha256": "991180af3a3f131f81f7d395e75f3f47e48ab7ce94274cbc6c41bb274a0da89e",
       "needs": "AQAAAAAAAAABAAAAAAAAAAMAAAAAAAAA",
       "version": 1
     },
-    "body_sha256": "be4c0496d145a1d3f1f8e8e74fc10f2cf37bd91bc65f7828f5ceff3b8ab70a2a",
-    "hash": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada"
+    "body_sha256": "4c781c681444c9d10739ceaa67c7b36ba97b303be1dafb577c317ec113f7356b",
+    "hash": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7"
   },
   {
     "number": 2,
-    "prev": "bde6ff71ebece4f6c89e3975ac1e071f9ca0fb92ccae6521641c47cf140d2ada",
+    "prev": "5b54df31e91dd66f6a946f2afbba46a81a2dc121642df6d121558623e73f60e7",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:01.123Z",
     "body": {
-      "fuel": 21231,
+      "fuel": 21234,
       "orders": "AQAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAAAAAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAA=="
     },
-    "body_sha256": "c3f648468d053361635ba79acd894b1365d8795b6ea9c98f6ba95b7b7762abd8",
-    "hash": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1"
+    "body_sha256": "e15b5d723e937fd75bb5fec2a473923d15ae5d23f80fe958bb2547b4372428dd",
+    "hash": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b"
   },
   {
     "number": 3,
-    "prev": "f4e41a986650a1429647b3a1939b0bcd9789a887482a60d25d6cf6aa44329cf1",
+    "prev": "0568fbe70c766969aeab68264da6a45e613e38b42c49b718dd35c2fc96e8051b",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:02.123Z",
@@ -300,25 +300,25 @@ The service also records delivery `facts` on each event.
       "order": 1
     },
     "body_sha256": "c726d1cf6e913c18387875ebcc0682f73a70d3e59e6d1146b1f698c3b805b2d8",
-    "hash": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3"
+    "hash": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0"
   },
   {
     "number": 4,
-    "prev": "6f1639a01594227cf3ed304d83159826764f7c792137385afa14c98a432adcf3",
+    "prev": "7adaad0651a2909bb15b217596f5bb61ba9ba7c94d633023d2f648a7ab7dcdc0",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:03.123Z",
     "body": {
-      "fuel": 30824,
+      "fuel": 30837,
       "orders": "AQAAAAAAAAABAAAAAAAAAAIAAAAAAAAAAgAAAAAAAAACAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAAKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
     },
-    "body_sha256": "3eda38dde02c4eac766248716d08e54be7c04b07d1e49b0f5128891dd3bd14ef",
-    "hash": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494"
+    "body_sha256": "a3dd5ba2a94be378e67841f6d39e4fe092f11e421145fc9cca83cbedda9280d0",
+    "hash": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6"
   },
   {
     "number": 5,
-    "prev": "8cc245f781dd862ce0159112b6ec44d2ba0097ee704be619912f907c4b5bd494",
+    "prev": "5a90a887212d3e189b3953f0b90e580d92d9ff7d38ea44866b9c027f3660d0f6",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "event",
     "at": "2026-12-31T12:00:04.123Z",
@@ -327,25 +327,25 @@ The service also records delivery `facts` on each event.
       "order": 2
     },
     "body_sha256": "2271f2cc0cd407e4ec88d3a6afd97d75347546a649664dc889f6f115f5806011",
-    "hash": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3"
+    "hash": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298"
   },
   {
     "number": 6,
-    "prev": "6feccc95a894c24843a12a2ca7fec90528a9b980c49b6c7e1d326d2e472817c3",
+    "prev": "4df512bf072d452139a4687c35694391e66ba1f63297e29aac3c2fe4c711b298",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "turn",
     "at": "2026-12-31T12:00:05.123Z",
     "body": {
-      "fuel": 27366,
+      "fuel": 27373,
       "orders": "AQAAAAAAAAABAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAA",
       "state": "AQAAAAAAAAADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAAAAAA=="
     },
-    "body_sha256": "1e30478edd185b0b4d5d1c1d16c2dd275f42b8e6311295cc32b58a7423b14614",
-    "hash": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a"
+    "body_sha256": "8a2792664bc12b85cb83cd7f3a8bb852ec86a3af3659cd91c22ebf5824cedafc",
+    "hash": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a"
   },
   {
     "number": 7,
-    "prev": "2efd8e554ff2d27b5994dccdaf12975ce7ccbeae8353e0c5551e69538733e50a",
+    "prev": "3ebb10f31545825ec071950cbc41c80cb01d156068d080f3d3f8372e9d706d1a",
     "contract": "e51dcb6d6cb808797f022ee85d25f04f509480207708b984daca5c3c1561cddb",
     "kind": "ended",
     "at": "2026-12-31T12:00:06.123Z",
@@ -355,7 +355,7 @@ The service also records delivery `facts` on each event.
       "result_of": 1
     },
     "body_sha256": "d8f3759f341298ca41168d7a727f1099a3a4c6e29dc594d645a46d9a2245d210",
-    "hash": "4d5d3497e3a04e5001428d76e6f9c0a042453557665b27ca0ae50a7c36bc5a1f"
+    "hash": "988cb2e1f95d147d147de5ec44c2b5dc70705e44fc2536fcc38bf84739a020d0"
   }
 ]
 ```

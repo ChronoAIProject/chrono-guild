@@ -290,8 +290,8 @@ pub(super) fn question(
 	(root, input): (&str, &Value),
 ) -> Result<String, super::Fault> {
 	let mut text = super::super::runs::instructions(&step.name, step.role.as_deref(), outline);
-	if let Some(choice) = super::last_plan(outline, step, rounds) {
-		text.push_str(&format!("\n\nNo new plan is left. Choosing {choice:?} would end the run."));
+	if super::last_plan(outline, step, rounds).is_some() {
+		text.push_str("\n\nYou can no longer ask for another plan. Choose one of the offered answers.");
 	}
 	let key = &item.key;
 	let link = item.step.as_ref().ok_or_else(super::invalid)?;
