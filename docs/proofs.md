@@ -111,9 +111,9 @@ and names the control if it refuses an edit.
   Keep the edit clear of line comments, nested block comments, attributes, specifications and proof blocks.
 - Leave every promise and proof byte for byte intact. Neither `find` nor `replace` may contain
   `#`, `//`, `/*`, `*/`, a double quote or the words `fn` or `macro_rules`.
-- `replace` may not add a single quote or one of the words `const`, `static`, `type`, `use`, `mod`, `struct`, `enum`,
-  `union`, `trait`, `impl`, `extern`, `return`, `break` or `continue`. A new name could give a promise another meaning,
-  and an early exit could skip a proof.
+- `replace` may not add a single quote, `?` or one of the words `let`, `const`, `static`, `type`, `use`, `mod`, `struct`,
+  `enum`, `union`, `trait`, `impl`, `extern`, `return`, `break` or `continue`. A new name could give a promise another
+  meaning, and an early exit could skip a proof.
 - Keep the count of each opening and closing brace, parenthesis and bracket the same in both strings.
 
 These checks catch slips. They cannot tell whether an edit is a real mistake: `x ^ y != 0` instead of `x != y` means
