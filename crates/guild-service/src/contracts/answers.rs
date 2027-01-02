@@ -657,6 +657,48 @@ impl Cx<'_> {
 		Ok(rules)
 	}
 
+	/// Whether the step above new work and the step whose part it checks must have different workers.
+	/// Whoever does that work would belong to both.
+	pub(crate) async fn checks_opposite_step(
+		&mut self,
+		parent: Option<&WorkItemId>,
+		checked: Option<&WorkItemId>,
+	) -> Result<bool, Fault> {
+		let none = guild_contract::work::ReviewPolicy::None;
+		let (Some(parent), Some(target)) = (parent, self.checked_part(checked).await?) else { return Ok(false) };
+		let Some(above) = self.reviewers_and_step(&none, Some(parent)).await?.1 else { return Ok(false) };
+		let Some(other) = self.reviewers_and_step(&none, target.item.parent_id.as_ref()).await?.1 else {
+			return Ok(false);
+		};
+		let (above, other) = (self.item(&above).await?.item, self.item(&other).await?.item);
+		let (a, b) = (above.step.as_ref().ok_or_else(invalid)?, other.step.as_ref().ok_or_else(invalid)?);
+		if above.id == other.id || a.run_item_id != b.run_item_id {
+			return Ok(false);
+		}
+		let doc: ContractRunDoc =
+			self.tx.get(&within(&self.workspace_id(), &a.run_item_id)).await?.ok_or_else(invalid)?;
+		if doc.erased {
+			return Ok(false);
+		}
+		let version = doc.version(self).await?;
+		let outline = &version.version.outline;
+		if outline.reviewed.as_ref().is_none_or(|r| r.delegate_input.is_none()) {
+			return Ok(false);
+		}
+		let judging = |step: &WorkItemStep| judge_roles(outline).any(|name| Some(name) == step.role.as_ref());
+		let apart = |a: &WorkItemStep, b: &WorkItemStep| {
+			(a.kind == StepKind::Check && judging(b))
+				|| outline.roles.iter().any(|role| {
+					Some(&role.name) == a.role.as_ref() && b.role.as_ref().is_some_and(|name| role.never.contains(name))
+				})
+		};
+		let subject = |step: &WorkItemStep| {
+			let saved = doc.steps.get((step.number as usize).checked_sub(1)?)?;
+			saved.subject.as_ref().filter(|_| step.kind == StepKind::Review)
+		};
+		Ok(apart(a, b) || apart(b, a) || subject(a).is_some_and(|what| subject(b) == Some(what)))
+	}
+
 	pub async fn independent_offer(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {
 		let above = if doc.item.depth > 1 {
 			self.reviewers_and_step(&doc.item.review, doc.item.parent_id.as_ref()).await?.1

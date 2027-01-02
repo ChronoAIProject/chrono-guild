@@ -1896,6 +1896,10 @@ pub async fn create_checked(
 				None => None,
 			};
 		}
+		if boxed(|| cx.checks_opposite_step(wanted.parent_id.as_ref(), wanted.checks_id.as_ref())).await? {
+			let why = "`checks_id` names a part of a step that needs other workers. Create the check without a parent.";
+			return Err(refuse(ErrorCode::NotIndependent, why));
+		}
 		targets.insert(checked.id, (checked.key, checked.status));
 	}
 	boxed(|| cx.check_people(&who, &originator, &wanted, None)).await?;

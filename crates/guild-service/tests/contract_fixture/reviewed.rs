@@ -38,18 +38,15 @@ async fn check(o: &Office, root: &WorkItem, number: u32, command: &str, exit: u3
 	answer(o, root, number, 0, values).await
 }
 
+fn built_values() -> Value {
+	json!({"commit":COMMIT, "link":"https://example.org/change",
+		"failed_before":"Empty input failed", "evidence":"The empty case passes"})
+}
+
 async fn to_reviews(o: &Office, root: &WorkItem) -> Outcome {
 	answer(o, root, 1, 4, plan_values()).await?;
 	answer(o, root, 2, 1, json!({"approved":true})).await?;
-	answer(
-		o,
-		root,
-		3,
-		4,
-		json!({"commit":COMMIT, "link":"https://example.org/change",
-		"failed_before":"Empty input failed", "evidence":"The empty case passes"}),
-	)
-	.await?;
+	answer(o, root, 3, 4, built_values()).await?;
 	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
 		check(o, root, number, command, 0, if number == 5 { "Length preserved" } else { "" }).await?;
 	}
@@ -613,7 +610,7 @@ async fn a_failed_repair_keeps_the_outstanding_review_and_excludes_the_judge() -
 }
 
 async fn part_parent(number: u32) -> Outcome<(Guild, Office, WorkItem, WorkItem)> {
-	let (guild, o) = with_agents(2, 7).await?;
+	let (guild, o) = with_agents(2, 8).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;
 	let root = begin(&o, &cid, &approval, false, true).await?;
 	if number == 3 {
@@ -688,6 +685,70 @@ async fn who_may_judge_keeps_judging_helpers_apart_from_later_checks() -> Outcom
 		let part = CreateWorkItem { parent_id: Some(full.id.clone()), ..o.task(n) };
 		let refused = p.create_work_item(id, &part, &random()).await;
 		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_keeps_one_check_on_one_side() -> Outcome {
+	let (guild, o, root, build) = part_parent(3).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let part = async |n: usize, step: &WorkItem| -> Outcome<WorkItem> {
+		let part = CreateWorkItem { parent_id: Some(step.id.clone()), ..o.task(n) };
+		let part = p.create_work_item(id, &part, &random()).await?;
+		let worker = o.worker(n);
+		worker.submit_run(&take(&worker, &part).await?, &submit(json!({})), &random()).await?;
+		Ok(part)
+	};
+	let members = [5, 6].map(|n| Party::Agent(o.agents[n].id.clone()));
+	let team = serde_json::from_value(
+		json!({"name":"Checks","leader":leads(&members[0]),"members":members,"routing":"open"}),
+	)?;
+	let team = p.create_department(id, &team, &random()).await?;
+	let create = async |above: &WorkItem, checked: &WorkItem| -> Outcome<Option<ErrorCode>> {
+		let task = CreateWorkItem {
+			parent_id: Some(above.id.clone()),
+			checks_id: Some(checked.id.clone()),
+			assignee: Some(Assignee::from(team.id.clone())),
+			..o.task(5)
+		};
+		match p.create_work_item(id, &task, &random()).await {
+			Ok(made) => {
+				let close = Close { outcome: CloseAs::Canceled, reason: "Withdrawn".into() };
+				p.close_work_item(id, &made.id, &close, &random()).await?;
+				Ok(None)
+			}
+			Err(refused) => Ok(refused.code()),
+		}
+	};
+	let refused = Some(ErrorCode::NotIndependent);
+	let built = part(5, &build).await?;
+	answer(&o, &root, 3, 4, built_values()).await?;
+	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
+		check(&o, &root, number, command, 0, if number == 5 { "Length preserved" } else { "" }).await?;
+	}
+	let read = step(&o, &root, 7).await?;
+	let note = part(6, &read).await?;
+	let mut found = vec![("a builder's part under a reader", create(&read, &built).await?, refused)];
+	found.push(("a reader's part under the same reader", create(&read, &note).await?, None));
+	for (number, worker) in [(7, 1), (8, 2)] {
+		answer(&o, &root, number, worker, json!({"commit":COMMIT,"approved":true,"findings":"Read it"})).await?;
+	}
+	let risk = part(0, &step(&o, &root, 10).await?).await?;
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	found.push(("a check's part under the judge", create(&judge, &risk).await?, refused));
+	let advice = part(7, &judge).await?;
+	found.push(("the judge's part under the judge", create(&judge, &advice).await?, None));
+	answer(&o, &root, 18, 3, json!({"approved":true,"commit":COMMIT,"findings":"Limited risk"})).await?;
+	answer(&o, &root, 12, 4, json!({"commit":MERGED})).await?;
+	let full = step(&o, &root, 13).await?;
+	found.push(("the judge's part under a later check", create(&full, &advice).await?, refused));
+	found.push(("a check's part under another check", create(&full, &risk).await?, None));
+	for (what, got, wanted) in &found {
+		assert_eq!(got, wanted, "{what}: {found:?}");
 	}
 	follows(&o, &root.id).await?;
 	guild.clean().await
