@@ -676,7 +676,7 @@ five times without credentials or network. Each line gives the outcome,
 total milliseconds and milliseconds spent on source checks, proof, translation
 and examples. The total also includes process startup and cleanup. The line
 reports sampled resident bytes, temporary bytes, process count and the module
-SHA-256. On failure, `measure` prints the reason and moves to the next workflow.
+SHA-256. On failure, `measure` prints only the outcome, such as `outcome=refused`, and moves to the next workflow.
 It exits with an error after the last workflow if any build fails.
 
 ```sh
