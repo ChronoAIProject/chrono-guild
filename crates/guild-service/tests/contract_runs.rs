@@ -5,6 +5,8 @@ use workflow::*;
 
 #[path = "contract_fixture/builder.rs"]
 mod builder;
+#[path = "contract_fixture/builds.rs"]
+mod builds;
 #[path = "contract_fixture/decisions.rs"]
 mod decisions;
 #[cfg(guild_builtin = "chrono-harness-engineering-v2")]
@@ -1636,15 +1638,22 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 	let version = person.get_contract_version(id, &cid, 1).await?;
 	assert_eq!(entry.version.build, version.build);
 	assert!(version.source.is_some());
+	run_text(&office, &cid, version).await?;
+	guild.clean().await
+}
+
+#[cfg(guild_builtin = "write-a-text")]
+async fn run_text(office: &Office, cid: &ContractId, version: ContractVersion) -> Outcome {
+	let (id, person) = (&office.workspace.id, &office.person);
 	for example in &version.examples {
-		assert_eq!(example.graph.contract.id.as_ref(), Some(&cid));
+		assert_eq!(example.graph.contract.id.as_ref(), Some(cid));
 		for node in &example.graph.nodes {
 			assert_eq!(node.version, Some(1));
 			assert_eq!(node.step.is_some(), !matches!(node.kind, NodeKind::Start | NodeKind::End));
 		}
 	}
 	for n in 0..2 {
-		register(&office, n, json!({"supports":["expected_values"],"capabilities":[]})).await?;
+		register(office, n, json!({"supports":["expected_values"],"capabilities":[]})).await?;
 	}
 	let roles = [
 		("writer".into(), Assignee::Agent(office.agents[0].id.clone())),
@@ -1653,13 +1662,13 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 	]
 	.into();
 	let approval = ApproveContract { hash: version.hash, roles, checks: Default::default() };
-	person.approve_contract(id, &cid, 1, &approval).await?;
+	person.approve_contract(id, cid, 1, &approval).await?;
 	let (writer, reader) = (office.worker(0), office.worker(1));
 	let input = serde_json::from_value(json!({"needs":{"topic":"Opening hours"}}))?;
 	for (changes, choice) in [(0, "Approve"), (1, "Approve"), (0, "Stop"), (2, "Stop")] {
-		let root = person.start_contract(id, &cid, &input, &random()).await?;
+		let root = person.start_contract(id, cid, &input, &random()).await?;
 		for round in 0..=changes {
-			let items = children(&office, &root.id).await?;
+			let items = children(office, &root.id).await?;
 			let work = items.last().unwrap();
 			assert_eq!(work.step.as_ref().unwrap().step, Some(if round == 0 { 1 } else { 3 }));
 			assert_eq!(work.step.as_ref().unwrap().version, Some(1));
@@ -1676,7 +1685,7 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 			}
 			let draft = submit(json!({"text":format!("Draft {round}")}));
 			writer.submit_run(&Held::from(&writing), &draft, &random()).await?;
-			let items = children(&office, &root.id).await?;
+			let items = children(office, &root.id).await?;
 			let review = items.last().unwrap();
 			assert_eq!(review.checks_id.as_ref(), Some(&work.id));
 			assert_eq!(review.step.as_ref().unwrap().step, Some(2));
@@ -1695,7 +1704,7 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 			};
 			reader.submit_run(&held, &submit(verdict), &random()).await?;
 		}
-		let items = children(&office, &root.id).await?;
+		let items = children(office, &root.id).await?;
 		let decision = items.last().unwrap();
 		assert_eq!(decision.step.as_ref().unwrap().step, Some(if changes == 2 { 5 } else { 4 }));
 		assert!(decision.goal.contains(&format!("text: Draft {changes}")));
@@ -1708,7 +1717,7 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 		if changes > 0 {
 			assert!(!decision.goal.contains("text: Draft 0"));
 		}
-		choose(&office, decision, choice).await?;
+		choose(office, decision, choice).await?;
 		let run = person.get_contract_run(id, &root.id).await?;
 		let done = choice == "Approve";
 		assert_eq!(run.state, if done { ContractRunState::Done } else { ContractRunState::Stopped });
@@ -1717,9 +1726,9 @@ async fn write_a_text_from_the_catalog_through_approval_revision_and_refusal() -
 		let graph = person.get_contract_graph(id, &root.id).await?;
 		assert_eq!(graph.nodes.len(), items.len() + 2);
 		assert!(matches!(&graph.nodes[items.len()].evidence, Some(Evidence::Decide { choice: c, .. }) if c == choice));
-		follows(&office, &root.id).await?;
+		follows(office, &root.id).await?;
 	}
-	guild.clean().await
+	Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
