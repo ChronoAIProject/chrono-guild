@@ -198,4 +198,4 @@ If the shared cache between replicas is down, Guild learns of new events from th
 
 If the database is down, no change is stored, so no new event can arise. Push waits, and events from before the outage are sent afterwards. An open stream stays open, with its comment every 15 seconds, and goes on after the outage.
 
-A check every 15 seconds looks for events that the normal path missed. It is a safety net and not the normal path.
+Guild normally sends events as soon as it hears of them. In case a signal was lost, it checks for missed pushes every 15 seconds and wakes streams every 5 seconds to look for events. A replica that cannot hear signals from the shared cache wakes its streams every second.

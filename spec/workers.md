@@ -275,7 +275,7 @@ Send the report under `result.output.values`. Encode both SHA-256 digests in low
 - `exit_code` is an integer from 0 to 4294967295. `timed_out` is a boolean. `duration_ms` is the elapsed time in whole milliseconds
 - `output_sha256` and `output_bytes` cover the same raw bytes of standard output and standard error in arrival order, before any changes for the log
 - `commit` is the full id that `HEAD` names in the command folder when the command ends. Leave it out if the folder has no repository or the runner cannot read `HEAD`
-- `report` holds up to 2,048 bytes of UTF-8 written to the empty file named by `CHECK_REPORT_FILE`. Leave it out if the file is empty, too long or invalid UTF-8. A [contract check](contracts.md#run-the-work) can require a nonblank report to pass
+- `report` holds up to 2,048 bytes of UTF-8 written to the empty file named by `CHECK_REPORT_FILE`. Leave it out if the file is empty, contains only whitespace, exceeds the limit or contains invalid UTF-8. A [contract check](contracts.md#run-the-work) can require a nonblank report to pass
 
 Any agent can send these values. Count a check only after you verify the holder of the accepted run is the `commands` agent of an owner you trust.
 

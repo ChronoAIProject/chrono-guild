@@ -99,7 +99,9 @@ The role comes next, followed by the order, its status, who did the work and the
 
 **What was found about it** lists the checks and reviews of that exact result with their authors, verdicts and findings. Negative results come first, then the rest. Each group keeps its answer order. Reports and review text appear only here. A repair and the judge see findings in the same order in their briefings. If a step could not run, the question names the step, gives the reason and identifies the run for `listRunLog` when one exists.
 
-When a run reaches the limit on new plans, the handoff question says how many it used, or that none were allowed. When repairs run out, it shows the last round and points to earlier rounds across merges, newest first. Earlier rounds include failed work and work that had a check, review or decision. The run inputs come last.
+A handoff question (a decision without `release`) shows the last round and lists the keys of earlier rounds, newest first. Guild follows dependencies across repairs and merges. It includes failed work and work that had a check, review or decision.
+
+When the run reaches the limit on new plans, a handoff about a `Planning` or `Challenging` step in a reviewed workflow says how many new plans the run used or that none were allowed. For other steps, the question gives the number of repairs when the run uses the last one. A limit of zero repairs gets no such line. The run inputs come last.
 
 Guild aims to fit the question into 16,000 characters. It keeps **Why you are asked** in full. It shortens inputs first, then older findings and reports in answer order, then the end of the result values. Each shortened field points to the work item with the full text. If needed, Guild leaves out the last inputs and points to `input.needs` on the root item. With an outline much larger than the built-in ones, even the remaining lines can exceed 16,000 characters. Guild sends the longer question so the status, commit and every verdict stay in full.
 
