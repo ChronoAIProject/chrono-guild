@@ -124,6 +124,27 @@ async fn outlines_with_and_without_phase_are_preserved() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn catalog_keeps_built_in_versions_and_released_sources() -> Outcome {
+	let guild =
+		Guild::with(1, vec![("GUILD_CONTRACTS", "true".into()), ("GUILD_REVIEWED_CONTRACTS", "true".into())]).await?;
+	let catalog = client(&guild.url, "dev-person-alice").list_built_in_contracts().await?;
+	for (key, released_hash) in [
+		("chrono-harness-engineering", Some("1295595f41f0d28d17ada4297d3f653de1ad7280be4af721638ba94397a26741")),
+		("chrono-harness-engineering-v2", None),
+		("write-a-text", Some("2c0f0917b637bd4b87bd1c51cf9979b6e125eeff44167ece436d2fe1492eedbb")),
+	] {
+		let entry = catalog.items.iter().find(|c| c.key == key).unwrap_or_else(|| panic!("missing {key}"));
+		if let Some(hash) = released_hash {
+			assert_eq!(entry.version.hash, hash, "{key}");
+		}
+	}
+	for entry in catalog.items {
+		assert!(json!(entry)["description"].as_str().is_some_and(|s| !s.trim().is_empty()), "{}", entry.key);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn submitted_files_replay_and_only_the_version_read_returns_source() -> Outcome {
 	let guild = Guild::with(1, vec![("GUILD_CONTRACTS", "true".into())]).await?;
 	let callers = [client(&guild.url, "dev-person-alice"), client(&guild.url, "dev-service-svc")];
@@ -405,13 +426,20 @@ async fn file_limits_and_hash_count_original_utf8_bytes() -> Outcome {
 	let contract = person.create_contract(id, &pair, &random()).await?;
 	let read = person.get_contract_version(id, &contract.id, 1).await?;
 	assert_eq!(read.hash, "0c5ce4ff5aa5872932018a1bcdaacdfbf9e48826123f0346e7bfe65c5416acde");
-	for (outline, source) in
-		[(outline.clone(), format!("{source} ")), (format!("{outline} "), "x".into()), (outline, "x".repeat(98305))]
-	{
+	let smaller_outline = outline.trim_end().to_owned();
+	let fits = CreateContract::Source { outline: smaller_outline, source: format!("{source} ") };
+	person.publish_contract_version(id, &contract.id, &fits, &random()).await?;
+	for (outline, source, detail) in [
+		(outline.clone(), format!("{source} "), "The two files total 98305 bytes, 1 over the 96 KiB limit."),
+		(format!("{outline} "), "x".into(), "The outline is 32769 bytes, 1 over the 32 KiB limit."),
+		(outline, "x".repeat(98305), "The two files total 131073 bytes, 32769 over the 96 KiB limit."),
+	] {
 		let pair = CreateContract::Source { outline, source };
 		let error = person.publish_contract_version(id, &contract.id, &pair, &random()).await.unwrap_err();
 		assert_eq!(error.status(), Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE));
 		assert_eq!(error.code(), Some(ErrorCode::PayloadTooLarge));
+		let guild_client::Error::Refused(error) = error else { panic!("expected a size refusal") };
+		assert_eq!(error.problem.detail, detail);
 	}
 	guild.clean().await
 }

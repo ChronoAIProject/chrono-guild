@@ -449,6 +449,9 @@ async fn two_replicas_serialize_answers_and_replay_each_once() -> Outcome {
 	assert!(graph.nodes.iter().all(|node| node.version == Some(1)));
 	assert!(matches!(graph.nodes[3].evidence, Some(Evidence::Review { approved: true, .. })));
 	assert!(matches!(&graph.nodes[4].evidence,Some(Evidence::Decide{choice,..}) if choice=="Publish"));
+	let subject = graph.nodes[4].subject.as_ref().unwrap();
+	assert_eq!(subject.of, "1");
+	assert_eq!(subject.commit, Some("a".repeat(40)));
 	assert_eq!(graph.nodes[5].subject, graph.nodes[2].subject);
 	assert_eq!(graph.nodes[5].outcome, Some(NodeOutcome::Done));
 	let run = office.person.get_contract_run(id, &root.id).await?;

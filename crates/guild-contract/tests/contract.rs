@@ -269,7 +269,9 @@ fn a_contract_version_carries_its_outline_build_and_examples() {
 		"examples":[{"example":"all_good","needs":{"level":"all"},"graph":graph}],"published_by":by,"published_at":AT
 	});
 	wire::<BuiltInContract>(json!({"key":"check","name":"Check","version":version}));
-	wire::<BuiltInContract>(json!({"key":"check-v2","name":"Check","replaces":"check","version":version}));
+	wire::<BuiltInContract>(json!({
+		"key":"check-v2","name":"Check","description":"Check a change.","replaces":"check","version":version
+	}));
 	version["build"]["logic_sha256"] = json!("cd".repeat(32));
 	version["outline"]["steps"][0]["report"] = json!(true);
 	version["outline"]["states"][0]["phase"] = json!("Challenging");
