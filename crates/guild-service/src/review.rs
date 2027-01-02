@@ -35,7 +35,8 @@ pub(crate) struct StepWorkers {
 	assigned: BTreeMap<WorkItemId, Party>,
 	pub holder: Option<Party>,
 	/// Whoever reviews or has reviewed one of its parts on request, by the ask.
-	pub reviewers: BTreeMap<AskId, Party>,
+	reviewers: BTreeMap<AskId, Party>,
+	checkers: BTreeMap<String, Party>,
 	busy: BTreeSet<String>,
 }
 
@@ -44,10 +45,24 @@ impl StepWorkers {
 		self.assigned.values().chain(self.parts.values())
 	}
 
-	pub(crate) fn busy(&self) -> BTreeSet<String> {
+	fn busy(&self) -> BTreeSet<String> {
 		let mut busy = self.busy.clone();
 		busy.extend(self.assigned.values().map(|p| party_id(p).to_owned()));
 		busy
+	}
+
+	pub fn reviewers(&self) -> impl Iterator<Item = &Party> {
+		self.reviewers.values().chain(self.checkers.values())
+	}
+
+	pub fn participants(&self) -> BTreeSet<String> {
+		let mut participants = self.busy();
+		participants.extend(self.reviewers().map(|p| party_id(p).to_owned()));
+		participants
+	}
+
+	fn checked(&mut self, who: Party) {
+		self.checkers.insert(party_id(&who).to_owned(), who);
 	}
 
 	fn ran(&mut self, party: Party, part: bool) {
@@ -65,6 +80,10 @@ pub(crate) fn named(assignee: &Assignee) -> Option<Party> {
 		Assignee::Agent(id) => Some(Party::Agent(id.clone())),
 		Assignee::Department { .. } => None,
 	}
+}
+
+fn open_assignee(item: &StoredItem) -> Option<Party> {
+	item.assignee.as_ref().filter(|_| !item.status.is_terminal()).and_then(named)
 }
 
 const REVIEWS_PER_ITEM: usize = 20;
@@ -373,7 +392,7 @@ impl Cx<'_> {
 				.tx
 				.sift(tree, |doc: ItemDoc| {
 					let item = doc.item.bare();
-					let who = item.assignee.as_ref().filter(|_| !item.status.is_terminal()).and_then(named);
+					let who = open_assignee(&item);
 					Some((item.depth, item.id, item.parent_id?, who, item.run_id))
 				})
 				.await?;
@@ -396,24 +415,23 @@ impl Cx<'_> {
 				}
 				above.insert(id, (step, held));
 			}
-			if !above.is_empty() {
-				let runs = Query::default().one_of("item", above.keys().map(WorkItemId::as_str));
-				let holder = |doc: RunDoc| {
-					let run = doc.run.bare();
-					Some((run.work_item_id, run.id, run.holder))
-				};
-				for (id, run, who) in self.tx.sift(runs, holder).await? {
-					let (step, held) = &above[&id];
-					let group = workers.entry(step.clone()).or_default();
-					if step == &id && held.as_ref() == Some(&run) {
-						group.holder = Some(who.clone());
-					}
-					group.ran(who, step != &id);
-				}
-			}
 			let parts = above.iter().filter(|(id, (step, _))| *id != step).map(|(id, _)| id.as_str());
 			let parts = parts.collect::<Vec<_>>();
+			let mut checks = BTreeMap::new();
 			if !parts.is_empty() {
+				let separate = Query::default().one_of("checks", parts.iter().copied());
+				let check = |doc: ItemDoc| {
+					let item = doc.item.bare();
+					let who = open_assignee(&item);
+					Some((item.id, item.checks_id?, who))
+				};
+				for (id, part, who) in self.tx.sift(separate, check).await? {
+					let step = &above[&part].0;
+					if let Some(who) = who {
+						workers.entry(step.clone()).or_default().checked(who);
+					}
+					checks.insert(id, step);
+				}
 				let asks = Query::default().one_of("item", parts);
 				let reviewer = |doc: AskDoc| {
 					let ask = doc.ask;
@@ -428,8 +446,26 @@ impl Cx<'_> {
 					workers.entry(above[&id].0.clone()).or_default().reviewers.insert(ask, who);
 				}
 			}
-			let agents =
-				workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder).chain(g.reviewers.values()));
+			if !above.is_empty() {
+				let runs = Query::default().one_of("item", above.keys().chain(checks.keys()).map(WorkItemId::as_str));
+				let holder = |doc: RunDoc| {
+					let run = doc.run.bare();
+					Some((run.work_item_id, run.id, run.holder))
+				};
+				for (id, run, who) in self.tx.sift(runs, holder).await? {
+					if let Some(&step) = checks.get(&id) {
+						workers.entry(step.clone()).or_default().checked(who.clone());
+					}
+					if let Some((step, held)) = above.get(&id) {
+						let group = workers.entry(step.clone()).or_default();
+						if step == &id && held.as_ref() == Some(&run) {
+							group.holder = Some(who.clone());
+						}
+						group.ran(who, step != &id);
+					}
+				}
+			}
+			let agents = workers.values().flat_map(|g| g.assigned_and_parts().chain(&g.holder).chain(g.reviewers()));
 			let keys = agents
 				.filter_map(|p| match p {
 					Party::Agent(id) => Some(within(&self.workspace_id(), id)),
@@ -508,6 +544,12 @@ impl Cx<'_> {
 		Ok(busy)
 	}
 
+	pub(crate) async fn checked_part(&mut self, checked: Option<&WorkItemId>) -> Result<Option<ItemDoc>, Fault> {
+		let Some(id) = checked else { return Ok(None) };
+		let target = self.item(id).await?;
+		Ok((target.item.depth > 1 && self.item(&target.item.root_id).await?.item.contract.is_some()).then_some(target))
+	}
+
 	/// A named worker changed or somebody took a department's offer. Checks of any ancestor may change too.
 	pub async fn workers_changed(&mut self, doc: &ItemDoc, run: Option<&Run>) -> Result<(), Fault> {
 		// During issue the step link is attached just after create. If preparing
@@ -526,6 +568,13 @@ impl Cx<'_> {
 			}
 			parent = above.item.parent_id.clone();
 		}
+		if let Some(target) = self.checked_part(doc.item.checks_id.as_ref()).await? {
+			let root = &target.item.root_id;
+			self.contract_workers.remove(root);
+			if step.is_none() || root != &doc.item.root_id {
+				self.recheck_contract_queue(root).await?;
+			}
+		}
 		if let Some(step) = step {
 			let root = &doc.item.root_id;
 			// The assignment or claim can follow a check in this same call.
@@ -534,9 +583,7 @@ impl Cx<'_> {
 				let part = step != doc.item.id;
 				let group = tree.entry(step).or_default();
 				group.assigned.remove(&doc.item.id);
-				if !doc.item.status.is_terminal()
-					&& let Some(who) = doc.item.assignee.as_ref().and_then(named)
-				{
+				if let Some(who) = open_assignee(&doc.item) {
 					group.assigned.insert(doc.item.id.clone(), who);
 				}
 				if let Some(run) = run {
@@ -553,8 +600,12 @@ impl Cx<'_> {
 
 	// A part can change a department offer even on a different order.
 	async fn recheck_contract_queue(&mut self, root: &WorkItemId) -> Result<(), Fault> {
-		let queued = Query::default().is("root", root.as_str()).is("status", word(Status::Queued));
+		let tree = Query::default().is("root", root.as_str());
+		let queued = tree.clone().is("status", word(Status::Queued));
 		self.recheck.extend(self.tx.keys_of::<ItemDoc>(queued).await?);
+		let items = self.tx.keys_of::<ItemDoc>(tree).await?;
+		let checks = Query::default().one_of("queued_for", items.iter().map(|key| id_of(key)));
+		self.recheck.extend(self.tx.keys_of::<ItemDoc>(checks).await?);
 		Ok(())
 	}
 
@@ -578,34 +629,25 @@ impl Cx<'_> {
 		self.recheck_contract_queue(root).await
 	}
 
-	/// Refuses to give work to whoever did what it checks.
-	pub async fn did_not_do_it(&mut self, assignee: &Assignee, checked: Option<&WorkItemId>) -> Result<(), Fault> {
-		if !matches!(assignee, Assignee::Department { .. })
-			&& self.who_did(checked).await?.contains(assignee_id(assignee))
-		{
-			return Err(not_independent("The assignee worked on what this work checks, or has a part of it."));
-		}
-		Ok(())
-	}
-
 	/// Checks the reviewers and the rules of any contract step above this work.
 	pub async fn check_independence(
 		&mut self,
 		assignee: &Assignee,
 		review: &ReviewPolicy,
 		parent: Option<&WorkItemId>,
+		checked: Option<&WorkItemId>,
 		field: &str,
 	) -> Result<(), Fault> {
 		let (reviewers, step) = self.reviewers_and_step(review, parent).await?;
 		if reviewers.contains(assignee_id(assignee)) {
 			return Err(not_independent("The assignee is named to review this work."));
 		}
-		if let Some(step) = step
-			&& let Some(party) = named(assignee)
-		{
-			let item = self.item(&step).await?;
-			let rules = boxed(|| self.step_exclusions(&item)).await?;
+		if let Some(party) = named(assignee) {
+			let rules = boxed(|| self.part_exclusions(step.as_ref(), checked)).await?;
 			rules.check_part(self, &party, field).await?;
+			if self.who_did(checked).await?.contains(party_id(&party)) {
+				return Err(not_independent("The assignee worked on what this work checks, or has a part of it."));
+			}
 		}
 		Ok(())
 	}

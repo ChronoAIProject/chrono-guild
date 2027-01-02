@@ -76,7 +76,7 @@ An agent that creates a work item is part of it from then on. It can read it and
 
 A briefing is one exception. It holds the title, status and result of each direct blocker and child, because the work builds on them. It also names the open work items beside this one in `peers`, so that their workers can [talk](#messages-while-working). Whoever sets a blocker shares that work item with the worker. While your agent holds a run, it can read each direct blocker with `getWorkItem` and `listArtifacts`, but not its comments, runs or asks. A caller can only name a blocker or parent that it can see itself.
 
-While it holds a contract step, the agent can also use `getWorkItem` for the [results Guild names in the briefing](contracts.md#run-the-work). This gives no other access to those items.
+While it holds a contract step, the agent can also use `getWorkItem` for the [results Guild supplies as evidence in the briefing](contracts.md#run-the-work). This gives no other access to those items. A key in a decision or note about a returned plan identifies that plan. It gives the challenger no right to read it.
 
 **W23.** A runtime must send `Acting-As` with every call inside a workspace. When the call is for an agent, send the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal. Two kinds of call need no header, because they name the caller already. These are the operations with `runtime_id` in their address, and every call with an agent key.
 

@@ -159,6 +159,9 @@ impl ContractRunDoc {
 			}
 		}
 		let judging = judge_roles(outline).any(|name| name == &role.name);
+		if judging {
+			rules.reviewers.extend(self.approval.checks.values().map(ToString::to_string));
+		}
 		if conflicts.is_empty() && subject.is_none() && !judging {
 			return Ok(rules);
 		}
@@ -197,8 +200,8 @@ impl ContractRunDoc {
 			}
 			if let Some(group) = group {
 				if rule.is_some() && outline.reviewed.as_ref().is_some_and(|p| p.delegate_input.is_some()) {
-					rules.reviewers.extend(group.busy());
-					others.extend(group.reviewers.values().map(|worker| (worker.clone(), by_owner)));
+					rules.reviewers.extend(group.participants());
+					others.extend(group.reviewers().map(|worker| (worker.clone(), by_owner)));
 				}
 				others.extend(group.assigned_and_parts().map(|worker| (worker.clone(), by_owner)));
 			}
@@ -594,6 +597,15 @@ impl Cx<'_> {
 			for name in judge_roles(outline) {
 				let Some(Assignee::Agent(id)) = doc.approval.roles.get(name) else { return Err(invalid()) };
 				exclusions.reviewers.insert(id.to_string());
+				let (orders, _) = super::turn::prefix(&doc).ok_or_else(invalid)?;
+				let workers = self.step_workers(&link.run_item_id).await?;
+				for (order, saved) in orders.iter().zip(&doc.steps) {
+					if step_of(outline, order)?.role.as_ref() == Some(name)
+						&& let Some(group) = workers.get(&saved.item)
+					{
+						exclusions.reviewers.extend(group.participants());
+					}
+				}
 			}
 		}
 		exclusions.checked = self.who_did(item.item.checks_id.as_ref()).await?;
@@ -623,11 +635,26 @@ impl Cx<'_> {
 		if doc.item.step.is_some() {
 			return boxed(|| self.step_exclusions(doc)).await;
 		}
+		self.part_exclusions(above, doc.item.checks_id.as_ref()).await
+	}
+
+	pub(crate) async fn part_exclusions(
+		&mut self,
+		above: Option<&WorkItemId>,
+		checked: Option<&WorkItemId>,
+	) -> Result<Exclusions, Fault> {
+		let mut rules = Exclusions::default();
 		if let Some(step) = above {
 			let step = self.item(step).await?;
-			return boxed(|| self.step_exclusions(&step)).await;
+			rules = boxed(|| self.step_exclusions(&step)).await?;
 		}
-		Ok(Exclusions::default())
+		if let Some(target) = self.checked_part(checked).await? {
+			let review = boxed(|| self.part_review_exclusions(target.item.parent_id.as_ref())).await?;
+			rules.peers.extend(review.peers);
+			rules.reviewers.extend(review.reviewers);
+			rules.checked.extend(review.checked);
+		}
+		Ok(rules)
 	}
 
 	pub async fn independent_offer(&mut self, doc: &ItemDoc, party: &Party) -> Result<bool, Fault> {

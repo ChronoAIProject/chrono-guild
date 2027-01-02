@@ -615,7 +615,7 @@ impl Cx<'_> {
 		if reviewers.contains(party_id(&holder)) {
 			return Ok(false);
 		}
-		if step.is_some() || doc.item.step.is_some() {
+		if step.is_some() || doc.item.step.is_some() || doc.item.checks_id.is_some() {
 			let excluded = boxed(|| self.offer_exclusions(doc, step.as_ref())).await?;
 			if !excluded.allows(self, &holder).await? {
 				return Ok(false);
@@ -761,7 +761,8 @@ impl Cx<'_> {
 		// used_up has already read the ancestors. Remember when a declined
 		// claim needs to explain a contract exclusion without reading an
 		// ordinary work tree just to report that it was not on offer.
-		let contract_offer = doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some();
+		let contract_offer = (doc.item.depth > 1 && self.item(&doc.item.root_id).await?.item.contract.is_some())
+			|| self.checked_part(doc.item.checks_id.as_ref()).await?.is_some();
 		if (contract_offer || doc.item.step.is_some())
 			&& !doc.must_keep_holder()
 			&& !matches!(doc.item.assignee, Some(Assignee::Department { .. }))
@@ -1190,8 +1191,14 @@ impl Cx<'_> {
 			} else {
 				self.check_assignee(who, originator, assignee).await?;
 			}
-			self.check_independence(assignee, &wanted.review, wanted.parent_id.as_ref(), "/assignee/id").await?;
-			self.did_not_do_it(assignee, wanted.checks_id.as_ref()).await?;
+			self.check_independence(
+				assignee,
+				&wanted.review,
+				wanted.parent_id.as_ref(),
+				wanted.checks_id.as_ref(),
+				"/assignee/id",
+			)
+			.await?;
 			self.can_return(assignee, &wanted.expected_values, "/assignee/id").await?;
 		}
 		if let Some(old) = old.filter(|old| old.review == wanted.review) {
@@ -1377,7 +1384,9 @@ impl Cx<'_> {
 		};
 		mark_labels(&mut self.tx, &mut doc).await?;
 		self.tx.put(&doc).await?;
-		if doc.item.parent_id.is_some() && matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_))) {
+		if (doc.item.parent_id.is_some() || doc.item.checks_id.is_some())
+			&& matches!(doc.item.assignee, Some(Assignee::Agent(_) | Assignee::Member(_)))
+		{
 			boxed(|| self.workers_changed(&doc, None)).await?;
 		}
 		let notice = WorkItemNotice { work_item: Cx::state_of(&doc.item) };
@@ -1405,8 +1414,14 @@ impl Cx<'_> {
 	) -> Result<(), Fault> {
 		self.check_party(who, &doc.item.originator, assignee, field).await?;
 		self.must_listen(who, assignee).await?;
-		self.check_independence(assignee, &doc.item.review, doc.item.parent_id.as_ref(), field).await?;
-		self.did_not_do_it(assignee, doc.item.checks_id.as_ref()).await?;
+		self.check_independence(
+			assignee,
+			&doc.item.review,
+			doc.item.parent_id.as_ref(),
+			doc.item.checks_id.as_ref(),
+			field,
+		)
+		.await?;
 		self.can_return(assignee, &doc.item.expected_values, field).await
 	}
 
@@ -2483,7 +2498,7 @@ pub async fn claim_work_item(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	}
 	if doc.item.step.is_some() {
 		boxed(|| cx.contract_worker(&doc, &party)).await?;
-	} else if doc.item.depth > 1 && !boxed(|| cx.independent_offer(&doc, &party)).await? {
+	} else if (doc.item.depth > 1 || doc.contract_offer) && !boxed(|| cx.independent_offer(&doc, &party)).await? {
 		return Err(refuse(ErrorCode::NotIndependent, "This part needs an independent worker."));
 	}
 	let next_work = next_step(&doc.item, Cause::Claim)?;

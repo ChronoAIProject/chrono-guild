@@ -306,14 +306,18 @@ impl ContractRunDoc {
 				let at = ask.answered_at.ok_or_else(invalid)?;
 				let by = by.ok_or_else(invalid)?;
 				let subject = saved.subject.as_ref().ok_or_else(invalid)?;
-				notes.decisions.push(decision(step, *choice, &by, at, subject)?);
-				if let Some(Answer::Question { note: Some(feedback), .. }) = ask.answer
+				let mut line = decision(step, *choice, &by, at, subject)?;
+				if phase(outline, saved.phase) == Some("PlanDecision")
 					&& let Order::Decide { of, .. } = &orders[i]
 				{
 					let plan = self.steps.get(of.0.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
 					let key = &cx.item(&plan.item).await?.item.key;
-					notes.decisions.push(format!("Feedback for plan {key}:{}", goal::quote(&feedback)));
+					line.push_str(&format!(" This decision concerns plan {key}."));
+					if let Some(Answer::Question { note: Some(feedback), .. }) = ask.answer {
+						line.push_str(&format!("\n\nFeedback for plan {key}:{}", goal::quote(&feedback)));
+					}
 				}
+				notes.decisions.push(line);
 			} else {
 				let item = cx.item(&saved.item).await?;
 				match (phase(outline, saved.phase), what) {
