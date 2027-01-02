@@ -119,6 +119,14 @@ impl Replay {
 			_ => return false,
 		};
 		let open = if reason.is_some() { 0 } else { ordered - self.events.len() };
+		// Every order has a work item of its own, and every decision a question of its own.
+		let shared = doc.steps.iter().enumerate().any(|(n, step)| {
+			let same = |s: &OrderedStep| s.item == step.item || (s.ask.is_some() && s.ask == step.ask);
+			doc.steps[..n].iter().any(same)
+		});
+		if shared {
+			return false;
+		}
 		doc.run.state == state
 			&& doc.run.ended_at.is_some() == reason.is_some()
 			&& doc.run.steps.ordered as usize == ordered

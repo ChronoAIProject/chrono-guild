@@ -370,7 +370,8 @@ The service also records delivery `facts` on each event.
 | `ended` | `outcome`, `reason`, `code` for an invalid turn, `detail` for lost access, a refused order or the loss of a decision maker, `by` if somebody caused it, and `result_of`, the number of the order whose result the run adopts |
 
 Verification compares the saved steps with the orders in the history. Each step keeps the phase
-of the turn that issued it. Each decision has a question ID. Other steps have none.
+of the turn that issued it and has a work item of its own. Each decision also has a question of
+its own. Other steps have none.
 While the run is in progress, each unanswered order counts as open. Every ended run has zero
 open steps. Verification checks the end even when an older server omitted `ended` from the run.
 

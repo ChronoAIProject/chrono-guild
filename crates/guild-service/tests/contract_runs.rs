@@ -1133,6 +1133,24 @@ async fn replay_checks_the_issued_steps_of_a_running_run() -> Outcome {
 	guild.clean().await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_checks_that_each_order_has_work_of_its_own() -> Outcome {
+	let (guild, office) = setup(2).await?;
+	let id = &office.workspace.id;
+	let cid = approve(&guild, &office, steps()).await?;
+	let root = office.person.start_contract(id, &cid, &start(1), &random()).await?.id;
+	write(&office, &children(&office, &root).await?[0]).await?;
+	follows(&office, &root).await?;
+	let key = format!("{id}/{root}");
+	let saved = guild.all("contract_runs").await?[0]["steps"].clone();
+	assert!(saved[2].is_object(), "{saved}");
+	guild.edit("contract_runs", &key, |doc| doc["steps"][2]["item"] = doc["steps"][1]["item"].clone()).await?;
+	assert!(!office.person.verify_contract_run(id, &root).await?.ok);
+	guild.edit("contract_runs", &key, |doc| doc["steps"] = saved.clone()).await?;
+	follows(&office, &root).await?;
+	guild.clean().await
+}
+
 async fn successful_run() -> Outcome<(Guild, Office, WorkItemId)> {
 	let (guild, office) = setup(1).await?;
 	let id = &office.workspace.id;
