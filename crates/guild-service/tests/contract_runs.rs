@@ -167,6 +167,132 @@ async fn approve(guild: &Guild, office: &Office, spec: Value) -> Outcome<Contrac
 	Ok(cid)
 }
 
+async fn workspace_limits(o: &Office, limits: Value) -> Outcome {
+	let (id, p) = (&o.workspace.id, &o.person);
+	let settings = serde_json::from_value(json!({"limits":limits}))?;
+	p.update_workspace(id, p.get_workspace(id).await?.revision, &settings, &random()).await?;
+	Ok(())
+}
+
+async fn department_with_limits(o: &Office, limits: Value) -> Outcome<DepartmentId> {
+	let leader = guild_client::contract::common::Leader::Agent(o.agents[2].id.clone());
+	let team = serde_json::from_value(json!({"name":"Team","leader":leader,"routing":"open","limits":limits}))?;
+	Ok(o.person.create_department(&o.workspace.id, &team, &random()).await?.id)
+}
+
+async fn split_and_finish(guild: &Guild, o: &Office, department_id: Option<DepartmentId>) -> Outcome {
+	use guild_client::contract::ask::{Choice, StopReason};
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(guild, o, steps()).await?;
+	register(o, 2, json!({})).await?;
+	let mut approval = repairs::approval(o, &cid).await?;
+	approval.roles.insert("writer".into(), Assignee::Agent(o.agents[2].id.clone()));
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	let input = StartContract { department_id, ..start(1) };
+	let root = p.start_contract(id, &cid, &input, &random()).await?;
+	let step = children(o, &root.id).await?.remove(0);
+	let writer = o.worker(2);
+	let held = take(&writer, &step).await?;
+	let part = CreateWorkItem { parent_id: Some(step.id.clone()), ..o.task(2) };
+	for _ in 0..2 {
+		let item = writer.during(&held).create_work_item(id, &part, &random()).await?;
+		writer.submit_run(&take(&writer, &item).await?, &submit(json!({})), &random()).await?;
+	}
+	let Err(guild_client::Error::Refused(e)) = writer.during(&held).create_work_item(id, &part, &random()).await else {
+		panic!("the worker could split the step into three parts")
+	};
+	assert_eq!(e.problem.limit, Some(StopReason::Children));
+	let Some(WaitFor::Decision { ask_id }) = p.get_work_item(id, step.id.as_str()).await?.waiting_for else { panic!() };
+	let answer = Answer::Decision { choice: Choice::Continue, assignee: None, note: String::new() };
+	p.answer_ask(id, &ask_id, &AnswerAsk { answer, usage: None }, &random()).await?;
+	writer.submit_run(&take(&writer, &step).await?, &draft(), &random()).await?;
+	let run = p.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.state, ContractRunState::Running, "{:?}", run.ended);
+	let items = children(o, &root.id).await?;
+	let (checker, reviewer) = (o.worker(0), o.worker(1));
+	checker.submit_run(&take(&checker, &items[1]).await?, &report(), &random()).await?;
+	let yes = submit(json!({"approved":true,"commit":"a".repeat(40)}));
+	reviewer.submit_run(&take(&reviewer, &items[2]).await?, &yes, &random()).await?;
+	choose(o, &children(o, &root.id).await?[3], "Publish").await?;
+	let run = p.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.state, ContractRunState::Done);
+	assert_eq!(run.steps, StepCounts { ordered: 5, open: 0, limit: 8 });
+	follows(o, &root.id).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workspace_child_limit_applies_to_parts_below_workflow_orders() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	workspace_limits(&o, json!({"max_children":2})).await?;
+	split_and_finish(&guild, &o, None).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn department_child_limit_applies_to_parts_below_workflow_orders() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	let department = department_with_limits(&o, json!({"max_children":2})).await?;
+	split_and_finish(&guild, &o, Some(department)).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workflow_orders_can_start_and_continue_with_no_children_allowed() -> Outcome {
+	let (guild, o) = setup(1).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let root = p.start_contract(id, &cid, &start(4), &random()).await?;
+	workspace_limits(&o, json!({"max_children":0})).await?;
+	let next = p.start_contract(id, &cid, &start(4), &random()).await?;
+	for run in [next, root] {
+		assert_eq!(run.contract.unwrap().state, ContractRunState::Running);
+		write(&o, &children(&o, &run.id).await?[0]).await?;
+		let items = children(&o, &run.id).await?;
+		assert_eq!(items.len(), 2);
+		choose(&o, &items[1], "Publish").await?;
+		assert_eq!(p.get_contract_run(id, &run.id).await?.state, ContractRunState::Done);
+	}
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workflow_orders_must_fit_the_descendant_limit_before_start() -> Outcome {
+	let (guild, o) = setup(2).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let cid = approve(&guild, &o, steps()).await?;
+	let refused = async |input: StartContract, field: &str, limit: &str| -> Outcome {
+		let Err(guild_client::Error::Refused(e)) = p.start_contract(id, &cid, &input, &random()).await else {
+			panic!("started without room for all eight orders")
+		};
+		assert_eq!(e.problem.code, ErrorCode::InvalidRequest);
+		assert_eq!(e.problem.errors[0].field, field);
+		for text in ["max_descendants", limit, "8"] {
+			assert!(e.problem.detail.contains(text), "{}", e.problem.detail);
+			assert!(e.problem.errors[0].message.contains(text));
+		}
+		for kind in ["work_items", "contract_runs", "contract_history"] {
+			assert!(guild.all(kind).await?.is_empty());
+		}
+		Ok(())
+	};
+	workspace_limits(&o, json!({"max_descendants":7})).await?;
+	refused(start(1), "", "7").await?;
+	workspace_limits(&o, json!({"max_descendants":8})).await?;
+	let team = department_with_limits(&o, json!({"max_descendants":6})).await?;
+	let input = StartContract { department_id: Some(team), version: Some(1), ..start(1) };
+	refused(input, "/version", "6").await?;
+	let root = p.start_contract(id, &cid, &start(1), &random()).await?;
+	assert_eq!(root.contract.unwrap().state, ContractRunState::Running);
+	workspace_limits(&o, json!({"max_descendants":2})).await?;
+	write(&o, &children(&o, &root.id).await?[0]).await?;
+	assert_eq!(children(&o, &root.id).await?.len(), 1);
+	let run = p.get_contract_run(id, &root.id).await?;
+	assert_eq!(run.state, ContractRunState::Failed);
+	assert_eq!(run.ended.unwrap().reason, ContractEndReason::WorkLimit);
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
 async fn expire_unclaimed(guild: &Guild, item: &WorkItem) -> Outcome {
 	// A wake before the first clock reading postpones the notice until the next offer.
 	let steady = async || Ok(guild.all("outages").await?.first().and_then(|doc| doc["outages"]["reached_ms"].as_i64()));
@@ -914,14 +1040,10 @@ async fn replay_checks_that_a_running_run_has_no_end() -> Outcome {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn replay_checks_a_first_turn_that_could_not_issue_orders() -> Outcome {
-	use guild_client::contract::org::UpdateWorkspace;
 	let (guild, office) = setup(1).await?;
 	let (id, person) = (&office.workspace.id, &office.person);
 	let cid = approve(&guild, &office, steps()).await?;
-	let mut limits = office.workspace.limits.clone();
-	limits.ceilings.max_children = Some(0);
-	let settings = UpdateWorkspace { limits: Some(limits.into()), ..Default::default() };
-	person.update_workspace(id, person.get_workspace(id).await?.revision, &settings, &random()).await?;
+	workspace_limits(&office, json!({"max_depth":0})).await?;
 	let root = person.start_contract(id, &cid, &start(1), &random()).await?;
 	assert!(children(&office, &root.id).await?.is_empty());
 	follows(&office, &root.id).await?;

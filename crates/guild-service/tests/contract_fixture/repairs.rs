@@ -11,7 +11,7 @@ use guild_client::contract::{
 	org::{PutMember, Role},
 };
 
-async fn approval(office: &Office, cid: &ContractId) -> Outcome<ApproveContract> {
+pub(super) async fn approval(office: &Office, cid: &ContractId) -> Outcome<ApproveContract> {
 	let a = office.person.get_contract_version(&office.workspace.id, cid, 1).await?.approval.unwrap();
 	Ok(ApproveContract { hash: a.hash, roles: a.roles, checks: a.checks })
 }
@@ -198,7 +198,9 @@ async fn letting_a_step_go_past_the_tree_limit_lets_the_run_go_on() -> Outcome {
 	let o =
 		Office::limited(callers, Delivery::Stream, 3, 4, WorkspaceLimits { ceilings, period_seconds: None }).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
-	let cid = approve(&guild, &o, steps()).await?;
+	let mut spec = steps();
+	spec["limits"]["steps"] = json!(3);
+	let cid = approve(&guild, &o, spec).await?;
 	register(&o, 2, json!({})).await?;
 	let mut wanted = approval(&o, &cid).await?;
 	wanted.roles.insert("writer".into(), Assignee::Agent(o.agents[2].id.clone()));
