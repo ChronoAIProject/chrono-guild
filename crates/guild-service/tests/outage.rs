@@ -227,10 +227,11 @@ async fn a_silent_nyxid_costs_no_live_worker_its_run() -> Outcome {
 async fn the_log_says_once_why_nyxid_does_not_answer() -> Outcome {
 	let nyxid = NyxId::start().await?;
 	nyxid.silence(true);
-	let [closed, mute, rude] = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-	let address = closed.local_addr()?;
-	drop(closed);
-	let bind = std::net::TcpListener::bind(address).unwrap_err();
+	let [mute, rude] = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+	// On macOS a socket that is only bound times out instead of refusing connections.
+	let client = tokio::net::TcpStream::connect(mute.local_addr()?).await?;
+	let address = client.local_addr()?;
+	let bind = tokio::net::TcpSocket::new_v4()?.bind(address).unwrap_err();
 	assert_eq!(bind.kind(), std::io::ErrorKind::AddrInUse);
 	let connect = tokio::net::TcpStream::connect(address).await.unwrap_err();
 	assert_eq!(connect.kind(), std::io::ErrorKind::ConnectionRefused);
