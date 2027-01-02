@@ -228,16 +228,20 @@ async fn the_log_says_once_why_nyxid_does_not_answer() -> Outcome {
 	let nyxid = NyxId::start().await?;
 	nyxid.silence(true);
 	let [closed, mute, rude] = [(); 3].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-	let [no_one, never, never_long] =
-		[&closed, &mute, &rude].map(|one| format!("http://{}", one.local_addr().unwrap()));
+	let address = closed.local_addr()?;
 	drop(closed);
+	let bind = std::net::TcpListener::bind(address).unwrap_err();
+	assert_eq!(bind.kind(), std::io::ErrorKind::AddrInUse);
+	let connect = tokio::net::TcpStream::connect(address).await.unwrap_err();
+	assert_eq!(connect.kind(), std::io::ErrorKind::ConnectionRefused);
+	let [never, never_long] = [&mute, &rude].map(|one| format!("http://{}", one.local_addr().unwrap()));
 	std::thread::spawn(move || rude.incoming().for_each(drop));
 	let mut guild = Guild::serve(&nyxid).await?;
 	guild.settings.push(("GUILD_LOG", "info".into()));
 	let troubles = [
 		(nyxid.url.clone(), "an answer of no use with the status 503 Service Unavailable"),
 		("https://nobody.invalid".into(), "its name has no address"),
-		(no_one, "no connection"),
+		(format!("http://{address}"), "no connection"),
 		(nyxid.url.replace("http:", "https:"), "no secure connection"),
 		(never_long, "the connection was lost"),
 		(never, "too slow"),
