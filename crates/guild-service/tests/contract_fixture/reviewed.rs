@@ -291,7 +291,20 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	let vote = step(&o, &root, 17).await?;
 	let ask = p.list_asks(id, &AskQuery { work_item_id: Some(vote.id), ..Default::default() }).await?.items.remove(0);
 	let AskBody::Question { text, choices, .. } = ask.body else { panic!("expected a question") };
-	assert!(text.contains("No new plan is left.") && !text.contains("Plan again"), "{text}");
+	let expected = format!(
+		"Shall we build this plan?\n\n\
+		Your role: approver. When asked, decide whether to build the plan or request another one. \
+		Decide on the exact commit before a merge. If the run gets stuck, you may be asked who takes over.\n\n\
+		You can no longer ask for another plan. Choose one of the offered answers.\n\n\
+		What it is about:\nOrder 6, Plan ({}), by \"worker 4\": completed.\n\
+		Summary: Last plan\npurpose: Keep the last entry\ninvariants: Preserve order\nproofs: Length\n\
+		tests: Round trip\nassumptions: Valid input\nfalsifier: A missing entry\n\n\
+		What was found about it:\n- Challenge the plan ({}), by \"worker 1\": approved.\nFindings: Ready\n\n\
+		What this run is for:\ngoal: Try a change\nshow_plan: yes\nvote: no\nagents_decide: yes",
+		third.key, challenge.key
+	);
+	assert_eq!(text, expected);
+	assert_eq!(vote.goal, expected);
 	assert_eq!(choices, ["Stop", "Build it"]);
 	let graph = p.get_contract_graph(id, &root.id).await?;
 	let node = graph.nodes.iter().find(|n| n.ask_id.as_ref() == Some(&ask.id)).unwrap();
@@ -319,23 +332,38 @@ async fn two_returns_name_each_plan_and_who_decided_when() -> Outcome {
 	let root = begin(&o, &cid, &approval, true, true).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
 	let approver = p.list_members(id, &PageQuery::default()).await?.items.remove(0).display_name;
+	let mut plan = answer(&o, &root, 1, 4, plan_values()).await?;
 	let mut returns = vec![];
-	for note in ["Include the edge cases", "Describe the tests"] {
-		let plan = answer(&o, &root, 1, 4, plan_values()).await?;
-		answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	let challenger = o.worker(1);
+	answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	for note in [None, Some("Describe the tests")] {
 		let vote = step(&o, &root, 17).await?;
 		let query = AskQuery { work_item_id: Some(vote.id), ..Default::default() };
 		let ask = p.list_asks(id, &query).await?.items.remove(0);
-		let answer = Answer::Question { text: "Plan again".into(), note: Some(note.into()) };
-		let saved = p.answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await?;
-		returns.push((plan.key, saved.answered_at.unwrap().0, note));
+		let choice = Answer::Question { text: "Plan again".into(), note: note.map(String::from) };
+		let saved = p.answer_ask(id, &ask.id, &AnswerAsk { answer: choice, usage: None }, &random()).await?;
+		let at = saved.answered_at.unwrap().0;
+		let key = plan.key;
+		let mut decision = format!(
+			"Decided in this run: Shall we build this plan? Plan again, by {approver:?}, \
+			a person, on {at}. This decision concerns plan {key}."
+		);
+		if let Some(note) = note {
+			decision.push_str(&format!("\n\nFeedback for plan {key}: {note}"));
+		}
+		returns.push((key, decision));
+		plan = answer(&o, &root, 1, 4, plan_values()).await?;
+		let challenge = step(&o, &root, 2).await?;
+		let brief = challenger.claim_work_item(id, &challenge.id, &claim(None), &random()).await?;
+		for (key, decision) in &returns {
+			for goal in [&plan.goal, &brief.work_item.goal] {
+				assert!(goal.contains(decision), "{goal}");
+			}
+			assert_eq!(challenger.get_work_item(id, key).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+		}
+		challenger.submit_run(&Held::from(&brief), &submit(json!({"approved":true})), &random()).await?;
 	}
-	let plan = step(&o, &root, 1).await?;
-	for (key, at, note) in returns {
-		let decision = format!("Plan again, by {approver:?}, a person, on {at}.");
-		let feedback = format!("Feedback for plan {key}: {note}");
-		assert!(plan.goal.contains(&format!("{decision}\n\n{feedback}")), "{}", plan.goal);
-	}
+	follows(&o, &root.id).await?;
 	guild.clean().await
 }
 
@@ -571,6 +599,73 @@ async fn part_parent(number: u32) -> Outcome<(Guild, Office, WorkItem, WorkItem)
 	}
 	let parent = step(&o, &root, number).await?;
 	Ok((guild, o, root, parent))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_counts_separate_checks_of_parts_in_both_orders() -> Outcome {
+	let (guild, o, root, order) = part_parent(10).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let part = CreateWorkItem { parent_id: Some(order.id), ..o.task(0) };
+	let part = p.create_work_item(id, &part, &random()).await?;
+	let worker = o.worker(0);
+	worker.submit_run(&take(&worker, &part).await?, &submit(json!({})), &random()).await?;
+	let review =
+		|n| CreateWorkItem { checks_id: Some(part.id.clone()), blocked_by: vec![part.id.clone()], ..o.task(n) };
+	let separate = p.create_work_item(id, &review(6), &random()).await?;
+	let checker = o.worker(6);
+	checker.submit_run(&take(&checker, &separate).await?, &submit(json!({})), &random()).await?;
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	let help = |n| CreateWorkItem { parent_id: Some(judge.id.clone()), ..o.task(n) };
+	let refused = p.create_work_item(id, &help(6), &random()).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	let members = [5, 6].map(|n| Party::Agent(o.agents[n].id.clone()));
+	let team = serde_json::from_value(
+		json!({"name":"Checks","leader":leads(&members[0]),"members":members,"routing":"open"}),
+	)?;
+	let team = p.create_department(id, &team, &random()).await?;
+	let queued = CreateWorkItem { assignee: Some(Assignee::from(team.id)), ..review(5) };
+	let queued = p.create_work_item(id, &queued, &random()).await?;
+	let task = p.create_work_item(id, &help(5), &random()).await?;
+	let helper = o.worker(5);
+	helper.submit_run(&take(&helper, &task).await?, &submit(json!({})), &random()).await?;
+	let refused = helper.claim_work_item(id, &queued.id, &claim(None), &random()).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	checker.submit_run(&take(&checker, &queued).await?, &submit(json!({})), &random()).await?;
+	for n in [3, 5] {
+		let refused = p.create_work_item(id, &review(n), &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_keeps_judging_helpers_apart_from_later_checks() -> Outcome {
+	let (guild, o, root, _) = part_parent(10).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	let part = CreateWorkItem { parent_id: Some(judge.id), ..o.task(5) };
+	let part = p.create_work_item(id, &part, &random()).await?;
+	let helper = o.worker(5);
+	helper.submit_run(&take(&helper, &part).await?, &submit(json!({})), &random()).await?;
+	let review = CreateWorkItem { checks_id: Some(part.id), ..o.task(6) };
+	let review = p.create_work_item(id, &review, &random()).await?;
+	let checker = o.worker(6);
+	checker.submit_run(&take(&checker, &review).await?, &submit(json!({})), &random()).await?;
+	answer(&o, &root, 18, 3, json!({"approved":true,"commit":COMMIT,"findings":"Limited risk"})).await?;
+	answer(&o, &root, 12, 4, json!({"commit":MERGED})).await?;
+	let full = step(&o, &root, 13).await?;
+	for n in [5, 6] {
+		let part = CreateWorkItem { parent_id: Some(full.id.clone()), ..o.task(n) };
+		let refused = p.create_work_item(id, &part, &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
