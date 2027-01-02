@@ -24,6 +24,7 @@ use crate::{
 	http,
 	org::{forbidden, next},
 	store::Query,
+	teams::frozen,
 	texts::Clean,
 	vault::sha256,
 	views::reads_all,
@@ -125,6 +126,12 @@ pub async fn list_contracts(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 async fn contract(cx: &mut Cx<'_>) -> Result<ContractDoc, Fault> {
 	let id: ContractId = cx.path_id("contract_id")?;
 	cx.tx.get(&within(&cx.workspace_id(), id)).await?.ok_or_else(not_found)
+}
+
+async fn active_contract(cx: &mut Cx<'_>) -> Result<ContractDoc, Fault> {
+	let doc = contract(cx).await?;
+	frozen(doc.contract.state, None, "contract")?;
+	Ok(doc)
 }
 
 pub async fn get_contract(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
@@ -325,7 +332,7 @@ pub async fn create_contract(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 pub async fn publish(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let by = author(cx).await?;
 	cx.open_workspace()?;
-	let mut doc = contract(cx).await?;
+	let mut doc = active_contract(cx).await?;
 	let number = doc
 		.contract
 		.newest_version
@@ -488,7 +495,7 @@ pub async fn approve(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	let member = cx.enter_as(Role::Admin).await?;
 	cx.open_workspace()?;
 	let wanted: ApproveContract = cx.body()?;
-	let mut doc = contract(cx).await?;
+	let mut doc = active_contract(cx).await?;
 	let stored = doc.stored_version(cx).await?;
 	let version = &stored.version;
 	if version.hash != wanted.hash {

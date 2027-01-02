@@ -944,9 +944,11 @@ async fn an_erased_contract_version_precedes_run_cleanup() -> Outcome {
 	let mut history = person.list_contract_history(id, &root, &PageQuery::default()).await?.items;
 	assert!(history.iter().any(|e| e.evidence.is_some()));
 	person.revoke_contract_approval(id, &cid, 1).await?;
+	let key = format!("{id}/{cid}/0000000001");
 	guild
-		.edit("contract_versions", &format!("{id}/{cid}/0000000001"), |doc| {
+		.edit("contract_versions", &key, |doc| {
 			doc.as_object_mut().unwrap().remove("module");
+			doc.as_object_mut().unwrap().remove("image_id");
 			let version = &mut doc["version"];
 			version.as_object_mut().unwrap().remove("source");
 			version.as_object_mut().unwrap().remove("build");
@@ -974,6 +976,11 @@ async fn an_erased_contract_version_precedes_run_cleanup() -> Outcome {
 	assert!(!verified.ok);
 	assert_eq!(verified.entries.len(), history.len());
 	assert!(verified.entries.iter().all(|e| e.result == VerificationResult::Erased));
+
+	guild.edit("contract_versions", &key, |doc| doc["version"]["hash"] = json!("0".repeat(64))).await?;
+	let mismatch = person.verify_contract_run(id, &root).await?;
+	assert!(!mismatch.ok);
+	assert_eq!(mismatch.entries[0].result, VerificationResult::Differs);
 	guild.clean().await
 }
 

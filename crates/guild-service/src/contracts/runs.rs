@@ -205,7 +205,7 @@ pub async fn start(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 	work::can_create_root(&who)?;
 	cx.open_workspace()?;
 	let wanted: StartContract = cx.body()?;
-	let contract = super::contract(cx).await?;
+	let contract = super::active_contract(cx).await?;
 	let number = wanted.version.or(contract.contract.approved_version).unwrap_or(contract.contract.newest_version);
 	let key = ContractVersionDoc::key_for(&cx.workspace_id(), &contract.contract.id, number);
 	let version: Option<ContractVersionDoc> = cx.tx.get(&key).await?;
@@ -410,18 +410,23 @@ impl ContractRunDoc {
 		Ok(matches!(needs.values.get(index), Some(guild_contract_kit::kit::Val::Flag(true))))
 	}
 
-	pub(super) async fn version(&self, cx: &mut Cx<'_>) -> Result<ContractVersionDoc, Fault> {
+	pub(super) async fn recorded_version(&self, cx: &mut Cx<'_>) -> Result<Option<ContractVersionDoc>, Fault> {
 		let key = ContractVersionDoc::key_for(&self.workspace_id, &self.run.contract_id, self.run.version);
-		let doc: ContractVersionDoc = cx.tx.get(&key).await?.ok_or_else(invalid)?;
-		if !built(&doc.version)
-			|| doc.version.number != self.run.version
+		let Some(doc) = cx.tx.get::<ContractVersionDoc>(&key).await? else { return Ok(None) };
+		if doc.workspace_id != self.workspace_id
 			|| doc.contract_id != self.run.contract_id
+			|| doc.version.number != self.run.version
 			|| doc.version.hash != self.run.hash
-			|| doc.version.build.as_ref().is_none_or(|b| b.module_sha256 != self.module_sha256)
 		{
-			return Err(invalid());
+			return Ok(None);
 		}
-		Ok(doc)
+		let same_build =
+			built(&doc.version) && doc.version.build.as_ref().is_some_and(|b| b.module_sha256 == self.module_sha256);
+		Ok((same_build || doc.text_erased()).then_some(doc))
+	}
+
+	pub(super) async fn version(&self, cx: &mut Cx<'_>) -> Result<ContractVersionDoc, Fault> {
+		self.recorded_version(cx).await?.filter(|doc| doc.version.state == VersionState::Built).ok_or_else(invalid)
 	}
 
 	async fn starter(&self, cx: &mut Cx<'_>) -> Result<Option<Who>, Fault> {

@@ -444,7 +444,10 @@ pub(super) async fn history_evidence(
 	if items.is_empty() {
 		return Ok(());
 	}
-	let version = doc.version(cx).await?;
+	let version = doc.recorded_version(cx).await?.ok_or_else(invalid)?;
+	if version.text_erased() {
+		return Ok(());
+	}
 	let (orders, events) = turn::prefix(doc).ok_or_else(invalid)?;
 	for event in events {
 		let n = event.order.0;
@@ -483,16 +486,19 @@ pub async fn get(cx: &mut Cx<'_>) -> Result<Reply, Fault> {
 		},
 		run: Some(GraphRun { work_item_id: run.work_item_id.clone(), head: run.head.number, state: run.state }),
 		example: None,
-		partial: doc.erased,
+		partial: true,
 		nodes: vec![start],
 		edges: vec![],
 	};
 	if doc.erased {
 		return Reply::json(200, &graph);
 	}
-	let version = doc.version(cx).await?;
+	let version = doc.recorded_version(cx).await?.ok_or_else(invalid)?;
 	let outline = &version.version.outline;
 	graph.contract.name.clone_from(&outline.name);
+	if version.text_erased() {
+		return Reply::json(200, &graph);
+	}
 	let items = visible_items(cx, &who, &doc, |_| true).await?;
 	graph.partial = items.len() != doc.steps.len();
 	let mut runs = vec![];
