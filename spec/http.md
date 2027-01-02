@@ -40,7 +40,7 @@ Send the approval's `confirmation_id` as `Idempotency-Key`, including for `putCo
 | `If-Match` | Required on every `PATCH` and on `passAsk`. The resource's `revision` in double quotes. Optional on [changes of a work item](#change-without-overwriting) and on `answerAsk`, where [an agent should send it](workers.md#ask-answer-and-review) |
 | `Fencing-Token` | Required on every call about a run. The run's `fence` |
 | `Acting-Run` | Required when an agent does something else because it holds a work item, such as creating a child. The run's id |
-| `Acting-As` | The agent or runtime a call is for |
+| `Acting-As` | The agent or runtime a call is for. `seekConnection` and `resumeConnection` return `400 invalid_request` before checking workspace access if the value is neither an agent id nor a runtime id, even with an agent key |
 | `Last-Event-ID` | Where to continue a stream |
 | `Stream-Id` | Returned when a runtime opens its event stream. Sent back in `acknowledgeEvents` and `confirmStream` |
 | `X-Request-Id` | Returned on every response. Quote it in a problem report |

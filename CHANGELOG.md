@@ -46,7 +46,7 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
-- **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected.
+- **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected. Both return `400 invalid_request` for a malformed `Acting-As` header, even when the caller uses an agent key.
 - **[Audit](spec/security.md#audit).** A disconnected runtime's principal leaves no workspace audit entry unless they are or were a member.
 - **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.
 - **Repeating `give_work` after a lost or unreadable answer.** A repeat in the same run reuses the key even if the fields change order. The runner keeps the key only in memory. The key is lost on restart even if the session continues.
