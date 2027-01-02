@@ -12,7 +12,7 @@ use guild_contract_kit::{
 use program_engine::{Engine, Export, Limits, Module};
 use serde_json::{Value, json};
 
-use crate::{Result, outline, problem, source::PROGRAM};
+use crate::{BuildError, BuildResult, Result, engine_error, outline, problem, source::PROGRAM};
 
 pub(super) const CALL_LIMITS: Limits = Limits { fuel: guild_contract_kit::FUEL_PER_CALL, ..Limits::CONTRACT };
 
@@ -229,7 +229,7 @@ impl Script<'_> {
 		Ok(false)
 	}
 
-	fn run(mut self, engine: &Engine, module: &Module, flag: bool) -> Result<Option<Example>> {
+	fn run(mut self, engine: &Engine, module: &Module, flag: bool) -> BuildResult<Option<Example>> {
 		let (needs, initial) = inputs(self.outline, flag);
 		let mut input = encode_start(&initial).ok_or_else(bad)?;
 		let mut causes = vec![0];
@@ -241,19 +241,20 @@ impl Script<'_> {
 			let export = if answers.is_empty() { Export::Start } else { Export::Next };
 			let result = engine.call(module, export, &input, CALL_LIMITS).map_err(|e| {
 				if e != program_engine::Error::Steps {
-					return problem(PROGRAM, 1, 1, format!("example call failed: {e}"));
+					return engine_error("example call failed", e);
 				}
 				// A trap has no step count. Replay only to measure the cost for
 				// the author. The failed call can never supply a turn.
 				let cost = match engine.call(module, export, &input, Limits::CONTRACT) {
 					Ok(run) => format!("used {} fuel units, limit {} per call", run.steps, CALL_LIMITS.fuel),
+					Err(e @ program_engine::Error::HostMemory) => return engine_error("example replay failed", e),
 					Err(_) => format!("exceeded the limit of {} fuel units per call", CALL_LIMITS.fuel),
 				};
 				let example = match self.graph.example {
 					Some(ExampleKind::ChangesOnce) => "changes_once",
 					_ => "all_good",
 				};
-				problem(PROGRAM, 1, 1, format!("example {example} {export:?} {cost}"))
+				problem(PROGRAM, 1, 1, format!("example {example} {export:?} {cost}")).into()
 			})?;
 			let Turn { state, orders } = decode_turn(&result.value).ok_or_else(bad)?;
 			let (id, _, _) = decode_state(&state).ok_or_else(bad)?;
@@ -262,17 +263,17 @@ impl Script<'_> {
 				&& old.number != phase.number
 				&& !old.next.iter().any(|f| f.to == phase.number)
 			{
-				return Err(problem(PROGRAM, 1, 1, "example changed state outside the outline"));
+				return Err(problem(PROGRAM, 1, 1, "example changed state outside the outline").into());
 			}
 			previous = Some(phase);
 			let count = orders.len() as u32;
 			if count > self.outline.limits.steps - (self.graph.nodes.len() as u32 - 1) {
-				return Err(problem(PROGRAM, 1, 1, "example exceeds the step limit"));
+				return Err(problem(PROGRAM, 1, 1, "example exceeds the step limit").into());
 			}
 			let limits = TurnLimits { steps: self.outline.limits.steps, at_once: self.outline.limits.at_once };
 			// This also keeps a decision alone until it is answered.
 			if !check_turn(&steps, &phase.steps, limits, &issued, &answers, &orders) {
-				return Err(bad());
+				return Err(bad().into());
 			}
 			let mut ended = false;
 			if !orders.is_empty() {
@@ -297,7 +298,9 @@ impl Script<'_> {
 			let event = Event { order: OrderNo(order), issued: (self.graph.nodes.len() - 1) as u32, what };
 			let facts = evidence(self.outline, &issued, &event);
 			if !check_answer(&issued, &answers, &event, &facts) {
-				return Err(problem(PROGRAM, 1, 1, "the example answer does not fit the history or the assigned role"));
+				return Err(
+					problem(PROGRAM, 1, 1, "the example answer does not fit the history or the assigned role").into()
+				);
 			}
 			input = encode_next(&initial, &state, &event).ok_or_else(bad)?;
 			answers.push(event);
@@ -305,7 +308,7 @@ impl Script<'_> {
 	}
 }
 
-pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Result<Vec<Example>> {
+pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> BuildResult<Vec<Example>> {
 	let mut results = vec![];
 	let flags: Vec<_> = o.needs.iter().filter(|n| n.kind == NeedType::YesNo).map(|n| n.name.as_str()).collect();
 	for (example, flag) in
@@ -329,11 +332,11 @@ pub fn examples(o: &Outline, hash: &str, engine: &Engine, module: &Module) -> Re
 			change: example == ExampleKind::ChangesOnce,
 			wave: 0,
 		};
-		let result = script.run(engine, module, flag).map_err(|mut p| {
-			if !flag {
+		let result = script.run(engine, module, flag).map_err(|mut error| {
+			if !flag && let BuildError::Refused(p) = &mut error {
 				p.text = format!("{}, with {} false", p.text, flags.join(", ")).chars().take(2000).collect();
 			}
-			p
+			error
 		})?;
 		if flag && let Some(result) = result {
 			results.push(result);
