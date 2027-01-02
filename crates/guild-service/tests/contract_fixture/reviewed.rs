@@ -337,6 +337,41 @@ async fn replay_checks_that_each_decision_has_a_question_of_its_own() -> Outcome
 	guild.clean().await
 }
 
+fn stopped_output(result: Option<Submission>) -> Value {
+	let output = result.unwrap().output.unwrap();
+	let mut spec: Value = serde_json::from_str(include_str!("../../../../spec/openapi.json")).unwrap();
+	spec["$ref"] = json!("#/components/schemas/StoppedResult");
+	for schema in spec["components"]["schemas"].as_object_mut().unwrap().values_mut() {
+		if schema.get("properties").is_some() {
+			schema["additionalProperties"] = json!(false);
+		}
+	}
+	let validator = jsonschema::validator_for(&spec).unwrap();
+	if let Err(error) = validator.validate(&output) {
+		panic!("{}: {error}", error.instance_path());
+	}
+	assert!(output.to_string().len() <= MAX_JSON_BYTES);
+	output
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_result_includes_the_plan_decision() -> Outcome {
+	let (guild, o) = with_agents(1, 5).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let root = begin(&o, &cid, &approval, true, true).await?;
+	answer(&o, &root, 1, 4, plan_values()).await?;
+	answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	let vote = step(&o, &root, 17).await?;
+	choose(&o, &vote, "Stop").await?;
+	let output = stopped_output(o.person.get_work_item(&o.workspace.id, &root.key).await?.result);
+	let point = &output["open_points"][0];
+	assert_eq!(point["work_item_id"], json!(vote.id));
+	assert_eq!(point["reason"], "Stop");
+	assert!(point.get("run_id").is_none() && point.get("log").is_none());
+	assert!(point.get("cut").is_none());
+	guild.clean().await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn exhausted_attempts_deliver_one_failure_only_with_delegation() -> Outcome {
 	let (guild, o) = with_agents(2, 5).await?;
@@ -362,12 +397,22 @@ async fn exhausted_attempts_deliver_one_failure_only_with_delegation() -> Outcom
 			assert_eq!(last.status, Status::Failed);
 			assert_eq!(p.get_contract_run(id, &root.id).await?.state, ContractRunState::Stopped);
 			assert!(events.last().unwrap().body.as_ref().unwrap().get("result_of").is_none());
-			let output = result.unwrap().output.unwrap();
+			let output = stopped_output(result);
 			let point = &output["open_points"][0];
 			assert_eq!(point["step"], "Plan");
 			assert_eq!(point["reason"], "Failure 3");
 			assert_eq!(point["item"], format!("/v1/workspaces/{id}/work-items/{}", plan.id));
+			assert!(point["run_id"].is_string());
 			assert!(point["log"].as_str().unwrap().ends_with("/log"));
+			assert!(output.get("omitted").is_none());
+			guild
+				.edit("work_items", &format!("{id}/{}", plan.id), |doc| {
+					doc["item"]["failure"]["message"] = json!("x".repeat(MAX_JSON_BYTES));
+				})
+				.await?;
+			let short = stopped_output(p.get_work_item(id, &root.key).await?.result);
+			assert_eq!(short["open_points"], json!([]));
+			assert_eq!(short["omitted"], 1);
 		} else {
 			assert_eq!(last.status, Status::Waiting);
 			assert!(result.is_none());
@@ -394,17 +439,16 @@ async fn a_stopped_result_shows_only_visible_open_findings_and_merges() -> Outco
 	}
 	failure(&o, &full, 0, false, "Cannot confirm the merge").await?;
 	let deploy = check(&o, &root, 14, "deployed", 1, &"字".repeat(682)).await?;
-	let visible = p.get_work_item(id, &root.key).await?.result.unwrap().output.unwrap();
+	let visible = stopped_output(p.get_work_item(id, &root.key).await?.result);
 	assert_eq!(visible["partial"], false);
 	assert!(!visible.to_string().contains("Risk accepted at merge"));
 	assert_eq!(visible["merges"][0]["commit"], MERGED);
 	assert_eq!(visible["merges"][0]["work_item_id"], json!(merge.id));
 	assert_eq!(visible["open_points"].as_array().unwrap().len(), 2);
 	assert!(visible.to_string().contains("Cannot confirm the merge"));
-	assert!(visible.to_string().contains("字"));
-	assert!(visible.to_string().len() <= MAX_JSON_BYTES);
+	assert_eq!(visible["open_points"][1]["report"], "字".repeat(682));
 	let guest = o.worker(5);
-	let restricted = guest.get_work_item(id, &root.key).await?.result.unwrap().output.unwrap();
+	let restricted = stopped_output(guest.get_work_item(id, &root.key).await?.result);
 	assert_eq!(restricted["open_points"].as_array().unwrap().len(), 1);
 	assert_eq!(restricted["partial"], true);
 	assert_eq!(restricted["merges"], json!([]));
@@ -523,12 +567,11 @@ async fn a_judge_who_waits_or_refuses_never_gets_a_fallback_vote() -> Outcome {
 	answer(&o, &root, 18, 3, json!({"approved":false,"commit":COMMIT,"findings":text})).await?;
 	let stopped = p.get_work_item(id, &root.key).await?;
 	assert_eq!(stopped.contract.unwrap().state, ContractRunState::Stopped);
-	let output = stopped.result.unwrap().output.unwrap();
+	let output = stopped_output(stopped.result);
 	let last = output["open_points"].as_array().unwrap().last().unwrap();
 	assert_eq!(last["commit"], COMMIT);
 	assert_eq!(last["findings"], "字".repeat(500));
 	assert_eq!(last["cut"], true);
-	assert!(output.to_string().len() <= MAX_JSON_BYTES);
 	follows(&o, &root.id).await?;
 	guild.clean().await
 }
@@ -546,11 +589,12 @@ async fn a_failed_repair_keeps_the_outstanding_review_and_excludes_the_judge() -
 	let part = CreateWorkItem { parent_id: Some(repair.id.clone()), ..o.task(3) };
 	assert_eq!(p.create_work_item(id, &part, &random()).await.unwrap_err().code(), Some(ErrorCode::NotIndependent));
 	failure(&o, &repair, 4, false, "Cannot repair").await?;
-	let output = p.get_work_item(id, &root.key).await?.result.unwrap().output.unwrap();
+	let output = stopped_output(p.get_work_item(id, &root.key).await?.result);
 	let points = output["open_points"].as_array().unwrap();
 	assert_eq!(points.len(), 2);
 	assert_eq!(points[0]["work_item_id"], json!(read.id));
 	assert_eq!(points[0]["findings"], "Missing test");
+	assert_eq!(points[0]["cut"], false);
 	assert_eq!(points[0]["commit"], COMMIT);
 	assert_eq!(points[1]["reason"], "Cannot repair");
 	follows(&o, &root.id).await?;
@@ -683,7 +727,7 @@ async fn a_judge_can_open_a_shortened_finding_by_its_id() -> Outcome {
 	let mut refusal = submit(json!({"approved":false,"commit":COMMIT,"findings":" "}));
 	refusal.result.summary = "New accounts can lose data".into();
 	judge.submit_run(&Held::from(&brief), &refusal, &random()).await?;
-	let output = p.get_work_item(id, &root.key).await?.result.unwrap().output.unwrap();
+	let output = stopped_output(p.get_work_item(id, &root.key).await?.result);
 	assert_eq!(output["open_points"].as_array().unwrap().last().unwrap()["findings"], "New accounts can lose data");
 	follows(&o, &root.id).await?;
 	guild.clean().await
@@ -816,7 +860,7 @@ async fn who_may_judge_sees_the_exit_code_alongside_a_missing_report() -> Outcom
 		check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
 		answer(&o, &root, 18, 3, json!({"approved":false,"commit":COMMIT})).await?;
 		let item = o.person.get_work_item(&o.workspace.id, &root.key).await?;
-		let output = item.result.unwrap().output.unwrap();
+		let output = stopped_output(item.result);
 		assert_eq!(output["open_points"][0]["reason"], expected);
 	}
 	guild.clean().await
