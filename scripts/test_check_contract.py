@@ -166,6 +166,8 @@ class Contracts(unittest.TestCase):
 			({"state": {"enum": ["packed", "sent"]}}, None),
 			({"state": {"enum": ["packed"]}}, "Parcel.state: `sent` is gone"),
 			({"state": {"const": "sent"}}, "Parcel.state: `packed` is gone"),
+			({"state": {"oneOf": [{"const": "packed"}, {"const": "lost"}]}}, "Parcel.state: `sent` is gone"),
+			({"state": {"anyOf": [{"const": "sent"}, {"const": "lost"}]}}, "Parcel.state: `packed` is gone"),
 			({"code": {"pattern": "^a"}}, "Parcel.code: has another `pattern` now"),
 			({"inside": {"items": {"pattern": "^a"}}}, "Parcel.inside: has another `pattern` now"),
 		]:

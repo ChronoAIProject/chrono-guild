@@ -247,7 +247,8 @@ fi""")
         ):
             with self.subTest(function=function):
                 self.refuse(path, source=source, function=function, find=find, replace=replace)
-        for token in ("'", "static", "type", "mod", "struct", "enum", "union", "trait", "impl", "extern", "break", "continue"):
+        for token in ("'", "?", "let", "static", "type", "mod", "struct", "enum", "union", "trait", "impl",
+                      "extern", "break", "continue"):
             with self.subTest(token=token):
                 self.refuse(replace="=> x.0 == y.0, " + token)
 
