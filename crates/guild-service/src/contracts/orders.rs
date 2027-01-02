@@ -530,7 +530,8 @@ impl ContractRunDoc {
 			return boxed(|| self.finish(cx, root, state, end(ContractEndReason::Contract, None), of.map(|q| q.0)))
 				.await;
 		}
-		let limits = cx.limits(&root.item).await?;
+		let mut limits = cx.limits(&root.item).await?;
+		limits.max_children = Some(outline.limits.steps);
 		let tree = Query::default().is("root", root.item.id.as_str());
 		let below = cx.tx.keys_of::<ItemDoc>(tree).await?.len().saturating_sub(1);
 		let mut children = vec![];

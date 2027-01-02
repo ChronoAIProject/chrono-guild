@@ -8,16 +8,18 @@ Each version is a git tag, for the contract, the service and the programs togeth
 
 This version is not out yet. It adds reviewed workflows and review information to `1.1.0` and keeps all 136 operations and 30 kinds of event.
 
-**You can go back** to `1.1.0` after you switch off `GUILD_REVIEWED_CONTRACTS` and finish or cancel all runs of versions that use `reviewed` or `report`. Revoke approval or approve an earlier version first. An older replica refuses these fields in new source but ignores them in stored outlines. It can pass a check without a report or drop fields on a rewrite. Keep the original files to republish affected versions. Wait for every replica to support both fields before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one. A `1.1.0` replica ignores `Promise.reason` and `ContractRun.ended` and can drop them when it rewrites records. The run history keeps the end reason and any code or detail. For earlier versions, follow the [rollback steps for 1.1.0](#110).
+**You can go back** to `1.1.0` after you switch off `GUILD_REVIEWED_CONTRACTS` and finish or cancel all runs of versions that use `reviewed` or `report`. Revoke approval or approve an earlier version first. An older replica refuses these fields in new source but ignores them in stored outlines. It can pass a check without a report or drop fields on a rewrite. Keep the original files to republish affected versions. Wait for every replica to support both fields before starting these versions. An older runner omits `check_reports`, so a new replica cannot give it a check that requires one. A `1.1.0` replica ignores `Promise.reason` and `ContractRun.ended` and can drop them when it rewrites records. The run history keeps the end reason and any code or detail. An older replica reads audit records with `app` but drops `app` when it rewrites a record. For earlier versions, follow the [rollback steps for 1.1.0](#110).
 
 **What you must change**
 
 - **Rust contract fields.** Add `reviewed: None` to existing `Outline` literals and `replaces: None` to `BuiltInContract` literals for a first version. For existing checks, set `report: false` in `StepOutline`, and `report: None` and `reason: None` in `Evidence::Check`. Set `evidence: None` in `ChainEntry` literals. Set `note: None` when you construct `Answer::Question`.
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust contracts.** Add `reason: None` to `Promise` literals and `ended: None` to `ContractRun` literals
+- **Rust audit records.** Add `app: None` to existing `AuditRecord` literals
 
 **New**
 
+- **See which app made a request.** [Audit records](spec/security.md#audit) now include `app` when a person's signed identity names one. A missing field means the app is unknown. Only `listOperatorAudit` shows a platform administrator's app.
 - **Workflow records.** Guild recognizes versions waiting for a build and reads build records and offers to copy a version. It can [withdraw a builder image](docs/operations.md#withdraw-a-builder-image) without interrupting existing runs. This release does not build or share workflows.
   - **You can go back** to the previous server before later releases write builds or offers. Finish or cancel all runs and turn off `GUILD_CONTRACTS` everywhere first. See the [deployment guide](docs/deployment.md) for the rollback limits.
 - **[Chrono Harness Engineering version 2](docs/contracts/chrono-harness-engineering.md).** Upgrade every server and runner, then enable [`GUILD_REVIEWED_CONTRACTS`](docs/deployment.md) alongside `GUILD_CONTRACTS`. Publish `chrono-harness-engineering-v2` on the existing contract and approve the new version. Runs in progress keep their version. The catalog links both keys with the optional `replaces` field.
@@ -41,7 +43,9 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.
 - **Repeating `give_work` after a lost or unreadable answer.** A repeat in the same run reuses the key even if the fields change order. The runner keeps the key only in memory. The key is lost on restart even if the session continues.
+- **[Workflow orders](spec/contracts.md#run-the-work).** The approved outline sets the order limit. Workspace and department `max_children` limits still apply to workers' parts. If the workspace or the run's department sets `max_descendants` below the outline's order limit, `startContract` refuses the run before it creates any work.
 
 ## 1.1.0
 

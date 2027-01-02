@@ -360,6 +360,8 @@ impl NyxId {
 		};
 		if let Some(asserted) = asserted {
 			caller.expires = caller.expires.min(asserted.expires);
+			// Beside an agent key, the identity is that of the owner, and the agent acts.
+			caller.app = asserted.app.filter(|_| caller.agent_key.is_none());
 		}
 		Ok(caller)
 	}
@@ -407,6 +409,7 @@ impl NyxId {
 			nyxid_client::Caller::Person | nyxid_client::Caller::ServiceAccount => Ok(Caller {
 				product: self.settings.accepted.service_accounts.contains(&said.subject),
 				subject: said.subject,
+				app: said.app,
 				name: Called::Nothing,
 				person_present: false,
 				operator: false,
@@ -458,6 +461,7 @@ impl NyxId {
 		let caller = Caller {
 			product: token.holder == Holder::ServiceAccount,
 			subject: token.subject.clone(),
+			app: None,
 			name: Called::Nothing,
 			person_present: false,
 			operator: false,
