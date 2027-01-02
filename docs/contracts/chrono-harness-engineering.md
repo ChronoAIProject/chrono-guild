@@ -16,7 +16,7 @@ The [outline](../../contracts/built-in/chrono-harness-engineering-v2/outline.jso
 
 The planner changes nothing. Plan returns the purpose of the change in `purpose`, what must stay true in `invariants`, what to prove in `proofs`, what only tests cover in `tests`, what to assume in `assumptions` and one observation that could disprove the plan in `falsifier`. The challenger tries concrete inputs, event orders and old records. A refusal sends the findings back for another plan.
 
-When asked **Shall we build this plan?**, choose one answer.
+Under **Shall we build this plan?**, Guild says the plan is waiting for your answer. Choose one option.
 
 - **Build it** approves this plan. Repairs follow the same plan without another plan vote.
 - **Plan again** returns the plan for revision. You can add a note of up to 2,000 characters. The planner and challenger see the feedback until a plan is accepted. The challenger reviews each new plan in full. You and the challenger share two replans after the first plan. On the last plan, only **Stop** and **Build it** remain. If the challenger rejects that plan, the stuck-run rule applies.
@@ -36,6 +36,10 @@ Guild runs `test`, `prove` and `rules` together. Only three passes send the same
 | Pass | Pass | Either | Merge |
 | Pass | No pass | Yes | Judge |
 | Pass | No pass | No | Person |
+
+**Why you are asked** appears just below the merge question. If `keeps_data` exits with code 4, this section names the data check, its item key and the exit code. If all checks and reviews passed, it explains that **Ask before merge** is on.
+
+Read the report under **What was found about it** before deciding. Negative findings come first here and in the briefings for Repair and the judge.
 
 The person or judge sees the plan, exact commit, both reviews and available risk reports. Only **Yes** from the person or approval by the assigned judge releases that commit. A refusal or failed decision stops the run. A judge who has yet to answer leaves it waiting. There is no fallback vote. An earlier decision cannot release a later result.
 
@@ -117,7 +121,7 @@ A retryable failure of a check or review gets one more attempt on the same item,
 Failure to run costs no repair. Outside the two risk checks, outstanding siblings finish first. A failure takes precedence over a negative verdict. A failed work step or exhausted repair or plan budget also leaves the run stuck.
 
 - With **Agents decide** set to **Yes**, a stuck run stops. The starter can read the visible open points and earlier merges in the run item's result. A partial result omits details the caller cannot see. A separate part below a step still asks a person if it exhausts its own retries or has no eligible reviewer left.
-- With **No**, Guild asks who takes over. **Nobody** and **I take over** both stop the run.
+- With **No**, Guild asks who takes over. **Why you are asked** names the failed step or the findings that stopped the run. **Nobody** and **I take over** both stop the run.
 
 Stopping leaves earlier merges in place. The limits are **63 orders including End, 62 answers, three open orders at once and seven days**. With agents deciding there is no handoff, so at most **62 orders and 61 answers** are possible. The order bound cannot guarantee an answer by the deadline.
 
@@ -219,8 +223,9 @@ When the test passes and both reviewers approve that version, **ask_before_merge
   A later pass cannot cancel a negative answer on the same version.
 
 When a person is asked, only **Yes** lets the merger proceed. A refusal or a failed vote stops the run.
-The question shows the builder, summary, link and commit, then the tests, both reviews
-and any safety check on that version, with who answered and what they found.
+**Why you are asked** names the safety check that did not pass or explains that the run asks before every merge.
+The question then shows the builder, summary, link and commit. The tests, both reviews
+and any safety check follow, with negative results first. Each one names who answered and what they found.
 The inputs come last. Guild shortens inputs before findings and result values and
 points to the items with the full text. The merger receives the verdicts and
 [the decision or the reason no vote is needed](../runner.md#carry-out-a-contract-decision)

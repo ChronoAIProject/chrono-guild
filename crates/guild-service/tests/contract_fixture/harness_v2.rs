@@ -1046,7 +1046,17 @@ async fn a_failure_in_any_position_outweighs_a_red_sibling_in_either_order() -> 
 				failed(&o, &failure).await?;
 			}
 			run.stop().await?;
-			assert!(!children(&o, &run.root).await?.iter().any(|item| step(item) == 9));
+			let items = children(&o, &run.root).await?;
+			assert!(!items.iter().any(|item| step(item) == 9));
+			let question = &items.last().unwrap().goal;
+			let (opening, details) = question.split_once("What was found about it:").unwrap();
+			let keys = if failure_first { [&failure.key, &red.key] } else { [&red.key, &failure.key] };
+			for part in [opening, details] {
+				let mut lines = part.lines().filter(|line| line.starts_with("- "));
+				for key in keys {
+					assert!(lines.next().unwrap().contains(key), "{part}");
+				}
+			}
 		}
 	}
 	guild.clean().await
