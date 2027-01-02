@@ -4,10 +4,10 @@ use guild_client::{
 	Client, Credential, Error,
 	contract::{
 		common::{Actor, Sequence},
-		error::ErrorCode,
-		ids::WorkspaceId,
+		error::{ErrorCode, Problem},
+		ids::{RuntimeId, WorkspaceId},
 		inbox::AuditOutcome,
-		org::{PutMember, Role},
+		org::{PutMember, Role, StopWorkspace},
 		runtime::*,
 	},
 };
@@ -77,6 +77,14 @@ fn named() -> Value {
 #[track_caller]
 fn refused<T>(answer: Result<T, Error>, code: ErrorCode) {
 	assert_eq!(answer.err().and_then(|error| error.code()), Some(code));
+}
+
+#[track_caller]
+fn problem<T: std::fmt::Debug>(answer: Result<T, Error>) -> Problem {
+	let Err(Error::Refused(mut error)) = answer else { panic!("{answer:?}") };
+	assert_eq!(error.retry_after, None);
+	error.problem.request_id.clear();
+	error.problem
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -320,19 +328,135 @@ async fn a_refusal_after_admin_access_is_kept() -> Outcome {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn workspace_requests_give_consistent_answers() -> Outcome {
+	let setup = Setup::new().await?;
+	let (owner, workspace) = setup.another_workspace().await?;
+	owner.put_member(&workspace, "carol", &PutMember::new("Carol", Role::Member)).await?;
+	let member = client(&setup.guild.url, &setup.nyxid.person("carol"));
+	setup.nyxid.make_operator("root");
+	let root = client(&setup.guild.url, &setup.nyxid.person("root"));
+	root.stop_workspace(&workspace, &StopWorkspace { reason: "Maintenance".into() }).await?;
+
+	let caller = setup.signed(0, &named(), None)?;
+	let runtime = &setup.connection.runtime_id;
+	let seek = SeekConnection { acknowledged: setup.connection.acknowledged };
+	let project = serde_json::from_value(json!({ "name": "Launch" }))?;
+	let other = serde_json::from_value(json!({ "name": "Travel" }))?;
+	let answers = async |id: &WorkspaceId| {
+		let key = random();
+		let project_key = random();
+		let delivery = [
+			problem(caller.seek_connection(id, runtime, &seek, &key).await),
+			problem(caller.seek_connection(id, runtime, &seek, &key).await),
+			problem(caller.resume_connection(id, runtime, &key).await),
+		];
+		let projects = [
+			problem(caller.create_project(id, &project, &project_key).await),
+			problem(caller.create_project(id, &project, &project_key).await),
+			problem(caller.create_project(id, &other, &project_key).await),
+		];
+		[delivery, projects]
+	};
+	let expected = answers(&new_id(jiff::Timestamp::now())).await;
+	for [first, same, changed] in &expected {
+		assert_eq!(first.code, ErrorCode::NotFound);
+		assert_eq!(same, first);
+		assert_eq!(changed.code, ErrorCode::IdempotencyConflict);
+	}
+	assert_eq!(answers(&workspace).await, expected);
+
+	let key = random();
+	let held = problem(member.create_project(&workspace, &project, &key).await);
+	assert_eq!(held.code, ErrorCode::InvalidState);
+	assert!(held.conflict.unwrap().stopped);
+	root.resume_workspace(&workspace).await?;
+	member.create_project(&workspace, &project, &key).await?;
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_requires_a_connection_for_members_and_admins() -> Outcome {
+	let setup = Setup::new().await?;
+	let (owner, id) = setup.another_workspace().await?;
+	for name in ["alice", "carol"] {
+		owner.put_member(&id, name, &PutMember::new(name, Role::Member)).await?;
+	}
+	let runtime = &setup.connection.runtime_id;
+	let scopes = PutConnection::new(setup.connection.scopes.clone());
+	let connection = owner.put_connection(&id, runtime, &scopes).await?;
+	let seek = SeekConnection { acknowledged: connection.acknowledged };
+	let mut admin = NyxId::assertion_claims("bob");
+	let assertion = setup.signed(0, &admin, None)?;
+	admin["client_id"] = "shop".into();
+	let callers = [
+		(setup.signed(0, &named(), None)?, Some(ErrorCode::Forbidden)),
+		(client(&setup.guild.url, &setup.nyxid.person("carol")), Some(ErrorCode::Forbidden)),
+		(assertion, Some(ErrorCode::PersonRequired)),
+		(setup.signed(0, &admin, None)?, Some(ErrorCode::PersonRequired)),
+		(owner.clone(), None),
+		(setup.person.clone(), None),
+	];
+	let manage = async |caller: &Client, runtime: &RuntimeId| {
+		[
+			caller.seek_connection(&id, runtime, &seek, &random()).await,
+			caller.resume_connection(&id, runtime, &random()).await,
+		]
+	};
+	for (caller, expected) in &callers {
+		for answer in manage(caller, runtime).await {
+			match expected {
+				Some(code) => refused(answer, *code),
+				None => assert_eq!(answer?.runtime_id, *runtime),
+			}
+		}
+	}
+	owner.remove_connection(&id, runtime).await?;
+	let missing = problem(owner.resume_connection(&new_id(jiff::Timestamp::now()), runtime, &random()).await);
+	assert_eq!(missing.code, ErrorCode::NotFound);
+	let unknown = new_id(jiff::Timestamp::now());
+	let mut requests = vec![];
+	for (caller, _) in &callers {
+		for target in [runtime, &unknown] {
+			for answer in manage(caller, target).await {
+				requests.push(answer.as_ref().unwrap_err().request_id().unwrap().to_owned());
+				assert_eq!(problem(answer), missing);
+			}
+		}
+	}
+	let audit = owner.list_audit(&id, &Default::default()).await?;
+	for request in requests {
+		assert!(audit.items.iter().any(|r| r.request_id == request && r.outcome == AuditOutcome::Denied));
+	}
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stranger_gets_the_same_not_found_and_leaves_no_audit_record() -> Outcome {
 	let setup = Setup::new().await?;
 	let (owner, workspace) = setup.another_workspace().await?;
+	let wanted = CreateRuntime {
+		name: "Remote".into(),
+		principal: Some("alice".into()),
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
+	let disconnected = owner.create_runtime(&wanted, &random()).await?.runtime.id;
+	let scopes = PutConnection::new(setup.connection.scopes.clone());
+	owner.put_connection(&workspace, &disconnected, &scopes).await?;
+	owner.remove_connection(&workspace, &disconnected).await?;
 	let unknown_workspace = new_id(jiff::Timestamp::now());
 	let unknown_runtime = new_id(jiff::Timestamp::now());
-	let caller = setup.signed(0, &named(), None)?;
+	let app = setup.signed(0, &named(), None)?;
 	let seek = SeekConnection { acknowledged: setup.connection.acknowledged };
 	let before = owner.list_audit(&workspace, &Default::default()).await?;
 	let mut problems = vec![];
-	for (id, runtime) in [
-		(&unknown_workspace, &setup.connection.runtime_id),
-		(&workspace, &unknown_runtime),
-		(&workspace, &setup.connection.runtime_id),
+	for (caller, id, runtime) in [
+		(&app, &unknown_workspace, &setup.connection.runtime_id),
+		(&app, &workspace, &unknown_runtime),
+		(&app, &workspace, &setup.connection.runtime_id),
+		(&app, &workspace, &disconnected),
+		(&setup.person, &workspace, &disconnected),
 	] {
 		let key = random();
 		let acting = caller.as_runtime(runtime);
@@ -344,17 +468,17 @@ async fn a_stranger_gets_the_same_not_found_and_leaves_no_audit_record() -> Outc
 			caller.resume_connection(id, runtime, &random()).await.map(drop),
 		];
 		for answer in answers {
-			let Err(Error::Refused(mut error)) = answer else { panic!("{answer:?}") };
-			assert_eq!(error.problem.status, 404);
-			assert_eq!(error.problem.code, ErrorCode::NotFound);
-			error.problem.request_id.clear();
-			problems.push(error.problem);
+			let problem = problem(answer);
+			assert_eq!(problem.status, 404);
+			assert_eq!(problem.code, ErrorCode::NotFound);
+			problems.push(problem);
 		}
 		refused(caller.resume_connection(id, runtime, &key).await, ErrorCode::IdempotencyConflict);
 	}
-	assert_eq!(owner.list_audit(&workspace, &Default::default()).await?.items, before.items);
 	for problem in &problems[1..] {
 		assert_eq!(problem, &problems[0]);
 	}
+	let after = owner.list_audit(&workspace, &Default::default()).await?;
+	assert_eq!(after.items, before.items);
 	setup.guild.clean().await
 }
