@@ -16,6 +16,11 @@ types from the generated outline, so the judge proves them with each program.
 Two workers can check private lemmas independently. Both crates require a
 complete proof report and a check against the functions in their source.
 
+Importing the library changes the order in which Verus declares types and
+functions to the solver. When we replayed the same goal about dependencies in
+the [confirmation example](../../contracts/builder/tests/confirm/contract.rs),
+the solver instantiated more quantified formulas and used more resource units.
+
 Compile each workflow twice in fresh directories, compare bytes and replay
 the examples. The full source commit identifies the build. Record the registry
 digest separately when deploying an image.

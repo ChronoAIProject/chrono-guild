@@ -1,4 +1,4 @@
-use std::{fs, path::Path, process::Command};
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
 fn builder() -> Command {
 	Command::new(env!("CARGO_BIN_EXE_contract-builder"))
@@ -76,6 +76,131 @@ fn diagnostics_keep_excerpts_on_one_line() {
 #[cfg(unix)]
 #[path = "../../../scripts/test_script.rs"]
 mod test_script;
+
+fn private_lemmas(scheduled: &str) -> BTreeSet<String> {
+	use verus_syn::{File, FnMode, Item, Visibility};
+
+	let mut names = BTreeSet::new();
+	for item in verus_syn::parse_file(scheduled).unwrap().items {
+		let Item::Macro(block) = item else { continue };
+		if !block.mac.path.is_ident("verus") {
+			continue;
+		}
+		for item in block.mac.parse_body::<File>().unwrap().items {
+			let Item::Fn(f) = item else { panic!("expected a function in verus!") };
+			let private_proof = matches!(f.sig.mode, FnMode::Proof(_)) && matches!(f.vis, Visibility::Inherited);
+			let markers = f
+				.attrs
+				.iter()
+				.filter(|a| a.path().segments.iter().map(|s| &s.ident).eq(["verifier", "spinoff_prover"]))
+				.count();
+			let name = f.sig.ident;
+			assert_eq!(markers, usize::from(private_proof), "wrong number of solver markers on {name}");
+			if private_proof {
+				assert!(names.insert(name.to_string()), "duplicate private lemma {name}");
+			}
+		}
+	}
+	names
+}
+
+fn check_lemma_costs(workflow: &str, scheduled: &str, functions: &[serde_json::Value]) -> Vec<String> {
+	const LIMIT: u64 = 30_000_000;
+	let mut failures = vec![];
+	let lemmas = private_lemmas(scheduled);
+	assert!(!lemmas.is_empty(), "no private lemmas in {workflow}");
+	for name in lemmas {
+		let path = format!("contract::{name}");
+		let cost = functions.iter().find(|f| f["def-path"] == path).and_then(|f| f["rlimit"].as_u64());
+		let Some(cost) = cost else {
+			failures.push(format!("missing proof cost for {workflow}::{name}"));
+			continue;
+		};
+		let row = format!("{workflow}::{name} {cost}");
+		println!("{row}");
+		if cost > LIMIT * 2 / 3 {
+			failures.push(format!("{row} exceeds two thirds of the resource limit"));
+		}
+	}
+	failures
+}
+
+#[test]
+fn a_comment_in_a_proof_declaration_cannot_hide_its_cost() {
+	let source = "verus! {
+		#[verifier::spinoff_prover] proof fn prefix() {}
+		#[verifier::spinoff_prover] proof /* prefix */ fn dependencies_ready() {}
+	}";
+	let mut functions = [
+		serde_json::json!({"def-path": "contract::prefix", "rlimit": 100}),
+		serde_json::json!({"def-path": "contract::dependencies_ready", "rlimit": 20_000_000}),
+	];
+	assert!(check_lemma_costs("confirm", source, &functions).is_empty());
+	functions[1]["rlimit"] = 20_000_001.into();
+	assert!(!check_lemma_costs("confirm", source, &functions).is_empty());
+	assert!(!check_lemma_costs("confirm", source, &functions[..1]).is_empty());
+}
+
+#[test]
+#[should_panic(expected = "duplicate private lemma prefix")]
+fn private_lemma_names_must_be_unique() {
+	let proof = "#[verifier::spinoff_prover] proof fn prefix() {}";
+	private_lemmas(&format!("verus! {{ {proof} {proof} }}"));
+}
+
+#[test]
+#[should_panic(expected = "wrong number of solver markers on prefix")]
+fn each_private_lemma_needs_its_own_marker() {
+	private_lemmas("verus! { proof fn prefix() {} }");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires the pinned Verus release and wasm32"]
+fn private_lemma_costs() {
+	let temp = tempfile::tempdir().unwrap();
+	let shim = temp.path().join("verifier");
+	test_script::write(
+		&shim,
+		r#"set -eu
+if [ ! -f contract.rs ]; then exec "$PROVER" "$@"; fi
+cp contract.rs "$REPORT/contract.rs"
+"$PROVER" --time-expanded "$@" > "$REPORT/costs.json"
+cat "$REPORT/costs.json""#,
+		0o700,
+	)
+	.unwrap();
+	let contracts = Path::new("../../contracts");
+	let mut workflows: Vec<_> = fs::read_dir(contracts.join("built-in")).unwrap().map(|e| e.unwrap().path()).collect();
+	workflows.sort();
+	workflows.extend(["reviewed-basic", "confirm"].map(|name| contracts.join("builder/tests").join(name)));
+	let mut failures = vec![];
+	for workflow in workflows {
+		let dir = tempfile::tempdir().unwrap();
+		let source = dir.path().join("source");
+		fs::create_dir(&source).unwrap();
+		for file in ["outline.json", "contract.rs"] {
+			fs::copy(workflow.join(file), source.join(file)).unwrap();
+		}
+		let status = builder()
+			.arg(source)
+			.arg(dir.path().join("out"))
+			.env("PROVER", std::env::var_os("VERUS").unwrap_or_else(|| "verus".into()))
+			.env("VERUS", &shim)
+			.env("REPORT", dir.path())
+			.status()
+			.unwrap();
+		assert!(status.success(), "{}", workflow.display());
+		let report: serde_json::Value =
+			serde_json::from_slice(&fs::read(dir.path().join("costs.json")).unwrap()).unwrap();
+		let modules = report["times-ms"]["smt"]["smt-run-module-times"].as_array().unwrap();
+		let contract = modules.iter().find(|m| m["module"] == "contract").unwrap();
+		let functions = contract["function-breakdown"].as_array().unwrap();
+		let scheduled = fs::read_to_string(dir.path().join("contract.rs")).unwrap();
+		failures.extend(check_lemma_costs(&workflow.file_name().unwrap().to_string_lossy(), &scheduled, functions));
+	}
+	assert!(failures.is_empty(), "private lemma cost checks failed: {failures:?}");
+}
 
 #[cfg(unix)]
 fn fail_proof(file: &str, change: &str) -> String {
