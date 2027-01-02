@@ -1027,13 +1027,11 @@ impl Cx<'_> {
 	/// Each of these, and who has it. The one of the workspace is the first.
 	pub async fn all_limits(&mut self, item: &StoredItem) -> Result<Vec<(LimitOf, Limits)>, Fault> {
 		let mut limits = self.workspace().workspace.limits.ceilings.clone();
-		// Only the contract can add direct children here. Reserve room for
-		// its orders in addition to the ordinary budget for the whole tree.
+		// Reserve room for orders in addition to the ordinary budget for the whole tree.
 		let defaults = WorkspaceLimits::DEFAULTS.ceilings;
 		if item.contract.is_some()
 			&& let Some(steps) = item.limits.max_children
 		{
-			limits.max_children.get_or_insert(steps);
 			limits.max_descendants =
 				limits.max_descendants.or_else(|| defaults.max_descendants.map(|n| n.saturating_add(steps)));
 		}
@@ -1883,7 +1881,7 @@ pub async fn create_checked(
 	let subject = wanted.originator_subject.as_deref();
 	let originator = cx.originator(&who, parent.as_ref(), subject, "/originator_subject").await?;
 	if let Some(start) = &contract {
-		boxed(|| start.ready(cx, &who, &originator)).await?;
+		boxed(|| start.ready(cx, &who, &originator, wanted.department_id.as_ref())).await?;
 	}
 	let mut targets = BTreeMap::new();
 	if let Some(checked) = &wanted.checks_id {

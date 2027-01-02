@@ -125,6 +125,8 @@ Failure to run costs no repair. Outside the two risk checks, outstanding sibling
 
 Stopping leaves earlier merges in place. The limits are **63 orders including End, 62 answers, three open orders at once and seven days**. With agents deciding there is no handoff, so at most **62 orders and 61 answers** are possible. The order bound cannot guarantee an answer by the deadline.
 
+The outline sets the order limit. Workspace and department `max_children` limits apply to parts workers create below a step. If the workspace or the run's department sets `max_descendants`, allow at least 63 to [start the workflow](../../spec/contracts.md#run-the-work), even when agents decide. Allow more for workers' parts.
+
 ### What the eight proofs cover
 
 The [build record](../../contracts/built-in/chrono-harness-engineering-v2/version.json) lists these promises for the [program](../../contracts/built-in/chrono-harness-engineering-v2/contract.rs) on every valid history prefix.
