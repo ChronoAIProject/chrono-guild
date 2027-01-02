@@ -220,6 +220,19 @@ def idle_connection(service):
     print("idle authenticated connection closed")
 
 
+def failed_measurements(image):
+    names = ["built-in/write-a-text", "supplier-invoice", "built-in/chrono-harness-engineering",
+             "reviewed", "built-in/chrono-harness-engineering-v2"]
+    result = subprocess.run(["docker", "run", "--rm", "--network", "none", *OPTIONS, image, "measure"],
+                            capture_output=True, text=True)
+    assert result.returncode != 0
+    lines = result.stdout.splitlines()
+    assert [line.split()[0] for line in lines] == names, (lines, result.stderr)
+    for line in lines:
+        assert "outcome=refused" in line and "source_ms=" in line, line
+    print("measure reported all five refusals and exited with an error")
+
+
 def accept_error(service):
     building = service.accepted((SMALL / "contract.rs").read_text(), SMALL)
     with contextlib.ExitStack() as stack:
@@ -282,11 +295,12 @@ def faults(service):
     print("1 MiB + 1 refused")
     for marker, outcome in (("tool fault", "tool_fault"), ("memory", "too_much_memory"), ("wait", "too_long")):
         before = time.monotonic()
-        service.build(source + marker, outcome, SMALL)
+        line = service.build(source + marker, outcome, SMALL)
         elapsed = time.monotonic() - before
         print(outcome, round(elapsed, 3))
         if marker == "wait":
             assert 89 <= elapsed < 95
+            assert "proof" in line["message"]
         eventually(service.clean)
     metrics = service.get("/metrics")[1]
     print(metrics)
@@ -323,10 +337,12 @@ def check(folder):
     docker("build", "-t", test, "-f", "-", "scripts", input=f"""FROM {IMAGE}
 USER root
 COPY builder_test_tool.py /test-tool
+RUN find /examples -name outline.json ! -path '/examples/small/*' -exec truncate -s 0 {{}} +
 RUN chmod 755 /test-tool && for p in /opt/verus/tools/verus /usr/local/rustup/toolchains/*/lib/rustlib/*/bin/rust-lld; do mv "$p" "$p.real"; cp /test-tool "$p"; done
 USER 56419:56419
 """)
     try:
+        failed_measurements(test)
         with serve(test, folder, [arg for arg in OPTIONS if arg != "--read-only"]) as service:
             faults(service)
         restart(test, folder)

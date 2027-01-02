@@ -199,6 +199,16 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn timeout_tells_the_author_the_limit_and_what_to_simplify() {
+		let line = serde_json::to_value(result_line("local".into(), Outcome::TooLong)).unwrap();
+		assert_eq!(line["outcome"], "too_long");
+		let message = line["message"].as_str().expect("timeout guidance");
+		assert!(message.contains(&format!("{} seconds", TIME.as_secs())));
+		assert!(message.contains("proof"));
+		assert!(line.get("module").is_none());
+	}
+
+	#[test]
 	fn report_limit_includes_the_ids_and_line_ending() {
 		let report = |size| {
 			let problem = guild_contract::contracts::Problem {
