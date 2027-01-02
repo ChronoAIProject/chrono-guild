@@ -360,7 +360,8 @@ impl NyxId {
 		};
 		if let Some(asserted) = asserted {
 			caller.expires = caller.expires.min(asserted.expires);
-			caller.app = asserted.app;
+			// Beside an agent key, the identity is that of the owner, and the agent acts.
+			caller.app = asserted.app.filter(|_| caller.agent_key.is_none());
 		}
 		Ok(caller)
 	}

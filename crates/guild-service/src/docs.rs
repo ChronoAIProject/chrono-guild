@@ -943,8 +943,11 @@ fn stored_audit_records_accept_missing_and_unknown_fields() {
 	let old: AuditDoc = serde_json::from_value(stored.clone()).unwrap();
 	assert_eq!(serde_json::to_value(&old).unwrap(), stored);
 	stored["record"]["future_field"] = "extra".into();
-	let new: AuditDoc = serde_json::from_value(stored).unwrap();
+	let new: AuditDoc = serde_json::from_value(stored.clone()).unwrap();
 	assert_eq!(new.record, old.record);
+	stored["record"]["app"] = "shop".into();
+	let named: AuditDoc = serde_json::from_value(stored).unwrap();
+	assert_eq!(named.record.app.as_deref(), Some("shop"));
 }
 
 /// The first response to an `Idempotency-Key`. The body is encrypted, because some hold a secret.
