@@ -188,7 +188,7 @@ fn ancestors(orders: &[Order], target: usize) -> Result<BTreeMap<usize, BTreeSet
 	Ok(rounds)
 }
 
-fn returned_plans(outline: &Outline, orders: &[Order], events: &[Event]) -> BTreeMap<usize, usize> {
+fn returned_plans<'a>(outline: &Outline, orders: &[Order], events: &'a [Event]) -> BTreeMap<usize, &'a Event> {
 	let mut returned = BTreeMap::new();
 	let Some(choice) = outline.reviewed.as_ref().and_then(|r| r.replan_choice.as_deref()) else { return returned };
 	for event in events {
@@ -201,7 +201,7 @@ fn returned_plans(outline: &Outline, orders: &[Order], events: &[Event]) -> BTre
 			&& step.options.get(answer as usize).is_some_and(|s| s == choice)
 			&& let Some(plan) = of.0.checked_sub(1)
 		{
-			returned.insert(plan as usize, index);
+			returned.insert(plan as usize, event);
 		}
 	}
 	returned
@@ -277,21 +277,10 @@ impl ContractRunDoc {
 		let extended = outline.reviewed.as_ref().is_some_and(|r| r.delegate_input.is_some());
 		let mut notes = Notes { show_reviews: extended && (merging || stage == Some("Judging")), ..Notes::default() };
 		let returned = returned_plans(outline, &orders, &events);
+		let mut answers = vec![];
 		if matches!(stage, Some("Planning" | "Challenging")) && !returned.is_empty() {
 			let earlier = ancestors(&orders, target)?;
-			for (plan, answer) in &returned {
-				if *plan != target && !earlier.contains_key(plan) {
-					continue;
-				}
-				let saved = self.steps.get(*answer).ok_or_else(invalid)?;
-				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
-				if let Some(Answer::Question { text, note }) = ask.answer {
-					notes.decisions.push(format!("A person chose {text:?} for the previous plan."));
-					if let Some(feedback) = note {
-						notes.decisions.push(format!("Feedback for the new plan:{}", goal::quote(&feedback)));
-					}
-				}
-			}
+			answers.extend(earlier.keys().filter_map(|plan| returned.get(plan).copied()));
 		}
 		if extended
 			&& (question || stage == Some("Judging"))
@@ -306,7 +295,7 @@ impl ContractRunDoc {
 				notes.plan = Some((goal::quote(&result.summary), plan.item.key.clone(), goal::source(&plan.item)));
 			}
 		}
-		let answers = self.answers_about(&orders, events.iter(), subject, next.kind, stage)?;
+		answers.extend(self.answers_about(&orders, events.iter(), subject, next.kind, stage)?);
 		let mut parties: Vec<_> =
 			answers.iter().filter_map(|e| self.steps[e.order.0 as usize - 1].by.clone()).collect();
 		if question && let Some(by) = &original.by {
@@ -331,13 +320,22 @@ impl ContractRunDoc {
 			let (saved, step, what) = (&self.steps[i], step_of(outline, &orders[i])?, &event.what);
 			let by = name(saved);
 			if let What::Decided { choice, .. } = what {
-				if stage == Some("Planning") && returned.contains_key(&target) {
-					continue;
-				}
 				let ask = cx.ask(saved.ask.as_ref().ok_or_else(invalid)?).await?.ask;
 				let at = ask.answered_at.ok_or_else(invalid)?;
 				let by = by.ok_or_else(invalid)?;
-				notes.decisions.push(decision(step, *choice, &by, at, subject)?);
+				let subject = saved.subject.as_ref().ok_or_else(invalid)?;
+				let mut line = decision(step, *choice, &by, at, subject)?;
+				if phase(outline, saved.phase) == Some("PlanDecision")
+					&& let Order::Decide { of, .. } = &orders[i]
+				{
+					let plan = self.steps.get(of.0.checked_sub(1).ok_or_else(invalid)? as usize).ok_or_else(invalid)?;
+					let key = &cx.item(&plan.item).await?.item.key;
+					line.push_str(&format!(" This decision concerns plan {key}."));
+					if let Some(Answer::Question { note: Some(feedback), .. }) = ask.answer {
+						line.push_str(&format!("\n\nFeedback for plan {key}:{}", goal::quote(&feedback)));
+					}
+				}
+				notes.decisions.push(line);
 			} else {
 				let item = cx.item(&saved.item).await?;
 				match (phase(outline, saved.phase), what) {

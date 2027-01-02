@@ -1,6 +1,6 @@
 use super::{reviewed_setup::*, *};
 use guild_client::contract::{
-	ask::{AskState, Choice, StopReason, Verdict},
+	ask::{AskState, Choice, PassAsk, PassReason, StopReason, Verdict},
 	common::Party,
 	org::{PutMember, Role},
 	runtime::{RuntimeVisibility, UpdateRuntime},
@@ -38,18 +38,15 @@ async fn check(o: &Office, root: &WorkItem, number: u32, command: &str, exit: u3
 	answer(o, root, number, 0, values).await
 }
 
+fn built_values() -> Value {
+	json!({"commit":COMMIT, "link":"https://example.org/change",
+		"failed_before":"Empty input failed", "evidence":"The empty case passes"})
+}
+
 async fn to_reviews(o: &Office, root: &WorkItem) -> Outcome {
 	answer(o, root, 1, 4, plan_values()).await?;
 	answer(o, root, 2, 1, json!({"approved":true})).await?;
-	answer(
-		o,
-		root,
-		3,
-		4,
-		json!({"commit":COMMIT, "link":"https://example.org/change",
-		"failed_before":"Empty input failed", "evidence":"The empty case passes"}),
-	)
-	.await?;
+	answer(o, root, 3, 4, built_values()).await?;
 	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
 		check(o, root, number, command, 0, if number == 5 { "Length preserved" } else { "" }).await?;
 	}
@@ -311,7 +308,21 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	let vote = step(&o, &root, 17).await?;
 	let ask = p.list_asks(id, &AskQuery { work_item_id: Some(vote.id), ..Default::default() }).await?.items.remove(0);
 	let AskBody::Question { text, choices, .. } = ask.body else { panic!("expected a question") };
-	assert!(text.contains("No new plan"), "{text}");
+	let expected = format!(
+		"Shall we build this plan?\n\n\
+		Why you are asked:\nThe plan is waiting for your answer.\n\n\
+		Your role: approver. When asked, decide whether to build the plan or request another one. \
+		Decide on the exact commit before a merge. If the run gets stuck, you may be asked who takes over.\n\n\
+		You can no longer ask for another plan. Choose one of the offered answers.\n\n\
+		What it is about:\nOrder 6, Plan ({}), by \"worker 4\": completed.\n\
+		Summary: Last plan\npurpose: Keep the last entry\ninvariants: Preserve order\nproofs: Length\n\
+		tests: Round trip\nassumptions: Valid input\nfalsifier: A missing entry\n\n\
+		What was found about it:\n- Challenge the plan ({}), by \"worker 1\": approved.\nFindings: Ready\n\n\
+		What this run is for:\ngoal: Try a change\nshow_plan: yes\nvote: no\nagents_decide: yes",
+		third.key, challenge.key
+	);
+	assert_eq!(text, expected);
+	assert_eq!(vote.goal, expected);
 	assert_eq!(choices, ["Stop", "Build it"]);
 	let graph = p.get_contract_graph(id, &root.id).await?;
 	let node = graph.nodes.iter().find(|n| n.ask_id.as_ref() == Some(&ask.id)).unwrap();
@@ -328,6 +339,48 @@ async fn only_a_replan_carries_the_note_and_it_is_not_a_choice() -> Outcome {
 	assert!(!build.goal.contains("Revise"));
 	let entries = p.list_contract_history(id, &root.id, &PageQuery::default()).await?;
 	assert!(!serde_json::to_string(&entries.items)?.contains("Revise"));
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_returns_name_each_plan_and_who_decided_when() -> Outcome {
+	let (guild, o) = with_agents(2, 5).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let root = begin(&o, &cid, &approval, true, true).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let approver = p.list_members(id, &PageQuery::default()).await?.items.remove(0).display_name;
+	let mut plan = answer(&o, &root, 1, 4, plan_values()).await?;
+	let mut returns = vec![];
+	let challenger = o.worker(1);
+	answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	for note in [None, Some("Describe the tests")] {
+		let vote = step(&o, &root, 17).await?;
+		let query = AskQuery { work_item_id: Some(vote.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		let choice = Answer::Question { text: "Plan again".into(), note: note.map(String::from) };
+		let saved = p.answer_ask(id, &ask.id, &AnswerAsk { answer: choice, usage: None }, &random()).await?;
+		let at = saved.answered_at.unwrap().0;
+		let key = plan.key;
+		let mut decision = format!(
+			"Decided in this run: Shall we build this plan? Plan again, by {approver:?}, \
+			a person, on {at}. This decision concerns plan {key}."
+		);
+		if let Some(note) = note {
+			decision.push_str(&format!("\n\nFeedback for plan {key}: {note}"));
+		}
+		returns.push((key, decision));
+		plan = answer(&o, &root, 1, 4, plan_values()).await?;
+		let challenge = step(&o, &root, 2).await?;
+		let brief = challenger.claim_work_item(id, &challenge.id, &claim(None), &random()).await?;
+		for (key, decision) in &returns {
+			for goal in [&plan.goal, &brief.work_item.goal] {
+				assert!(goal.contains(decision), "{goal}");
+			}
+			assert_eq!(challenger.get_work_item(id, key).await.unwrap_err().code(), Some(ErrorCode::NotFound));
+		}
+		challenger.submit_run(&Held::from(&brief), &submit(json!({"approved":true})), &random()).await?;
+	}
 	follows(&o, &root.id).await?;
 	guild.clean().await
 }
@@ -577,63 +630,286 @@ async fn a_failed_repair_keeps_the_outstanding_review_and_excludes_the_judge() -
 	guild.clean().await
 }
 
-async fn building() -> Outcome<(Guild, Office, WorkItem, Party)> {
-	let (guild, o) = with_agents(2, 6).await?;
+async fn part_parent(number: u32) -> Outcome<(Guild, Office, WorkItem, WorkItem)> {
+	let (guild, o) = with_agents(2, 8).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;
 	let root = begin(&o, &cid, &approval, false, true).await?;
-	answer(&o, &root, 1, 4, plan_values()).await?;
-	answer(&o, &root, 2, 1, json!({"approved":true})).await?;
-	let build = step(&o, &root, 3).await?;
-	let judge = Party::Agent(o.agents[3].id.clone());
-	Ok((guild, o, build, judge))
+	if number == 3 {
+		answer(&o, &root, 1, 4, plan_values()).await?;
+		answer(&o, &root, 2, 1, json!({"approved":true})).await?;
+	} else {
+		to_risks(&o, &root).await?;
+	}
+	let parent = step(&o, &root, number).await?;
+	Ok((guild, o, root, parent))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_counts_separate_checks_of_parts_in_both_orders() -> Outcome {
+	let (guild, o, root, order) = part_parent(10).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let part = CreateWorkItem { parent_id: Some(order.id), ..o.task(0) };
+	let part = p.create_work_item(id, &part, &random()).await?;
+	let worker = o.worker(0);
+	worker.submit_run(&take(&worker, &part).await?, &submit(json!({})), &random()).await?;
+	let review =
+		|n| CreateWorkItem { checks_id: Some(part.id.clone()), blocked_by: vec![part.id.clone()], ..o.task(n) };
+	let separate = p.create_work_item(id, &review(6), &random()).await?;
+	let checker = o.worker(6);
+	checker.submit_run(&take(&checker, &separate).await?, &submit(json!({})), &random()).await?;
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	let help = |n| CreateWorkItem { parent_id: Some(judge.id.clone()), ..o.task(n) };
+	let refused = p.create_work_item(id, &help(6), &random()).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	let members = [5, 6].map(|n| Party::Agent(o.agents[n].id.clone()));
+	let team = serde_json::from_value(
+		json!({"name":"Checks","leader":leads(&members[0]),"members":members,"routing":"open"}),
+	)?;
+	let team = p.create_department(id, &team, &random()).await?;
+	let queued = CreateWorkItem { assignee: Some(Assignee::from(team.id)), ..review(5) };
+	let queued = p.create_work_item(id, &queued, &random()).await?;
+	let task = p.create_work_item(id, &help(5), &random()).await?;
+	let helper = o.worker(5);
+	helper.submit_run(&take(&helper, &task).await?, &submit(json!({})), &random()).await?;
+	let refused = helper.claim_work_item(id, &queued.id, &claim(None), &random()).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	checker.submit_run(&take(&checker, &queued).await?, &submit(json!({})), &random()).await?;
+	for n in [3, 5] {
+		let refused = p.create_work_item(id, &review(n), &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_keeps_judging_helpers_apart_from_later_checks() -> Outcome {
+	let (guild, o, root, _) = part_parent(10).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	let part = CreateWorkItem { parent_id: Some(judge.id), ..o.task(5) };
+	let part = p.create_work_item(id, &part, &random()).await?;
+	let helper = o.worker(5);
+	helper.submit_run(&take(&helper, &part).await?, &submit(json!({})), &random()).await?;
+	let review = CreateWorkItem { checks_id: Some(part.id), ..o.task(6) };
+	let review = p.create_work_item(id, &review, &random()).await?;
+	let checker = o.worker(6);
+	checker.submit_run(&take(&checker, &review).await?, &submit(json!({})), &random()).await?;
+	answer(&o, &root, 18, 3, json!({"approved":true,"commit":COMMIT,"findings":"Limited risk"})).await?;
+	answer(&o, &root, 12, 4, json!({"commit":MERGED})).await?;
+	let full = step(&o, &root, 13).await?;
+	for n in [5, 6] {
+		let part = CreateWorkItem { parent_id: Some(full.id.clone()), ..o.task(n) };
+		let refused = p.create_work_item(id, &part, &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_keeps_one_check_on_one_side() -> Outcome {
+	let (guild, o, root, build) = part_parent(3).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	let part = async |n: usize, step: &WorkItem| -> Outcome<WorkItem> {
+		let part = CreateWorkItem { parent_id: Some(step.id.clone()), ..o.task(n) };
+		let part = p.create_work_item(id, &part, &random()).await?;
+		let worker = o.worker(n);
+		worker.submit_run(&take(&worker, &part).await?, &submit(json!({})), &random()).await?;
+		Ok(part)
+	};
+	let members = [5, 6].map(|n| Party::Agent(o.agents[n].id.clone()));
+	let team = serde_json::from_value(
+		json!({"name":"Checks","leader":leads(&members[0]),"members":members,"routing":"open"}),
+	)?;
+	let team = p.create_department(id, &team, &random()).await?;
+	let create = async |above: &WorkItem, checked: &WorkItem| -> Outcome<Option<ErrorCode>> {
+		let task = CreateWorkItem {
+			parent_id: Some(above.id.clone()),
+			checks_id: Some(checked.id.clone()),
+			assignee: Some(Assignee::from(team.id.clone())),
+			..o.task(5)
+		};
+		match p.create_work_item(id, &task, &random()).await {
+			Ok(made) => {
+				let close = Close { outcome: CloseAs::Canceled, reason: "Withdrawn".into() };
+				p.close_work_item(id, &made.id, &close, &random()).await?;
+				Ok(None)
+			}
+			Err(refused) => Ok(refused.code()),
+		}
+	};
+	let refused = Some(ErrorCode::NotIndependent);
+	let built = part(5, &build).await?;
+	answer(&o, &root, 3, 4, built_values()).await?;
+	for (number, command) in [(4, "test"), (5, "prove"), (6, "rules")] {
+		check(&o, &root, number, command, 0, if number == 5 { "Length preserved" } else { "" }).await?;
+	}
+	let read = step(&o, &root, 7).await?;
+	let note = part(6, &read).await?;
+	let mut found = vec![("a builder's part under a reader", create(&read, &built).await?, refused)];
+	found.push(("a reader's part under the same reader", create(&read, &note).await?, None));
+	for (number, worker) in [(7, 1), (8, 2)] {
+		answer(&o, &root, number, worker, json!({"commit":COMMIT,"approved":true,"findings":"Read it"})).await?;
+	}
+	let risk = part(0, &step(&o, &root, 10).await?).await?;
+	check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+	check(&o, &root, 10, "safe", 1, "Risk found").await?;
+	let judge = step(&o, &root, 18).await?;
+	found.push(("a check's part under the judge", create(&judge, &risk).await?, refused));
+	let advice = part(7, &judge).await?;
+	found.push(("the judge's part under the judge", create(&judge, &advice).await?, None));
+	answer(&o, &root, 18, 3, json!({"approved":true,"commit":COMMIT,"findings":"Limited risk"})).await?;
+	answer(&o, &root, 12, 4, json!({"commit":MERGED})).await?;
+	let full = step(&o, &root, 13).await?;
+	found.push(("the judge's part under a later check", create(&full, &advice).await?, refused));
+	found.push(("a check's part under another check", create(&full, &risk).await?, None));
+	for (what, got, wanted) in &found {
+		assert_eq!(got, wanted, "{what}: {found:?}");
+	}
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_when_a_check_part_names_a_worker() -> Outcome {
+	let (guild, o, _, check) = part_parent(10).await?;
+	let part = CreateWorkItem { parent_id: Some(check.id), ..o.task(3) };
+	let refused = o.person.create_work_item(&o.workspace.id, &part, &random()).await;
+	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+	guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_judge_when_a_part_names_a_reviewer() -> Outcome {
-	let (guild, o, build, judge) = building().await?;
-	let worker = o.worker(4);
-	let held = take(&worker, &build).await?;
-	let part =
-		CreateWorkItem { parent_id: Some(build.id), review: ReviewPolicy::Reviewer { reviewer: judge }, ..o.task(5) };
-	let refused = worker.during(&held).create_work_item(&o.workspace.id, &part, &random()).await;
-	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
-	guild.clean().await
+	for (number, worker) in [(3, 4), (10, 0)] {
+		let (guild, o, _, parent) = part_parent(number).await?;
+		let judge = Party::Agent(o.agents[3].id.clone());
+		let worker = o.worker(worker);
+		let held = take(&worker, &parent).await?;
+		let part = CreateWorkItem {
+			parent_id: Some(parent.id),
+			review: ReviewPolicy::Reviewer { reviewer: judge },
+			..o.task(5)
+		};
+		let refused = worker.during(&held).create_work_item(&o.workspace.id, &part, &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+		guild.clean().await?;
+	}
+	Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_judge_when_a_part_changes_reviewer() -> Outcome {
-	let (guild, o, build, judge) = building().await?;
-	let (id, p) = (&o.workspace.id, &o.person);
-	let part = CreateWorkItem { parent_id: Some(build.id), ..o.task(5) };
-	let child = p.create_work_item(id, &part, &random()).await?;
-	let part = CreateWorkItem { parent_id: Some(child.id), ..part };
-	let child = p.create_work_item(id, &part, &random()).await?;
-	let edit = UpdateWorkItem { review: Some(ReviewPolicy::Reviewer { reviewer: judge }), ..Default::default() };
-	let refused = p.update_work_item(id, &child.id, child.revision, &edit, &random()).await;
-	assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
-	guild.clean().await
+	for number in [3, 10] {
+		let (guild, o, _, parent) = part_parent(number).await?;
+		let judge = Party::Agent(o.agents[3].id.clone());
+		let (id, p) = (&o.workspace.id, &o.person);
+		let part = CreateWorkItem { parent_id: Some(parent.id), ..o.task(5) };
+		let child = p.create_work_item(id, &part, &random()).await?;
+		let part = CreateWorkItem { parent_id: Some(child.id), ..part };
+		let child = p.create_work_item(id, &part, &random()).await?;
+		let edit = UpdateWorkItem { review: Some(ReviewPolicy::Reviewer { reviewer: judge }), ..Default::default() };
+		let refused = p.update_work_item(id, &child.id, child.revision, &edit, &random()).await;
+		assert_eq!(refused.unwrap_err().code(), Some(ErrorCode::NotIndependent));
+		guild.clean().await?;
+	}
+	Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn who_may_judge_when_the_service_selects_a_reviewer() -> Outcome {
-	let (guild, o, build, judge) = building().await?;
+	for number in [3, 10] {
+		let (guild, o, _, parent) = part_parent(number).await?;
+		let judge = Party::Agent(o.agents[3].id.clone());
+		let (id, p) = (&o.workspace.id, &o.person);
+		let team =
+			serde_json::from_value(json!({"name":"Review","leader":leads(&judge),"members":[judge],"routing":"open"}))?;
+		let team = p.create_department(id, &team, &random()).await?;
+		let part = CreateWorkItem {
+			parent_id: Some(parent.id),
+			department_id: Some(team.id),
+			review: ReviewPolicy::Leader { role: None },
+			..o.task(5)
+		};
+		let child = p.create_work_item(id, &part, &random()).await?;
+		let helper = o.worker(5);
+		helper.submit_run(&take(&helper, &child).await?, &submit(json!({})), &random()).await?;
+		let query = AskQuery { work_item_id: Some(child.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		assert_eq!(ask.to, Party::Member(o.workspace.escalation_contact.clone()));
+		assert_eq!(ask.pass_reason, Some(PassReason::NotIndependent));
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_judge_counts_check_part_workers_and_reviewers_at_claim() -> Outcome {
+	for reviewed in [false, true] {
+		let (guild, o, root, order) = part_parent(10).await?;
+		let (id, p) = (&o.workspace.id, &o.person);
+		let review = ReviewPolicy::Reviewer { reviewer: Party::Agent(o.agents[6].id.clone()) };
+		let part = CreateWorkItem { parent_id: Some(order.id), review, ..o.task(5) };
+		let part = p.create_work_item(id, &part, &random()).await?;
+		let helper = o.worker(5);
+		let held = take(&helper, &part).await?;
+		helper.submit_run(&held, &submit(json!({})), &random()).await?;
+		let query = AskQuery { work_item_id: Some(part.id), ..Default::default() };
+		let ask = p.list_asks(id, &query).await?.items.remove(0);
+		let answer = Answer::Review { verdict: Verdict::Approve, feedback: String::new() };
+		o.worker(6).answer_ask(id, &ask.id, &AnswerAsk { answer, usage: None }, &random()).await?;
+		check(&o, &root, 19, "keeps_data", 0, "Data kept").await?;
+		check(&o, &root, 10, "safe", 1, "Risk found").await?;
+		let order = step(&o, &root, 18).await?;
+		let judge = Party::Agent(o.agents[3].id.clone());
+		if reviewed {
+			guild.edit("asks", &format!("{id}/{}", ask.id), |doc| doc["ask"]["answered_by"] = json!(judge)).await?;
+		} else {
+			guild.edit("runs", &format!("{id}/{}", held.run_id), |doc| doc["run"]["holder"] = json!(judge)).await?;
+		}
+		assert!(take(&o.worker(3), &order).await.is_err());
+		assert_eq!(p.get_work_item(id, order.id.as_str()).await?.status, Status::Failed);
+		guild.clean().await?;
+	}
+	Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_a_part_reviewer_releases_the_other_review_in_the_same_call() -> Outcome {
+	let (guild, o) = with_agents(2, 8).await?;
+	let (cid, mut approval) = reviewed(&guild, &o).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
-	let team =
-		serde_json::from_value(json!({"name":"Review","leader":leads(&judge),"members":[judge],"routing":"open"}))?;
+	let reviewer = Party::Agent(o.agents[5].id.clone());
+	let team = serde_json::from_value(
+		json!({"name":"Break","leader":leads(&reviewer),"members":[reviewer],"routing":"open"}),
+	)?;
 	let team = p.create_department(id, &team, &random()).await?;
-	let part = CreateWorkItem {
-		parent_id: Some(build.id),
-		department_id: Some(team.id),
-		review: ReviewPolicy::Leader { role: None },
-		..o.task(5)
-	};
-	let child = p.create_work_item(id, &part, &random()).await?;
-	let helper = o.worker(5);
-	helper.submit_run(&take(&helper, &child).await?, &submit(json!({})), &random()).await?;
-	let query = AskQuery { work_item_id: Some(child.id), ..Default::default() };
+	approval.roles.insert("breaker".into(), Assignee::from(team.id));
+	let root = begin(&o, &cid, &approval, false, true).await?;
+	to_reviews(&o, &root).await?;
+	let read = step(&o, &root, 7).await?;
+	let part = CreateWorkItem { parent_id: Some(read.id), review: ReviewPolicy::Reviewer { reviewer }, ..o.task(6) };
+	let part = p.create_work_item(id, &part, &random()).await?;
+	let helper = o.worker(6);
+	let mut part = helper.submit_run(&take(&helper, &part).await?, &submit(json!({})), &random()).await?;
+	let mut holds = vec![step(&o, &root, 8).await?.holds];
+	for n in [7, 5] {
+		let review = ReviewPolicy::Reviewer { reviewer: Party::Agent(o.agents[n].id.clone()) };
+		let edit = UpdateWorkItem { review: Some(review), ..Default::default() };
+		part = p.update_work_item(id, &part.id, part.revision, &edit, &random()).await?;
+		holds.push(step(&o, &root, 8).await?.holds);
+	}
+	let query = AskQuery { work_item_id: Some(part.id), state: Some(AskState::Open), ..Default::default() };
 	let ask = p.list_asks(id, &query).await?.items.remove(0);
-	assert_eq!(ask.to, Party::Member(o.workspace.escalation_contact.clone()));
-	assert_eq!(ask.pass_reason, Some(guild_client::contract::ask::PassReason::NotIndependent));
+	let pass = PassAsk { reason: PassReason::NeedsPerson, note: None, usage: None };
+	o.worker(5).pass_ask(id, &ask.id, ask.revision, &pass, &random()).await?;
+	holds.push(step(&o, &root, 8).await?.holds);
+	assert_eq!(holds, [vec![Hold::Capacity], vec![], vec![Hold::Capacity], vec![]]);
 	guild.clean().await
 }
 

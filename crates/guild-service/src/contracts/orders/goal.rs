@@ -311,8 +311,8 @@ pub(super) fn question(
 		title.push_str(notes.when_clear.unwrap_or("The workflow is waiting for your answer."));
 	}
 	let mut text = super::super::runs::instructions(&title, step.role.as_deref(), outline);
-	if let Some(choice) = super::last_plan(outline, step, rounds) {
-		text.push_str(&format!("\n\nNo new plan is left. Choosing {choice:?} would end the run."));
+	if super::last_plan(outline, step, rounds).is_some() {
+		text.push_str("\n\nYou can no longer ask for another plan. Choose one of the offered answers.");
 	}
 	let by = notes.author.as_ref().map_or_else(String::new, |by| format!(", by {by}"));
 	text.push_str(&format!("\n\nWhat it is about:\nOrder {}, {} ({key}){by}", link.number, link.name));
