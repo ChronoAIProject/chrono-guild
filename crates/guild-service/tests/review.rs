@@ -393,7 +393,11 @@ mod checking_work {
 		let other = owner.put_agent(id, &runtime, "other", &serde_json::from_value(wanted)?).await?;
 		let wanted = json!({"name":"Review", "leader":agent(&office, 1), "routing":"open"});
 		let team = person.create_department(id, &serde_json::from_value(wanted)?, &random()).await?;
-		let participants = vec![Participant::Agent(office.agents[1].id.clone()), Participant::Agent(other.id.clone())];
+		let participants = vec![
+			Participant::Agent(office.agents[1].id.clone()),
+			Participant::Agent(office.agents[3].id.clone()),
+			Participant::Agent(other.id.clone()),
+		];
 		let parent = CreateWorkItem { participants: participants.clone(), ..office.task(2) };
 		let parent = person.create_work_item(id, &parent, &random()).await?;
 		let item = create(&office, person, |task| {
@@ -420,6 +424,7 @@ mod checking_work {
 				(person, 2),
 				(&office.worker(1), usize::from(active)),
 				(&office.worker(2), 2),
+				(&office.worker(3), 2),
 				(&office.runtime.as_runtime(&office.runtime_id), 2),
 				(&owner.as_agent(&other.id), 0),
 			] {

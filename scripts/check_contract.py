@@ -56,14 +56,23 @@ class Contract:
 		}
 
 
+def listed_values(root, node):
+	if len(LISTS & node.keys()) != 1:
+		return []
+	choices = forms(root, node)
+	if any(kind != "value" for kind, _ in choices):
+		return []
+	return [value for _, value in choices]
+
+
 def narrowed(root, node, target, limits):
 	"""The schema behind a reference with the limits that stand beside it. A value has to be allowed by both."""
 	if id(node) not in NARROWED:
 		lists, both = sorted(LISTS & limits.keys()), sorted(limits.keys() & target.keys() - LISTS)
 		if lists and LISTS & target.keys():
-			allowed, values = forms(root, target), limits["enum"] if "enum" in limits else [limits.get("const")]
-			values = [value for value in values if ("value", value) in allowed]
-			if len(lists) > 1 or not values:
+			allowed = set(listed_values(root, target))
+			values = [value for value in listed_values(root, limits) if value in allowed]
+			if not values:
 				both = lists
 			target = {key: value for key, value in target.items() if key not in LISTS}
 			limits = {**{key: value for key, value in limits.items() if key not in LISTS}, "enum": values}

@@ -1,5 +1,6 @@
 """Runs check_contract.py in a repository of its own, on the small contracts in check_contract.json."""
 import copy, json, pathlib, subprocess, sys, tempfile, unittest
+from contextlib import contextmanager
 
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = json.loads((HERE / "check_contract.json").read_text())
@@ -39,6 +40,14 @@ class Contracts(unittest.TestCase):
 		self.git("commit", "-q", "--allow-empty", "-m", "a draft")
 		for tag in tags:
 			self.git("-c", "tag.gpgsign=false", "tag", tag)
+
+	@contextmanager
+	def tagged(self, tag):
+		self.commit(tag)
+		try:
+			yield
+		finally:
+			self.git("tag", "-d", tag)
 
 	def write(self, files):
 		subprocess.run(["rm", "-rf", str(self.root / "spec")], check=True)
@@ -147,13 +156,12 @@ class Contracts(unittest.TestCase):
 				parts = {"Report": report("Order"), "Order": order}
 				released = schemas({name: parts[name] for name in names}), version("1.0.0-draft.11")
 				self.change(*released)
-				self.commit("v1.0.0-draft.11")
-				self.assertEqual(self.check()[0], 0)
-				self.change(*released, schemas({"Copy": order, "Report": report("Copy")}))
-				self.assertEqual(self.check()[0], 0)
-				self.change(*released, schemas({"Copy": order, "Report": report("Copy"), "Order": {"properties": {"item": None}, "required": ["id"]}}))
-				self.assertEqual(self.check()[:2], (1, "Order.item: is gone\n\n"))
-				self.git("tag", "-d", "v1.0.0-draft.11")
+				with self.tagged("v1.0.0-draft.11"):
+					self.assertEqual(self.check()[0], 0)
+					self.change(*released, schemas({"Copy": order, "Report": report("Copy")}))
+					self.assertEqual(self.check()[0], 0)
+					self.change(*released, schemas({"Copy": order, "Report": report("Copy"), "Order": {"properties": {"item": None}, "required": ["id"]}}))
+					self.assertEqual(self.check()[:2], (1, "Order.item: is gone\n\n"))
 
 	def test_limits_beside_a_reference_count(self):
 		parcel = lambda fields: {"spec/openapi.json": {"components": {"schemas": {"Code": {"type": "string", "maxLength": 9}, "Parcel": {"properties": fields}}}}}
@@ -166,6 +174,8 @@ class Contracts(unittest.TestCase):
 			({"state": {"enum": ["packed", "sent"]}}, None),
 			({"state": {"enum": ["packed"]}}, "Parcel.state: `sent` is gone"),
 			({"state": {"const": "sent"}}, "Parcel.state: `packed` is gone"),
+			({"state": {"oneOf": [{"const": "packed"}, {"const": "lost"}]}}, "Parcel.state: `sent` is gone"),
+			({"state": {"anyOf": [{"const": "sent"}, {"const": "lost"}]}}, "Parcel.state: `packed` is gone"),
 			({"code": {"pattern": "^a"}}, "Parcel.code: has another `pattern` now"),
 			({"inside": {"items": {"pattern": "^a"}}}, "Parcel.inside: has another `pattern` now"),
 		]:
@@ -187,11 +197,10 @@ class Contracts(unittest.TestCase):
 			with self.subTest(name):
 				parcel = lambda to: {"spec/openapi.json": {"components": {"schemas": {**both, "Parcel": {"properties": {"state": {**ref(to), "enum": ["packed", "sent"]}}}}}}}
 				self.change(parcel(name), version("1.0.0-draft.11"))
-				self.commit("v1.0.0-draft.11")
-				self.assertEqual(self.check()[0], 0)
-				self.change(parcel("Packed"), version("1.0.0-draft.11"))
-				self.assertEqual(self.check()[:2], (1, "Parcel.state: `sent` is gone\n\n"))
-				self.git("tag", "-d", "v1.0.0-draft.11")
+				with self.tagged("v1.0.0-draft.11"):
+					self.assertEqual(self.check()[0], 0)
+					self.change(parcel("Packed"), version("1.0.0-draft.11"))
+					self.assertEqual(self.check()[:2], (1, "Parcel.state: `sent` is gone\n\n"))
 
 	def test_a_schema_that_it_cannot_read_is_no_pass(self):
 		same = {"type": "object", "properties": {"color": {"const": "red"}}}

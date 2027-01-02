@@ -1,6 +1,6 @@
 # Versioning
 
-The API version is in the path, as `/v1`. The document version, now `1.1.0`, is in `openapi.json`.
+The API version is in the path, as `/v1`. The document version is `info.version` in [openapi.json](openapi.json). On a branch it can be ahead of the [latest release](README.md).
 
 ## What you can rely on
 
@@ -134,5 +134,6 @@ CI also compares the contract with the newest tag, with [`scripts/check_contract
 - Additions pass. What is gone, renamed, narrower or newly required fails. So does an answer that can now be null or leave out a field that was always there, and a new value in a list that is complete.
 - Nothing can allow such a change, also not for what a later version adds. What `1.1.0` brings stays in `1.2.0`.
 - Something new passes only with a higher middle number.
+- When a schema and its `$ref` target both list values, only values on both lists count.
 
 The program does not see whether a text promises something else, for example another default or another order. Before each new version, we also run the conformance checks of the last one against the new Guild.

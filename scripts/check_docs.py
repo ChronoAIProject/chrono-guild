@@ -62,8 +62,7 @@ NEWEST = [
     ("docs/kit.md", r'^guild-client = .* tag = "v([^"]+)"'),
     ("docs/runner.md", r"^tag=v(.+)$"),
     ("docs/status.md", r"^\| \[Specification\].*?`([^`]+)`"),
-    ("spec/README.md", r"^This is version `([^`]+)`"),
-    ("spec/versioning.md", r"^The API version .* now `([^`]+)`"),
+    ("spec/README.md", r"^The latest release is `([^`]+)`"),
 ]
 changes = (ROOT / "CHANGELOG.md").read_text().split("\n## ")[1:]
 version, _, entry = changes[0].partition("\n")
