@@ -16946,6 +16946,13 @@
             "type": "string",
             "description": "The NyxID subject that authenticated. In a workspace, `platform_administrator` stands for the one who\nstopped it, and only `listOperatorAudit` says who that was."
           },
+          "app": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app named by the signed identity. If absent, the app is unknown. This never implies a session."
+          },
           "operation": {
             "type": "string",
             "description": "The operation id in the OpenAPI document."

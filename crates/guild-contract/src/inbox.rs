@@ -121,6 +121,9 @@ pub struct AuditRecord {
 	/// The NyxID subject that authenticated. In a workspace, `platform_administrator` stands for the one who
 	/// stopped it, and only `listOperatorAudit` says who that was.
 	pub subject: String,
+	/// The app named by the signed identity. If absent, the app is unknown. This never implies a session.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub app: Option<String>,
 	/// The operation id in the OpenAPI document.
 	pub operation: String,
 	/// The id of what the call was about. It is empty if there is none, or if the call named a person of whom
