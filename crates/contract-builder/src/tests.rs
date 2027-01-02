@@ -30,9 +30,10 @@ fn syntax_problem(text: &str) -> Problem {
 	p
 }
 
-fn rejected(dir: &TempDir, expected: (&str, u32, u32)) {
+fn rejected(dir: &TempDir, expected: (&str, u32, u32)) -> Problem {
 	let Err(BuildError::Refused(problem)) = build(dir.path()) else { panic!("expected refusal") };
 	assert_eq!((problem.file.as_str(), problem.line, problem.column), expected);
+	problem
 }
 
 #[test]
@@ -68,7 +69,8 @@ fn missing_file() {
 
 #[test]
 fn outline_one_byte_over() {
-	rejected(&source_dir(&" ".repeat(32769), RUST), (source::OUTLINE, 1, 32769));
+	let p = rejected(&source_dir(&" ".repeat(32769), RUST), (source::OUTLINE, 1, 32769));
+	assert!(p.text.contains("32 KiB") && p.text.contains("32769 bytes") && p.text.contains("1 over"), "{p:?}");
 }
 
 #[test]
@@ -77,6 +79,13 @@ fn pair_one_byte_over() {
 	assert!(source::pair(dir.path()).is_ok());
 	fs::write(dir.path().join(PROGRAM), format!("{}x", "é".repeat(32768))).unwrap();
 	rejected(&dir, (PROGRAM, 1, 32769));
+}
+
+#[test]
+fn rust_limit_counts_bytes_even_when_the_pair_fits() {
+	let dir = source_dir(JSON, &"é".repeat(32770));
+	let p = rejected(&dir, (PROGRAM, 1, 32769));
+	assert!(p.text.contains("64 KiB") && p.text.contains("65540 bytes") && p.text.contains("4 over"), "{p:?}");
 }
 
 #[test]
@@ -522,7 +531,7 @@ fn examples_check_state_and_step_limits() {
 	let engine = Engine::new().unwrap();
 	let module = engine.load(&wasm).unwrap();
 	for (from, to, expected) in [
-		(r#""to":2"#, r#""to":3"#, "changed state"),
+		(r#""to":2"#, r#""to":3"#, "from Building to Checking"),
 		(r#""steps":[2]"#, r#""steps":[1]"#, "invalid turn"),
 		(r#""steps":3"#, r#""steps":2"#, "step limit"),
 	] {
@@ -1026,6 +1035,8 @@ fn false_flag_cannot_issue_a_repair_in_building() {
 	);
 	let rust = RUST.replace("step: Step(1), role: Role(1)", "step: if n.values.len() == 1 { if let Val::Flag(false) = n.values[0] { Step(3) } else { Step(1) } } else { Step(1) }, role: Role(1)");
 	let rust = rust.replace("step == Step(1)", "(step == Step(1) || step == Step(3))");
+	let permitted = json.replace(r#""steps":[1]"#, r#""steps":[1,3]"#);
+	built(build(source_dir(&permitted, &rust).path()).unwrap());
 	let dir = source_dir(&json, &rust);
 	let v = build(dir.path()).unwrap().version;
 	assert_eq!(v.state, VersionState::Refused);

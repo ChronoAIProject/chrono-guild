@@ -12,7 +12,7 @@ This version is not out yet. It adds reviewed workflows and review information t
 
 **What you must change**
 
-- **Rust contract fields.** Add `reviewed: None` to existing `Outline` literals and `replaces: None` to `BuiltInContract` literals for a first version. For existing checks, set `report: false` in `StepOutline`, and `report: None` and `reason: None` in `Evidence::Check`. Set `evidence: None` in `ChainEntry` literals. Set `note: None` when you construct `Answer::Question`.
+- **Rust contract fields.** Add `reviewed: None` to existing `Outline` literals. In `BuiltInContract` literals, set `description: None` when there is no description and `replaces: None` for a first version. For existing checks, set `report: false` in `StepOutline`, and `report: None` and `reason: None` in `Evidence::Check`. Set `evidence: None` in `ChainEntry` literals. Set `note: None` when you construct `Answer::Question`.
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust errors.** Add `approvable_on_page: None` to `Problem` literals.
 - **Rust contracts.** Add `reason: None` to `Promise` literals, `ended: None` to `ContractRun` literals and `limit: None` to existing `ContractEnd` literals.
@@ -26,6 +26,8 @@ This version is not out yet. It adds reviewed workflows and review information t
 - **Workflow records.** Guild recognizes versions waiting for a build and reads build records and offers to copy a version. It can [withdraw a builder image](docs/operations.md#withdraw-a-builder-image) without interrupting existing runs. This release does not build or share workflows.
   - **You can go back** to the previous server before later releases write builds or offers. Finish or cancel all runs and turn off `GUILD_CONTRACTS` everywhere first. See the [deployment guide](docs/deployment.md) for the rollback limits.
 - **[Chrono Harness Engineering version 2](docs/contracts/chrono-harness-engineering.md).** Upgrade every server and runner, then enable [`GUILD_REVIEWED_CONTRACTS`](docs/deployment.md) alongside `GUILD_CONTRACTS`. Publish `chrono-harness-engineering-v2` on the existing contract and approve the new version. Runs in progress keep their version. The catalog links both keys with the optional `replaces` field.
+- **Choose a workflow.** [`listBuiltInContracts`](spec/contracts.md#choose-a-version) can return a short `description` for each version. Older servers omit it.
+- **Check a workflow.** Size refusals report the byte count and how far it exceeds the limit. The builder names both states when an example takes a transition the outline omits.
 - **Reviewed plans.** Contract authors can set `reviewed` on an [outline](spec/contracts.md) to require a plan review and separate groups of checks and reviews. The two change reviewers must differ. A retryable failure on a check or review gets at most one retry. Guild then asks the originator or delivers a failure if agents decide. Omit the field for existing contracts.
 - **See why a workflow needs your answer.** Decision questions name failed steps and negative checks and reviews just below the title. The detailed findings put these results first, as do the briefings for repairs and the judge. Stored questions and run history stay the same.
 - **Check reports.** Set `report` to true on a check to require a nonblank command report as well as a successful exit. The runner advertises `check_reports` and passes an empty file in `CHECK_REPORT_FILE`. Guild shows the report even on a failed check.

@@ -31,19 +31,19 @@ pub fn digest(bytes: &[u8]) -> String {
 
 fn read(dir: &Path, file: &str, limit: usize) -> BuildResult<String> {
 	let mut bytes = Vec::new();
-	File::open(dir.join(file))?.take((limit + 1) as u64).read_to_end(&mut bytes)?;
-	let at = |offset, text| {
+	let input = File::open(dir.join(file))?;
+	(&input).take((limit + 1) as u64).read_to_end(&mut bytes)?;
+	let at = |offset, text: &str| {
 		let prefix = String::from_utf8_lossy(&bytes[..offset]);
 		let mut lines = prefix.split('\n');
 		let column = lines.next_back().unwrap().chars().count() + 1;
 		problem(file, lines.count() + 1, column, text)
 	};
 	if bytes.len() > limit {
-		return Err(at(
-			limit,
-			if file == OUTLINE { "outline.json exceeds 32 KiB" } else { "contract.rs exceeds 64 KiB" },
-		)
-		.into());
+		let size = input.metadata()?.len().max(bytes.len() as u64);
+		let over = size - limit as u64;
+		let message = format!("{file} is {size} bytes, {over} over the {} KiB limit.", limit / 1024);
+		return Err(at(limit, &message).into());
 	}
 	let text = std::str::from_utf8(&bytes).map_err(|e| at(e.valid_up_to(), "expected UTF-8"))?;
 	// Python's proof inventory and Rust disagree about where a line comment ends at a bare CR.

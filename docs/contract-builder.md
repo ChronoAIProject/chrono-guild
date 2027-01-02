@@ -123,7 +123,8 @@ Local records use version 1 and the system actor.
 ## Write the two files
 
 Use exactly two regular UTF-8 files. The [outline](../contracts/builder/tests/small/outline.json)
-takes at most 32 KiB and the pair at most 96 KiB. Use the field names of
+can take up to 32 KiB. Guild accepts up to 96 KiB for the pair, but the builder
+cannot build a Rust file larger than 64 KiB. Use the field names of
 [Outline](../crates/guild-contract/src/contracts.rs) at every depth. The builder refuses unknown fields.
 Only work steps can have `gives`, up to 30 outputs. A step can declare at most one
 `commit` output, even if it is optional. Checks use that commit to identify the result.
@@ -473,9 +474,10 @@ publication and build times, then compares the module and the whole record byte 
    For example, run `scripts/build-builtin.sh write-a-text`. Include the generated
    [contract.wasm](../contracts/built-in/write-a-text/contract.wasm) and
    [version.json](../contracts/built-in/write-a-text/version.json) beside the sources.
-   Keep only these four files. If this key follows another one, set its
-   `replaces` entry in the [catalog build script](../crates/guild-service/build.rs).
-   The earlier key must still exist.
+   Keep only these four files. Describe the workflow in one or two sentences in the
+   [catalog build script](../crates/guild-service/build.rs). If this key follows another one,
+   set `replaces` to the earlier key and keep its folder. Add the new key to the
+   [catalog test](../crates/guild-service/tests/contracts.rs).
 4. Follow [write_a_text.rs](../crates/contract-builder/tests/write_a_text.rs).
    Run the module in the engine, validate answers and turns, check state payloads,
    and cover success, failure and limits. Add one change that breaks each proof.

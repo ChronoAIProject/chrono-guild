@@ -12,7 +12,7 @@ use guild_contract_kit::{
 use program_engine::{Engine, Export, Limits, Module};
 use serde_json::{Value, json};
 
-use crate::{BuildError, BuildResult, Result, engine_error, outline, problem, source::PROGRAM};
+use crate::{BuildError, BuildResult, Result, engine_error, excerpt, outline, problem, source::PROGRAM};
 
 pub(super) const CALL_LIMITS: Limits = Limits { fuel: guild_contract_kit::FUEL_PER_CALL, ..Limits::CONTRACT };
 
@@ -263,7 +263,10 @@ impl Script<'_> {
 				&& old.number != phase.number
 				&& !old.next.iter().any(|f| f.to == phase.number)
 			{
-				return Err(problem(PROGRAM, 1, 1, "example changed state outside the outline").into());
+				let from = excerpt(&old.name);
+				let to = excerpt(&phase.name);
+				let message = format!("example changed state from {from} to {to} outside the outline");
+				return Err(problem(PROGRAM, 1, 1, message).into());
 			}
 			previous = Some(phase);
 			let count = orders.len() as u32;

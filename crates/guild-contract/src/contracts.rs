@@ -47,6 +47,9 @@ pub struct Contract {
 pub struct BuiltInContract {
 	pub key: String,
 	pub name: String,
+	/// What this version of the workflow does.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
 	/// Key of the preceding built-in version of this workflow.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub replaces: Option<String>,
