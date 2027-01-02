@@ -544,6 +544,7 @@ async fn run(
 		body,
 		caller,
 		asked_name: Default::default(),
+		log_runtime_refusal: std::sync::Once::new(),
 		session,
 		profile,
 		received,
@@ -829,7 +830,7 @@ async fn attempt(
 			cx.commit().await?;
 			Ok(reply)
 		}
-		Err(Fault::Refused(refusal)) if stays(refusal.code) && !cx.held_back() => {
+		Err(Fault::Refused(refusal)) if stays(&cx, refusal.code) => {
 			drop(cx);
 			// What follows touches nothing that others write.
 			*turn = None;
@@ -854,8 +855,11 @@ async fn attempt(
 
 /// Whether a repeat gets this refusal again. One about the sign-in says nothing about the request, so whoever signs
 /// in anew can send it again with the same key.
-fn stays(code: ErrorCode) -> bool {
-	code.status() < 429 && !matches!(code, ErrorCode::Unauthenticated | ErrorCode::PersonRequired)
+fn stays(cx: &Cx<'_>, code: ErrorCode) -> bool {
+	code.status() < 429
+		&& !matches!(code, ErrorCode::Unauthenticated | ErrorCode::PersonRequired)
+		&& !cx.runtime_app_refused
+		&& (code == ErrorCode::NotFound || !cx.held_back())
 }
 
 async fn remember(
@@ -1056,7 +1060,7 @@ async fn has_a_place(cx: &mut Cx<'_>) -> Result<bool, Fault> {
 			Some(doc) => doc.agent.runtime_id.to_string(),
 			None => id,
 		};
-		if cx.tx.get::<ConnectionDoc>(&within(workspace, &runtime)).await?.is_some()
+		if cx.tx.get::<ConnectionDoc>(&within(workspace, &runtime)).await?.is_some_and(|doc| doc.connected)
 			&& cx.tx.get::<RuntimeDoc>(&runtime).await?.is_some_and(|doc| doc.belongs_to(subject))
 		{
 			return Ok(true);

@@ -1116,6 +1116,43 @@ pub fn client(url: &str, token: &str) -> Client {
 	Client::new(reqwest::Client::new(), url, Some(Credential::Bearer(token.into())))
 }
 
+pub async fn personal_runtime(person: &Client) -> Outcome<Connection> {
+	let workspace = json!({ "owner": { "type": "person", "id": "alice" }, "name": "Home", "key_prefix": "HOME" });
+	let id = person.create_workspace(&serde_json::from_value(workspace)?, &random()).await?.id;
+	let wanted = CreateRuntime {
+		name: "Laptop".into(),
+		principal: None,
+		visibility: None,
+		delivery: Delivery::Stream,
+		external_id: None,
+	};
+	let runtime = person.create_runtime(&wanted, &random()).await?.runtime;
+	let scopes = PutConnection::new(vec![Scope::AgentsManage, Scope::WorkPerform, Scope::WorkCreate]);
+	Ok(person.put_connection(&id, &runtime.id, &scopes).await?)
+}
+
+pub fn personal_agent() -> PutAgent {
+	serde_json::from_value(json!({ "name": "Helper", "owner": { "type": "person", "id": "alice" } })).unwrap()
+}
+
+pub async fn run_agents(caller: &Client, connection: &Connection) -> Outcome {
+	let (id, runtime) = (&connection.workspace_id, &connection.runtime_id);
+	let agent = caller.put_agent(id, runtime, "worker", &personal_agent()).await?;
+	caller.as_runtime(runtime).get_workspace(id).await?;
+	caller.as_agent(&agent.id).get_workspace(id).await?;
+	let seek = SeekConnection { acknowledged: connection.acknowledged };
+	caller.seek_connection(id, runtime, &seek, &random()).await?;
+	caller.resume_connection(id, runtime, &random()).await?;
+	let mut stream = caller.stream_runtime_events(runtime).await?;
+	let stream_id = stream.stream_id().ok_or("no stream id")?.clone();
+	caller.confirm_stream(runtime, &stream_id).await?;
+	let event = next(&mut stream, 10).await?.ok_or("the stream ended")?;
+	let ack = Acknowledge { workspace_id: id.clone(), through: event.sequence, stream_id };
+	caller.acknowledge_events(runtime, &ack).await?;
+	caller.archive_agent(id, runtime, "worker").await?;
+	Ok(())
+}
+
 impl Office {
 	/// Bob becomes the escalation contact. A question that Alice asks can then go to a person.
 	pub async fn other_contact(&self) -> Outcome<Party> {

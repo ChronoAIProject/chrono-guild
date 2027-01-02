@@ -30,6 +30,7 @@ from_version
 github_issue
 give_work
 guild_identity_events_ignored_total
+identity_include_client
 identity_include_principal
 in_progress
 introspection_client_ids

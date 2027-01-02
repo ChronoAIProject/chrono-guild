@@ -43,8 +43,7 @@ impl Cx<'_> {
 		Ok(())
 	}
 
-	/// Whether the request is about a stopped workspace that does not allow it. Then its refusal must not be
-	/// remembered, because the same request works after the undo.
+	/// Whether the request is about a stopped workspace that does not allow it.
 	pub fn held_back(&self) -> bool {
 		self.has_workspace() && self.is_stopped() && !self.call().operation.works_while_stopped()
 	}

@@ -18,6 +18,7 @@ This version is not out yet. It adds reviewed workflows and review information t
 - **Rust contracts.** Add `reason: None` to `Promise` literals, `ended: None` to `ContractRun` literals and `limit: None` to existing `ContractEnd` literals.
 - **Rust audit records.** Add `app: None` to existing `AuditRecord` literals
 - **Rust clients that send guidance.** `Client::send_guidance` now returns `SentGuidance`. Read the message from `.guidance` and the optional `GuidanceEffect` from `.effect`
+- **Operators.** List the apps that may act as runtimes through the proxy in [`GUILD_NYXID_RUNTIME_APPS`](docs/deployment.md#choose-which-apps-may-run-agents) on every Guild replica. The list starts empty. Upgrade every identity provider server to a version that supports `identity_include_client`, then turn it on for Guild's service with `identity_include_principal`. An unlisted product then stops acting as a runtime.
 
 **New**
 
@@ -47,6 +48,8 @@ The [runner](docs/runner.md) no longer leaves an offer for minutes when its agen
 
 **Fixed**
 
+- **Delivery.** `seekConnection` and `resumeConnection` return `not_found` when the runtime is not connected.
+- **[Audit](spec/security.md#audit).** A disconnected runtime's principal leaves no workspace audit entry unless they are or were a member.
 - **[Contract history](spec/contracts.md#check-the-history).** `verifyContractRun` checks the end of a run more strictly. Valid histories still verify, including those from `1.1.0`.
 - **Repeating `give_work` after a lost or unreadable answer.** A repeat in the same run reuses the key even if the fields change order. The runner keeps the key only in memory. The key is lost on restart even if the session continues.
 - **[Workflow orders](spec/contracts.md#run-the-work).** The approved outline sets the order limit. Workspace and department `max_children` limits still apply to workers' parts. If the workspace or the run's department sets `max_descendants` below the outline's order limit, `startContract` refuses the run before it creates any work.
