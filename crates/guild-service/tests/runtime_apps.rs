@@ -121,6 +121,47 @@ async fn an_agent_key_never_acts_as_its_owners_runtime() -> Outcome {
 		refused(caller.resume_connection(id, runtime, &random()).await, no);
 		refused(caller.stream_runtime_events(runtime).await, no);
 	}
+
+	let unknown = new_id(jiff::Timestamp::now());
+	let missing = problem(setup.person.resume_connection(&unknown, runtime, &random()).await);
+	assert_eq!(missing.code, ErrorCode::NotFound);
+	let (token, key) = setup.nyxid.agent_key("bob");
+	let assertion = setup.signed(0, &NyxId::key_claims(&key, "bob"), None)?;
+	for caller in [client(&setup.guild.url, &token), assertion] {
+		for workspace in [&unknown, id] {
+			let (seek_key, resume_key) = (random(), random());
+			for _ in 0..2 {
+				assert_eq!(problem(caller.seek_connection(workspace, runtime, &seek, &seek_key).await), missing);
+				assert_eq!(problem(caller.resume_connection(workspace, runtime, &resume_key).await), missing);
+			}
+		}
+	}
+	setup.guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acting_as_takes_an_agent_or_runtime_id() -> Outcome {
+	let setup = Setup::new().await?;
+	let (id, runtime) = (&setup.connection.workspace_id, &setup.connection.runtime_id);
+	let mut headers = reqwest::header::HeaderMap::new();
+	headers.insert("acting-as", "nobody".parse()?);
+	let http = reqwest::Client::builder().default_headers(headers).build()?;
+	let caller = Client::new(http, &setup.guild.url, Some(Credential::Bearer(setup.nyxid.person("bob"))));
+	let principal = caller.with(Credential::Bearer(setup.nyxid.person("alice")));
+	let seek = SeekConnection { acknowledged: setup.connection.acknowledged };
+	let project = serde_json::from_value(json!({ "name": "Launch" }))?;
+	let invalid = problem(caller.get_workspace(id).await);
+	assert_eq!((invalid.status, invalid.code), (400, ErrorCode::InvalidRequest));
+	let unknown = new_id(jiff::Timestamp::now());
+	for workspace in [id, &unknown] {
+		assert_eq!(problem(caller.get_workspace(workspace).await), invalid);
+		assert_eq!(problem(caller.create_project(workspace, &project, &random()).await), invalid);
+		assert_eq!(problem(caller.seek_connection(workspace, runtime, &seek, &random()).await), invalid);
+		assert_eq!(problem(caller.resume_connection(workspace, runtime, &random()).await), invalid);
+	}
+	assert_eq!(problem(principal.seek_connection(id, runtime, &seek, &random()).await), invalid);
+	assert_eq!(problem(principal.resume_connection(id, runtime, &random()).await), invalid);
+	principal.put_agent(id, runtime, "worker", &personal_agent()).await?;
 	setup.guild.clean().await
 }
 
