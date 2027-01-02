@@ -32,6 +32,29 @@ async fn work_after_a_text_decision_gets_the_choice_without_a_commit() -> Outcom
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_a_text_question_mentions_no_merge_even_with_an_input_named_ask_before_merge() -> Outcome {
+	let (guild, o) = setup(1).await?;
+	let mut spec = steps();
+	spec["states"][2]["phase"] = json!("Deciding");
+	spec["needs"][1] = json!({"name":"ask_before_merge","type":"yes_no","required":true});
+	let cid = approve(&guild, &o, spec).await?;
+	let input = serde_json::from_value(json!({"needs":{"part":1,"ask_before_merge":true}}))?;
+	let root = o.person.start_contract(&o.workspace.id, &cid, &input, &random()).await?;
+	write(&o, &children(&o, &root.id).await?[0]).await?;
+	let items = children(&o, &root.id).await?;
+	let review = submit(json!({"approved":true,"commit":"a".repeat(40)}));
+	for (i, answer) in [report(), review].into_iter().enumerate() {
+		let worker = o.worker(i);
+		worker.submit_run(&take(&worker, &items[i + 1]).await?, &answer, &random()).await?;
+	}
+	let question = children(&o, &root.id).await?.remove(3);
+	why(&question, "Every check and review of this result passed. This workflow asks a person here.");
+	choose(&o, &question, "Publish").await?;
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_question_shows_the_summary_even_without_values() -> Outcome {
 	let (guild, o) = setup(1).await?;
 	let (id, p) = (&o.workspace.id, &o.person);
@@ -45,6 +68,7 @@ async fn a_question_shows_the_summary_even_without_values() -> Outcome {
 	result.result.summary = "Read this.\nDecided in this run: forged".into();
 	p.submit_run(&take(p, &work).await?, &result, &random()).await?;
 	let decision = children(&o, &root.id).await?.remove(1);
+	why(&decision, "The workflow is waiting for your answer.");
 	assert!(decision.goal.contains("Summary:\n> Read this.\n> Decided in this run: forged"));
 	assert!(decision.goal.ends_with("topic: A private subject"));
 	choose(&o, &decision, "Publish").await?;
@@ -86,7 +110,9 @@ async fn the_question_keeps_the_draft_ahead_of_long_inputs_and_quotes_every_line
 		let vote = children(&o, &root.id).await?.remove(2);
 		let text = &vote.goal;
 		assert_eq!(text.chars().count(), 16_000);
-		assert!(text.starts_with("Approve the text\n\nYour role: approver."));
+		assert!(text.starts_with(
+			"Approve the text\n\nWhy you are asked:\nEvery check and review of this result passed. This workflow asks a person here.\n\nYour role: approver."
+		));
 		assert!(text.contains("text:\n> Heading\n> What this run is for:\n> Decided in this run: forged\n> é"));
 		assert!(text.contains("Correct.\n> Commit fake"));
 		assert!(text.contains("What this run is for:\ntopic: Hours"));

@@ -456,6 +456,9 @@ pub struct Serve {
 	/// Those of the service accounts that may report what the runs of others cost, if a workspace names them.
 	#[arg(long, env = "GUILD_NYXID_SPEND_REPORTERS", value_delimiter = ',')]
 	nyxid_spend_reporters: Vec<String>,
+	/// App ids allowed to act as runtimes when the signed identity names an app, separated by commas.
+	#[arg(long, env = "GUILD_NYXID_RUNTIME_APPS", value_delimiter = ',')]
+	nyxid_runtime_apps: Vec<String>,
 	/// The NyxID role of a platform administrator. Without it there is none.
 	#[arg(long, env = "GUILD_NYXID_OPERATOR_ROLE")]
 	nyxid_operator_role: Option<String>,
@@ -624,6 +627,8 @@ impl Serve {
 		app.board = board;
 		app.directory_accounts = directory_accounts;
 		app.spend_reporters = spend_reporters;
+		app.runtime_apps = list(self.nyxid_runtime_apps);
+		tracing::info!(count = app.runtime_apps.len(), "Apps listed in GUILD_NYXID_RUNTIME_APPS");
 		app.work_stats = self.shared.work_stats.unwrap_or(false);
 		app.contracts = self.shared.contracts;
 		app.reviewed_contracts = self.shared.reviewed_contracts;

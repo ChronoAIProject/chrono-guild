@@ -217,7 +217,9 @@ async fn disabling_reviewed_contracts_blocks_new_runs_but_keeps_claims_and_answe
 	let run = Run { o: &o, root: root.id };
 	let challenge = run.plan().await?;
 	run.send(&challenge, submit(json!({"approved":true}))).await?;
-	choose(&o, &run.open([17]).await?[0], "Stop").await?;
+	let [question] = run.open([17]).await?;
+	why(&question, "The plan is waiting for your answer.");
+	choose(&o, &question, "Stop").await?;
 	assert_eq!(off.get_contract_run(id, &run.root).await?.state, ContractRunState::Stopped);
 	run.open([]).await?;
 	follows(&o, &run.root).await?;
@@ -600,7 +602,9 @@ async fn four_agents_and_a_person_finish_with_and_without_a_vote() -> Outcome {
 					assert_eq!(other.submit_run(&held, &answer, &key).await?, saved);
 				}
 				if vote {
-					choose(&o, &run.open([11]).await?[0], "Yes").await?;
+					let [question] = run.open([11]).await?;
+					why(&question, "Every check and review that ran passed, and this run asks before every merge.");
+					choose(&o, &question, "Yes").await?;
 				} else {
 					let [safe, data] = run.open([10, 19]).await?;
 					if show {
@@ -880,6 +884,8 @@ async fn a_third_refusal_of_the_plan_stops_before_the_build() -> Outcome {
 	run.stop().await?;
 	let all = children(&o, &run.root).await?;
 	assert_eq!(all.iter().map(step).collect::<Vec<_>>(), [1, 2, 1, 2, 1, 2, 16]);
+	why(&all[6], &format!("- Challenge the plan ({}) requested changes.", all[5].key));
+	assert_eq!(all[6].goal.matches("Try an empty list").count(), 1);
 	guild.clean().await
 }
 
@@ -934,13 +940,16 @@ async fn an_approver_can_read_the_change_and_request_a_repair() -> Outcome {
 	let run = Run::start(&o, &cid, true).await?;
 	run.green(&run.proposed(&"a".repeat(40)).await?).await?;
 	let [reader, breaker] = run.open([7, 8]).await?;
-	run.send(&reader, verdict(&reader, false)).await?;
-	run.open([8]).await?;
 	run.green(&[breaker]).await?;
+	run.open([7]).await?;
+	run.send(&reader, verdict(&reader, false)).await?;
 	let [repair] = run.open([9]).await?;
 	let worker = o.worker(0);
 	let brief = worker.claim_work_item(&o.workspace.id, &repair.id, &claim(None), &random()).await?;
-	assert!(brief.work_item.goal.contains("Finding 7"), "{}", brief.work_item.goal);
+	let goal = &brief.work_item.goal;
+	assert!(goal.contains("Finding 7"), "{goal}");
+	assert!(!goal.contains("Why you are asked"));
+	assert!(goal.lines().find(|line| line.starts_with("- ")).unwrap().contains(&reader.key), "{goal}");
 	let fixed = "b".repeat(40);
 	worker.submit_run(&Held::from(&brief), &build_result(&fixed), &random()).await?;
 	run.reviewed(&run.open([4, 5, 6]).await?).await?;
@@ -1032,16 +1041,49 @@ async fn a_failure_in_any_position_outweighs_a_red_sibling_in_either_order() -> 
 				failed(&o, &failure).await?;
 			}
 			run.stop().await?;
-			assert!(!children(&o, &run.root).await?.iter().any(|item| step(item) == 9));
+			let items = children(&o, &run.root).await?;
+			assert!(!items.iter().any(|item| step(item) == 9));
+			let question = &items.last().unwrap().goal;
+			let (opening, details) = question.split_once("What was found about it:").unwrap();
+			let keys = if failure_first { [&failure.key, &red.key] } else { [&red.key, &failure.key] };
+			for part in [opening, details] {
+				let mut lines = part.lines().filter(|line| line.starts_with("- "));
+				for key in keys {
+					assert!(lines.next().unwrap().contains(key), "{part}");
+				}
+			}
 		}
 	}
 	guild.clean().await
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_merge_question_leads_with_the_failed_data_check_and_quotes_its_report_once() -> Outcome {
+	let (guild, o, cid) = ready().await?;
+	let run = Run::with_options(&o, &cid, false, false, true).await?;
+	run.reviewed(&run.proposed(&"a".repeat(40)).await?).await?;
+	let [safe, data] = run.open([10, 19]).await?;
+	run.green(&[safe]).await?;
+	let mut result = verdict(&data, false);
+	let values = &mut result.result.output.as_mut().unwrap()["values"];
+	values["exit_code"] = json!(4);
+	values["report"] = json!("Deletion possible.\nThe last entry could be lost.");
+	run.send(&data, result).await?;
+	let [question] = run.open([11]).await?;
+	why(&question, &format!("- Rule out data deletion on this commit ({}) did not pass. Exit code 4.", data.key));
+	let (_, details) = question.goal.split_once("What was found about it:\n").unwrap();
+	assert!(details.starts_with(&format!("- Rule out data deletion on this commit ({}), by ", data.key)));
+	assert!(details.contains("Report:\n> Deletion possible.\n> The last entry could be lost.\n- Run tests"));
+	assert_eq!(question.goal.matches("Deletion possible.").count(), 1);
+	choose(&o, &question, "No").await?;
+	follows(&o, &run.root).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn safety_needs_a_decision_for_exactly_this_commit() -> Outcome {
 	let (guild, o, cid) = ready().await?;
-	for failure in [true, false] {
+	for failure in [false, true] {
 		for yes in [true, false] {
 			let run = Run::start(&o, &cid, false).await?;
 			let commit = "a".repeat(40);
@@ -1055,6 +1097,8 @@ async fn safety_needs_a_decision_for_exactly_this_commit() -> Outcome {
 			}
 			let [vote] = run.open([11]).await?;
 			assert!(vote.goal.contains(&commit));
+			let result = if failure { "could not run." } else { "did not pass. Exit code 1." };
+			why(&vote, &format!("- Check the risks of merging this commit ({}) {result}", safe.key));
 			choose(&o, &vote, if yes { "Yes" } else { "No" }).await?;
 			if yes {
 				let merged = "b".repeat(40);

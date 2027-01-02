@@ -71,7 +71,7 @@ impl Cx<'_> {
 
 	/// The caller's own record, if they name themselves. This asks NyxID for no role.
 	async fn own_record(&mut self, subject: &str) -> Result<Option<MemberDoc>, Fault> {
-		if self.call().caller.subject != subject || self.header("acting-as").is_some() {
+		if self.call().caller.subject != subject || self.call().headers.contains_key("acting-as") {
 			return Ok(None);
 		}
 		self.load_workspace(self.segment("workspace_id")).await?;
@@ -1262,16 +1262,23 @@ pub async fn disconnect(cx: &mut Cx<'_>, runtime_id: &RuntimeId) -> Result<(), F
 
 /// The connection in the path, for the runtime's own principal or a signed-in admin.
 pub async fn managed_connection(cx: &mut Cx<'_>) -> Result<ConnectionDoc, Fault> {
+	cx.acting_as()?;
 	cx.load_workspace(cx.segment("workspace_id")).await?;
 	let runtime_id: RuntimeId = cx.path_id("runtime_id")?;
-	if cx.own_runtime(&runtime_id).await.is_err() {
-		cx.enter_as(Role::Admin).await?;
-		cx.need_person()?;
-	} else {
-		cx.actor = Actor::Runtime(runtime_id.clone());
-	}
+	let own = cx.own_runtime(&runtime_id).await.is_ok();
 	let doc: Option<ConnectionDoc> = cx.tx.get(&within(&cx.workspace_id(), &runtime_id)).await?;
-	doc.filter(|d| d.connected).ok_or_else(not_found)
+	let doc = doc.filter(|d| d.connected).ok_or_else(not_found)?;
+	if own {
+		cx.actor = Actor::Runtime(runtime_id);
+	} else {
+		cx.enter_as(Role::Admin).await.map_err(|fault| match fault {
+			Fault::Refused(refusal) if refusal.code == ErrorCode::Unauthenticated => not_found(),
+			other => other,
+		})?;
+		cx.need_person()?;
+		cx.runtime_app_refused = false;
+	}
+	Ok(doc)
 }
 
 pub async fn seek_connection(cx: &mut Cx<'_>) -> Result<Reply, Fault> {

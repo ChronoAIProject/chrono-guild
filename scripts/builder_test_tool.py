@@ -25,6 +25,11 @@ def denied(operation, expected):
 def check_isolation():
     assert "BUILDER_KEY" not in os.environ
     denied(lambda: open("/builder", "ab"), {errno.EACCES})
+    for name in ("kit.vir", "libworkflow_kit.rlib", "wasm/libworkflow_kit.rlib"):
+        path = Path("/opt/workflow-kit") / name
+        assert path.is_file()
+        denied(lambda: path.open("ab"), {errno.EACCES})
+    assert not any(Path(name).exists() for name in ("kit.rs", "state.rs", "wire.rs"))
     for pid in (1, os.getppid()):
         for name in ("environ", "mem"):
             denied(lambda: open(f"/proc/{pid}/{name}", "rb"), {errno.EACCES, errno.EPERM})

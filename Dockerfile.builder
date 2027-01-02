@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,id=cl
     cargo build --release --locked -p closed-builder && cp target/release/closed-builder /builder && \
     python3 scripts/licenses.py closed-builder "$(rustc -vV | sed -n 's/^host: //p')" >/licenses/program.txt && \
     cp "$(rustc --print sysroot)"/share/doc/rust/COPYRIGHT*.html /licenses && chmod 644 /licenses/*
+RUN /builder prepare-kit
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 LABEL org.opencontainers.image.title="Chrono Guild Builder" \
@@ -28,6 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 libstdc
 COPY --from=tools /usr/local/cargo/bin/rustup /usr/local/cargo/bin/rustup
 COPY --from=tools /usr/local/rustup /usr/local/rustup
 COPY --from=tools /opt/verus /opt/verus
+COPY --from=tools /opt/workflow-kit /opt/workflow-kit
 RUN chmod -R go-w /usr/local /opt && chmod 755 /var/tmp /run/lock
 COPY LICENSE /LICENSE
 COPY --from=tools /licenses /licenses

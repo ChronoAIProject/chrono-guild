@@ -57,6 +57,11 @@ pub enum Who {
 	Runtime(Box<Connection>),
 }
 
+pub(crate) enum ActingAs {
+	Runtime(RuntimeId),
+	Agent(AgentId),
+}
+
 /// An older version stored a workspace of an organization without the field. That means `invite_only`.
 fn complete(mut doc: WorkspaceDoc) -> WorkspaceDoc {
 	if matches!(doc.workspace.owner, Owner::Organization(_)) {
@@ -113,6 +118,7 @@ pub struct Call {
 	pub caller: Caller,
 	/// What NyxID calls the caller, if it had to be asked for that alone.
 	pub asked_name: std::sync::OnceLock<Option<Named>>,
+	pub log_runtime_refusal: std::sync::Once,
 	/// The session of the web board that signed the caller in.
 	pub session: Option<crate::board::SignedIn>,
 	/// Only for the operation that shows it.
@@ -177,6 +183,7 @@ pub struct Cx<'a> {
 	/// Whether NyxID can be asked about someone whom Guild chooses by itself. Whoever sets this runs the transaction
 	/// again after a [`Fault::Wish`], and without it if there was no answer.
 	pub(crate) asks: bool,
+	pub(crate) runtime_app_refused: bool,
 	/// What it says about an owner who was named with an erasure.
 	pub(crate) owner_change: Option<OwnerChange>,
 	/// Why a workspace was stopped, as it says too.
@@ -259,6 +266,7 @@ impl<'a> Cx<'a> {
 			changed_fields: vec![],
 			moved: None,
 			asks: false,
+			runtime_app_refused: false,
 			owner_change: None,
 			reason: None,
 		})
@@ -466,15 +474,28 @@ impl<'a> Cx<'a> {
 		Err(refuse(ErrorCode::Forbidden, "The connection needs the scope `work_perform` or `workspace_read`."))
 	}
 
+	pub(crate) fn acting_as(&self) -> Result<Option<ActingAs>, Fault> {
+		let Some(value) = self.call().headers.get("acting-as") else { return Ok(None) };
+		let invalid = || Fault::field("Acting-As", "is not an agent or runtime id");
+		let id = value.to_str().map_err(|_| invalid())?;
+		if let Ok(runtime) = RuntimeId::try_from(id.to_owned()) {
+			return Ok(Some(ActingAs::Runtime(runtime)));
+		}
+		let agent = AgentId::try_from(id.to_owned()).map_err(|_| invalid())?;
+		Ok(Some(ActingAs::Agent(agent)))
+	}
+
 	async fn come_in(&mut self) -> Result<Who, Fault> {
 		if let Some(key) = &self.call().caller.agent_key {
 			let who = self.by_key(key).await?;
 			self.actor = who.actor();
 			return Ok(who);
 		}
-		let unnamed = self.header("acting-as").is_none() && !self.call().caller.person_present;
+		let acting_as = self.acting_as()?;
+		let unnamed =
+			acting_as.is_none() && !self.call().caller.person_present && !self.call().path.contains_key("runtime_id");
 		let who = match self.load_workspace(self.segment("workspace_id")).await {
-			Ok(()) => self.who().await,
+			Ok(()) => self.who(acting_as).await,
 			Err(fault) => Err(fault),
 		};
 		let who = who.map_err(|fault| if unnamed { fault.of_unnamed() } else { fault })?;
@@ -482,10 +503,10 @@ impl<'a> Cx<'a> {
 		Ok(who)
 	}
 
-	async fn who(&mut self) -> Result<Who, Fault> {
+	async fn who(&mut self, acting_as: Option<ActingAs>) -> Result<Who, Fault> {
 		let workspace = self.workspace_id();
-		let subject = &self.call().caller.subject;
-		let Some(acting_as) = self.header("acting-as") else {
+		let Some(acting_as) = acting_as else {
+			let subject = &self.call().caller.subject;
 			let member: Option<MemberDoc> = self.tx.get(&within(&workspace, subject)).await?;
 			let member = match member {
 				Some(doc) => match self.here(&self.workspace().workspace.owner, doc.member.clone())? {
@@ -496,14 +517,14 @@ impl<'a> Cx<'a> {
 			};
 			return member.map(Who::Member).ok_or_else(not_found);
 		};
-		if let Ok(id) = RuntimeId::try_from(acting_as.to_owned()) {
-			return Ok(Who::Runtime(Box::new(self.connection_of_caller(&id).await?)));
+		match acting_as {
+			ActingAs::Runtime(id) => Ok(Who::Runtime(Box::new(self.connection_of_caller(&id).await?))),
+			ActingAs::Agent(id) => {
+				let agent: AgentDoc = self.tx.get(&within(&workspace, &id)).await?.ok_or_else(not_found)?;
+				let connection = self.connection_of_caller(&agent.agent.runtime_id).await?;
+				self.may_act(agent, connection).await
+			}
 		}
-		let id = AgentId::try_from(acting_as.to_owned())
-			.map_err(|_| Fault::field("Acting-As", "is not an agent or runtime id"))?;
-		let agent: AgentDoc = self.tx.get(&within(&workspace, &id)).await?.ok_or_else(not_found)?;
-		let connection = self.connection_of_caller(&agent.agent.runtime_id).await?;
-		self.may_act(agent, connection).await
 	}
 
 	/// The agent that this key stands for here. Every other key learns nothing, not even that the workspace
@@ -866,7 +887,30 @@ impl<'a> Cx<'a> {
 	pub async fn own_runtime(&mut self, id: &RuntimeId) -> Result<Runtime, Fault> {
 		let runtime: Option<RuntimeDoc> = self.tx.get(id.as_str()).await?;
 		let runtime = runtime.map(|d| d.runtime).filter(|r| r.principal.as_ref() == Some(&self.call().caller.subject));
-		runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)
+		let runtime = runtime.filter(|r| r.state == Lifecycle::Active).ok_or_else(not_found)?;
+		let call = self.call();
+		if let Some(app) = &call.caller.app
+			&& !self.app.runtime_apps.contains(app)
+		{
+			call.log_runtime_refusal.call_once(|| {
+				tracing::warn!(
+					app,
+					operation = call.operation.id,
+					request_id = call.request_id,
+					"Cannot act as a runtime because the app is missing from GUILD_NYXID_RUNTIME_APPS"
+				);
+			});
+			if let Some(workspace) = &self.workspace {
+				let key = within(&workspace.workspace.id, id);
+				let connection: Option<ConnectionDoc> = self.tx.get(&key).await?;
+				if !connection.is_some_and(|doc| doc.connected) {
+					return Err(not_found());
+				}
+			}
+			self.runtime_app_refused = true;
+			return Err(refuse(ErrorCode::Forbidden, "This app may not act as a runtime."));
+		}
+		Ok(runtime)
 	}
 
 	pub async fn member(&mut self, id: &MemberId) -> Result<Option<Member>, Fault> {

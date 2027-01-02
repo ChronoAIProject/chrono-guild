@@ -812,6 +812,8 @@ pub struct Submission {
 	/// Structured output. At most 64 KiB. The `expected_values` of the work item go under their names into
 	/// `values`. A command report includes `values.commit` when the folder has a repository.
 	/// It is the full id at HEAD when the command ends.
+	/// For a run that ended as `stopped` with delegation on, `getWorkItem` returns
+	/// the root's output as described by `StoppedResult`.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub output: Option<Value>,
 }
@@ -987,6 +989,36 @@ pub struct Guidance {
 	pub created_at: Timestamp,
 }
 
+/// What sending a message did at the time of the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuidanceEffect {
+	/// The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds.
+	Woken,
+	/// A run that accepts guidance has the message pending.
+	Told,
+	/// The active run ended. The work is on offer at once or after a return delay of at most 10 seconds.
+	Restarted,
+	/// Guild saved the message for the next run, if there is one. The pause or run may have ended.
+	/// Read the work item's `status` and `holds` to see what keeps it from starting.
+	NextStart,
+	/// Reads a value that is newer than this build. Guild never sends it.
+	#[serde(other)]
+	#[schemars(skip)]
+	Unknown,
+}
+
+/// The reply to `sendGuidance`. Only this reply includes the effect.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SentGuidance {
+	#[serde(flatten)]
+	pub guidance: Guidance,
+	/// Treat a missing effect as unknown. Older servers omit it, as does a reply to a requester
+	/// without a run that accepts guidance.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub effect: Option<GuidanceEffect>,
+}
+
 /// Who should read a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1012,7 +1044,7 @@ pub struct GuidanceQuery {
 	pub cursor: Option<String>,
 }
 
-/// Reaches an active run that accepts guidance. Otherwise it waits for the next briefing.
+/// Sends a message to the worker or the requester.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendGuidance {
@@ -1020,8 +1052,8 @@ pub struct SendGuidance {
 	pub text: String,
 	#[serde(default)]
 	pub to: Recipient,
-	/// Ends the active run and offers the work item again with this guidance. Refused for an active run with
-	/// `on_failure` set to `end`.
+	/// For `worker`, end the active run or a pause until a time. Other waits continue.
+	/// Guild refuses to restart an active run with `on_failure` set to `end`.
 	#[serde(default)]
 	pub restart: bool,
 }

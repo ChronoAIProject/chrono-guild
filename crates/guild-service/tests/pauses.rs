@@ -47,6 +47,16 @@ fn resume(run: Option<&Held>) -> Resume {
 	Resume { run_id: run.map(|run| run.run_id.clone()), note: "Granted".into() }
 }
 
+async fn check_restart_keeps_pause(office: &Office, item: &WorkItem) -> Outcome {
+	let before = read(office, item).await?;
+	assert_eq!(before.status, Status::Waiting);
+	let restart = SendGuidance { text: "Use the new plan".into(), to: Recipient::Worker, restart: true };
+	let sent = office.person.send_guidance(&office.workspace.id, &item.id, &restart, &random()).await?;
+	assert_eq!(sent.effect, Some(GuidanceEffect::NextStart));
+	assert_eq!(read(office, item).await?, before);
+	Ok(())
+}
+
 fn text(text: &str) -> AnswerAsk {
 	AnswerAsk { answer: Answer::Question { text: text.into(), note: None }, usage: None }
 }
@@ -120,6 +130,7 @@ async fn a_pause_ends_with_the_last_answer() -> Outcome {
 	let wanted = Pause { continuation: Some("session 7".into()), ..pause(both.clone()) };
 	let paused = worker.pause_run(&held, &wanted, &random()).await?;
 	assert_eq!((paused.status, paused.waiting_for), (Status::Waiting, Some(both)));
+	check_restart_keeps_pause(&office, &item).await?;
 	assert_eq!((paused.run_id, paused.paused_run_id.as_ref()), (None, Some(&held.run_id)));
 	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&held.run_id));
 	assert_eq!(office.person.get_run(id, &held.run_id).await?.state, RunState::Paused);
@@ -195,6 +206,7 @@ async fn a_pause_ends_when_the_last_child_closes() -> Outcome {
 	}
 	worker.pause_run(&held, &pause(WaitFor::Children { or_failed: false }), &random()).await?;
 	assert_eq!(paused_run(&office, &item).await?.as_ref(), Some(&held.run_id));
+	check_restart_keeps_pause(&office, &item).await?;
 
 	// They all end at once, through both replicas, in three ways. The parent comes back once.
 	let done = |held: &Held| {
@@ -391,6 +403,27 @@ async fn a_failed_child_ends_one_pause_whatever_the_clocks_say() -> Outcome {
 		Ok(Some(read(&office, &item).await?).filter(|now| now.status == Status::Queued))
 	});
 	assert_eq!(back.await?.returns, 0);
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_resumes_only_the_time_pause_they_read() -> Outcome {
+	let guild = Guild::start(2).await?;
+	let office = open(&guild, 1, 1).await?;
+	let id = &office.workspace.id;
+	let item = office.assign(0).await?;
+	let worker = office.worker(0);
+	let (_, first) = take(&office, 0, &item).await?;
+	worker.pause_run(&first, &pause(after(3600)), &random()).await?;
+	let wanted = Resume { run_id: paused_run(&office, &item).await?, note: String::new() };
+	assert_eq!(wanted.run_id, Some(first.run_id));
+	let resume = async || office.person.resume_work_item(id, &item.id, &wanted, &random()).await;
+	let back = resume().await?;
+	assert_eq!((back.status, back.returns, back.holds), (Status::Queued, 0, vec![]));
+	let (_, second) = take(&office, 0, &item).await?;
+	worker.pause_run(&second, &pause(after(3600)), &random()).await?;
+	assert_eq!(code(resume().await), Some(ErrorCode::StaleFence));
+	assert_eq!(paused_run(&office, &item).await?, Some(second.run_id));
 	guild.clean().await
 }
 

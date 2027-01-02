@@ -25,7 +25,24 @@ const STATE: &str = include_str!("../../guild-contract-kit/src/state.rs");
 const TRACE: &str = include_str!("../../guild-contract-kit/src/trace.rs");
 const WIRE: &str = include_str!("../../guild-contract-kit/src/wire.rs");
 const VALIDATE: &str = include_str!("../../guild-contract-kit/src/validate.rs");
-const ROOT: &str = "#![cfg_attr(verus_only, feature(proc_macro_hygiene))]\npub mod kit;\npub mod state;\npub mod trace;\npub mod wire;\npub mod validate;\npub mod contract;\npub mod outline;\n";
+const KIT_FILES: &[(&str, &str)] = &[
+	("lib.rs", "#![cfg_attr(verus_only, feature(proc_macro_hygiene))]\npub mod kit;\npub mod state;\npub mod wire;\n"),
+	("kit.rs", KIT),
+	("state.rs", STATE),
+	("wire.rs", WIRE),
+];
+const ROOT: &str = "#![cfg_attr(verus_only, feature(proc_macro_hygiene))]\npub use workflow_kit::{kit, state, wire};\npub mod trace;\npub mod validate;\npub mod contract;\npub mod outline;\n";
+
+pub enum Phase {
+	Source,
+	Proof,
+	Translation,
+	Examples,
+}
+
+pub fn prepare_kit(dir: &Path) -> BuildResult<()> {
+	tools::Tools::installed()?.prepare_kit(dir)
+}
 
 type Result<T> = std::result::Result<T, Problem>;
 
@@ -80,6 +97,16 @@ pub struct Artifact {
 /// Build a repository contract with a trusted repository library. Before
 /// there is a valid outline a refusal can carry only the list of problems.
 pub fn build(dir: &Path) -> BuildResult<Artifact> {
+	build_inner(dir, None, &mut |_| {})
+}
+
+/// The image supplies the immutable kit produced by this same builder.
+pub fn build_with_kit(dir: &Path, kit: &Path, mut phase: impl FnMut(Phase)) -> BuildResult<Artifact> {
+	build_inner(dir, Some(kit), &mut phase)
+}
+
+fn build_inner(dir: &Path, kit: Option<&Path>, phase: &mut dyn FnMut(Phase)) -> BuildResult<Artifact> {
+	phase(Phase::Source);
 	let pair = source::pair(dir)?;
 	let mut version = ContractVersion {
 		contract_id: None,
@@ -97,7 +124,7 @@ pub fn build(dir: &Path) -> BuildResult<Artifact> {
 		published_at: Timestamp(jiff::Timestamp::now()),
 		approval: None,
 	};
-	let module = match compile(&pair, &mut version) {
+	let module = match compile(&pair, &mut version, kit, phase) {
 		Ok(bytes) => Some(bytes),
 		Err(BuildError::Tool(e)) => return Err(e.into()),
 		Err(BuildError::Refused(p)) => {
@@ -193,7 +220,12 @@ fn engine_error(context: &str, error: program_engine::Error) -> BuildError {
 	}
 }
 
-fn compile(pair: &Source, v: &mut ContractVersion) -> BuildResult<Vec<u8>> {
+fn compile(
+	pair: &Source,
+	v: &mut ContractVersion,
+	kit: Option<&Path>,
+	phase: &mut dyn FnMut(Phase),
+) -> BuildResult<Vec<u8>> {
 	let reviewed = v.outline.reviewed.is_some();
 	let plan_decision = v.outline.reviewed.as_ref().is_some_and(|r| r.plan_input.is_some());
 	v.promises = profile_promises(&pair.rust, reviewed)?;
@@ -248,24 +280,30 @@ pub proof fn check_{id}(r: Trace, i: int)
 	if reviewed {
 		root.push_str("pub mod reviewed;\n");
 	}
-	let mut files = vec![
-		("lib.rs", root.as_str()),
-		("kit.rs", KIT),
-		("state.rs", STATE),
-		("trace.rs", TRACE),
-		("wire.rs", WIRE),
-		("validate.rs", VALIDATE),
-	];
+	let mut files = vec![("lib.rs", root.as_str()), ("trace.rs", TRACE), ("validate.rs", VALIDATE)];
 	if reviewed {
 		files.push(("reviewed.rs", REVIEWED));
 	}
-	files.extend([("outline.rs", generated.as_str()), (PROGRAM, pair.rust.as_str())]);
-	let module = tools::Tools::installed()?.module(&files, &adapter, &names).map_err(|mut error| {
-		if let BuildError::Refused(p) = &mut error
-			&& p.file != PROGRAM
-		{
-			let source = files.iter().find(|(name, _)| *name == p.file).map_or("", |(_, text)| *text);
-			*p = outline::source_problem(pair, &names, source, p);
+	let scheduled = names.schedule(&pair.rust);
+	files.extend([("outline.rs", generated.as_str()), (PROGRAM, scheduled.as_str())]);
+	let tools = tools::Tools::installed()?;
+	let local;
+	let kit = match kit {
+		Some(path) => path,
+		None => {
+			local = tempfile::tempdir()?;
+			tools.prepare_kit(local.path())?;
+			local.path()
+		}
+	};
+	let module = tools.module(&files, &adapter, &names, kit, phase).map_err(|mut error| {
+		if let BuildError::Refused(p) = &mut error {
+			if p.file == PROGRAM {
+				p.column = names.source_column(p.line, p.column);
+			} else {
+				let source = files.iter().find(|(name, _)| *name == p.file).map_or("", |(_, text)| *text);
+				*p = outline::source_problem(pair, &names, source, p);
+			}
 		}
 		if let BuildError::Refused(p) = &mut error
 			&& p.text.contains("postcondition")
@@ -288,10 +326,11 @@ pub proof fn check_{id}(r: Trace, i: int)
 		}
 		error
 	})?;
+	phase(Phase::Examples);
 	let engine = Engine::new().map_err(io::Error::other)?;
 	let loaded = engine.load(&module).map_err(|e| engine_error("module rejected by the engine", e))?;
 	v.examples = examples::examples(&v.outline, &v.hash, &engine, &loaded)?;
-	let identity = tools::identity(&files, &adapter);
+	let identity = tools::identity(&[KIT_FILES, &files].concat(), &adapter);
 	v.build = Some(BuildRecord {
 		source_sha256: v.hash.clone(),
 		logic_sha256: Some(identity.logic_sha256),

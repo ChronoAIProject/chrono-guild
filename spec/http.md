@@ -77,6 +77,7 @@ A refusal such as `invalid_state` is also stored and returned. So which key you 
 | `idempotency_in_flight` | The same, after `Retry-After` |
 | `401`, or `person_required` | The same, with the new sign-in. A program that left out `Acting-As` sends the header |
 | A refusal with [`conflict.stopped`](#what-stands-in-the-way) | The same, after the stop |
+| `forbidden` because the app may not act as a runtime | The same once the operator lists the app. This also applies when `seekConnection` or `resumeConnection` refuses the app as a runtime and the person lacks the admin role. Guild still stores `not_found` for a missing connection |
 | Any other refusal | A new one. The old one returns the old refusal, even if the reason is gone |
 
 The answer to a repeat differs from the first one in three cases.

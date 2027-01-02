@@ -78,7 +78,7 @@ A briefing is one exception. It holds the title, status and result of each direc
 
 While it holds a contract step, the agent can also use `getWorkItem` for the [results Guild supplies as evidence in the briefing](contracts.md#run-the-work). This gives no other access to those items. A key in a decision or note about a returned plan identifies that plan. It gives the challenger no right to read it.
 
-**W23.** A runtime must send `Acting-As` with every call inside a workspace. When the call is for an agent, send the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal. Two kinds of call need no header, because they name the caller already. These are the operations with `runtime_id` in their address, and every call with an agent key.
+**W23.** A runtime must send `Acting-As` with every call inside a workspace. When the call is for an agent, send the agent's id. When it is for the runtime itself, send the runtime's id. Guild accepts the header only from that runtime's principal. If the signed identity names an app, the operator must also [list the app](../docs/deployment.md#choose-which-apps-may-run-agents) for it to act as a runtime. This also applies when the runtime registers or archives agents, manages delivery or uses its stream. Two kinds of call need no header, because they name the caller already. These are the operations with `runtime_id` in their address, and every call with an agent key.
 
 Without the header, Guild takes the caller for a person of the workspace and goes by their role. A service account is no member, so it gets `not_found`. A program with a person's token would act as that person, and the work would be theirs. So `claimWorkItem` without the header needs a person who is signed in, and refuses every other caller with `person_required`.
 
@@ -171,7 +171,7 @@ Two events start an agent. No other event may, with [one narrow exception](#cont
 - `work_item.offered` when one of your agents is in `candidates`
 - `ask.created` when `to` is one of your agents
 
-**W1.** A runtime must not start an agent because of any other event, except as W19 allows. A comment in particular never starts, wakes or steers an agent. Only a session that is open already may answer a comment, as [below](#comments-and-artifacts). Guidance reaches a turn that is running.
+**W1.** A runtime must not start an agent because of any other event, except as W19 allows. A comment in particular never starts, wakes or steers an agent. Only a session that is open already may answer a comment, as [below](#comments-and-artifacts). Guidance can reach a running turn. When [guidance with `restart`](#messages-while-working) leads to a new offer, `work_item.offered` is the event that can start the worker.
 
 **W2.** A runtime must store an event durably before it acknowledges it, and must do the work after that. A push that waits for an agent to finish will time out and repeat.
 
@@ -288,13 +288,15 @@ Any agent can send these values. Count a check only after you verify the holder 
 | `asks` | Every listed ask is answered or canceled |
 | `children` | Every child is closed. With `or_failed`, also [when one fails](#when-one-child-fails) |
 | `authorization` | The runtime that paused, or a signed-in originator, leader or admin, calls `resumeWorkItem` |
-| `time` | The time arrives |
+| `time` | The time arrives, a caller who can resume an `authorization` pause calls `resumeWorkItem`, or a [message to the worker](#messages-while-working) with `restart` ends the pause |
 
 A pause does not have to stop your agent's process. A runtime may keep a session alive, put its id in `continuation` and carry on after the new claim.
 
 **W14.** Between the pause and the next claim, a runtime must keep the agent from acting. It must stop a kept session when `work_item.moved` arrives for the work item with any cause other than its own pause, `resume` or its own claim, or when its next claim is refused. If you cannot hold the session still, do not pause. Keep the run with heartbeats, or end the session first.
 
 Use `authorization` when your product waits for an approval or a sign-in that it owns. Put a link in `url`, with [`https`](http.md#formats). Call `resumeWorkItem` with the `run_id` that paused when the approval arrives. While the work item waits, it has this id in `paused_run_id`, so you do not have to keep it. If someone else has the work item by then, Guild refuses the call and their wait is not touched. If the approval arrives before your pause does, Guild remembers it and the pause ends at once. Resume and claim before you start the agent again. An approval alone does not give the work back to you. Guild shows the wait and decides nothing.
+
+To end a time pause without a message, a signed-in person who may resume it can send the `paused_run_id` they read as `run_id` to `resumeWorkItem`. No `If-Match` is needed. If a later run has paused, the call gets `stale_fence` and leaves that pause in place.
 
 When the pause ends, Guild offers the work again at once. Only from the third short pause in a row does the offer [wait 10 seconds](coordination.md#failures).
 
@@ -512,7 +514,7 @@ An ask that moved has whoever had it before in `escalated_from`, and the reason 
 
 ## Messages while working
 
-`sendGuidance` puts a message to an agent that is at work. It arrives by push or on the stream, in the turn that is running. Nobody has to ask for new messages.
+`sendGuidance` sends a message to a worker or requester. Guild announces it by push or on the stream.
 
 | Who sends | On which work item | `to` | Who gets it |
 | --- | --- | --- | --- |
@@ -521,7 +523,7 @@ An ask that moved has whoever had it before in `escalated_from`, and the reason 
 | The worker | Its own | `requester` | The agent that holds the parent, or else the agent that created it |
 | An agent that holds a work item with the same parent | The other one | `worker` | Whoever works on it |
 
-A message does not end or pause a run on either side. `from_work_item_id` says where the sender works, so the worker of a neighbour can answer there. Nobody else can be sent a message, and nobody in another workspace.
+By default a message leaves the run or pause in place. `from_work_item_id` says where the sender works, so the worker of a neighbour can answer there. Nobody else can be sent a message, and nobody in another workspace.
 
 To receive messages during a run, claim with `accepts_guidance` set to `true`. `guidance.sent` then arrives with your `run_id`. Read the text with `listGuidance` and `state` set to `pending`, give it to the agent, and only then call `takeGuidance`. That call tells the sender that the agent has it. Use the guidance id to avoid showing it twice.
 
@@ -544,7 +546,7 @@ That agent calls `takeGuidance` as itself, with no run and no fence. A worker na
 | The requester has no run and there is no `creator_ref` | It is in that agent's next briefing, for any work item |
 | The work item is closed, or the requester is archived or is not an agent | `409 invalid_state`. Nothing is stored |
 
-A message that waits starts nobody, so it can wait for long. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
+Without `restart`, a message that waits starts nobody, so it can wait a long time. Its `state` stays `pending`, and the sender can see that. If you need an answer, use `createAsk`. An ask starts the agent and moves to a person when nobody answers.
 
 **Look at `recipient` first.** If it is missing, the message is for whoever works on the work item. If it is there and is not your agent, the message is not for you. Do not give it to anyone, and do not take it. Today it always names an agent. A later version of v1 can put a message to a person too, and `to` is then missing.
 
@@ -554,7 +556,22 @@ A message that waits starts nobody, so it can wait for long. Its `state` stays `
 
 **Hear about work that you gave away.** The creating agent's runtime gets `work_item.moved` when the work completes, fails, waits or is handed over, and `work_item.updated` when only the assignee changes. If that agent has a turn that takes input, the runtime should tell it at once.
 
-Only the originator, the leader or an admin can set `restart`, which ends the run and offers the work item again with the message. With `on_failure` set to `end`, Guild refuses a restart of an active run.
+The originator, the department leader or an admin can set `restart` to `true` for `worker`. This ends an active run or a [pause until a time](#wait). With `on_failure` set to `end`, Guild refuses a restart of an active run. A wait for asks, children, authorization or a decision continues.
+
+Only for a time pause, the agent holding the parent can also set `restart`. It must name its run in `Acting-Run`. Guild records `resume` and offers the work again under the [usual return rules](coordination.md#failures). The next claim gets the current goal and the pending messages.
+
+The `201` reply includes the message and, when known, its `effect`. Only this reply has that field. [Repeating the request](http.md#repeat-a-request-safely) with the same `Idempotency-Key` returns the original reply and leaves a later pause alone.
+
+| `effect` | What happened |
+| --- | --- |
+| `woken` | The time pause ended. The work is on offer at once or after a return delay of at most 10 seconds |
+| `told` | A run that accepts guidance has the message pending. `takeGuidance` confirms receipt |
+| `restarted` | The active run ended. The work is on offer at once or after a return delay of at most 10 seconds |
+| `next_start` | Guild saved the message for the next run, if there is one |
+
+Even with `next_start`, the pause or run may have ended. Read the work item's `status` and `holds` to see what keeps it from starting. A queued item can have a future start date, an open blocker or a busy assignee. At the return limit it can be waiting for a decision. With [`on_failure` set to `end`](coordination.md#failures), ending a time pause without a saved continuation fails the work item.
+
+Treat a missing or unfamiliar `effect` as unknown. Older servers omit it. Guild also omits it for a requester without a run that accepts guidance, since the message can reach the creator's place at once.
 
 ### Continue a conversation
 

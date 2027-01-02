@@ -17,7 +17,7 @@ A workspace is the tenant. A caller who is not a member, or not a connected runt
 | Person who approved one request on a page | Access token for [that request](#one-request-approved-on-a-page) | Send this exact request |
 | Something that holds a person's NyxID identity | NyxID assertion | What the role allows, except operations that need a person |
 | Agent with a key of its own | Its NyxID agent key, sent to Guild or named in the assertion of the proxy | What that agent may do in this workspace, and nothing of its owner's |
-| Runtime | Its `principal` and `Acting-As` | What its connection's scopes allow, for its own agents |
+| Runtime | Its `principal` and `Acting-As`. If the assertion names an app, it must be [listed for runtime access](../docs/deployment.md#choose-which-apps-may-run-agents) | What its connection's scopes allow, for its own agents |
 
 ### Which tokens count
 
@@ -27,7 +27,7 @@ Guild checks each token's signature against NyxID's published keys, and its issu
 | --- | --- |
 | Access token of a client | `token_type` is `access`. `client_id` is in the deployment's list of clients, which holds the web board, the runner and any product client that an administrator adds. NyxID says that the token still counts. If it has `authorization_details`, it is good for certain things only, and Guild takes it for [one confirmed answer](#an-answer-confirmed-elsewhere) or [one approved request](#one-request-approved-on-a-page), or refuses it |
 | Access token with no `client_id` | Refused, with one exception. A service account's token has `sa` set and counts if the deployment lists that service account. |
-| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions. It must say who made the call, with `principal_kind`. An assertion of a person can name the app in `client_id`, which gives no right. If it says that an agent called, it must name the agent key and its owner, and then the rules for an agent key hold. Without them it is refused, and never counts as the owner |
+| Assertion from the proxy | `nyx_service_id` is the id of Guild's own service in NyxID. An assertion made for another service is refused. Guild accepts only identity assertions. It must say who made the call, with `principal_kind`. A person's assertion can name an app in `client_id`. This grants no rights. A named app must be in `GUILD_NYXID_RUNTIME_APPS` to act as a runtime. If the assertion says that an agent called, it must name the agent key and its owner, and then the rules for an agent key hold. Without them it is refused, and never counts as the owner |
 | Agent key | NyxID's introspection says that it is active for Guild's service, or the proxy's assertion names it. Its id is tied to an agent in this workspace. Any other key is refused, and never counts as its owner. If a request has both an assertion that names a key and an access token or key, they must be the same key |
 | Refresh, id, relay and forwarded tokens | Always refused |
 

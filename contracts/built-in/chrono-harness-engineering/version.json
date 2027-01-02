@@ -428,15 +428,15 @@
   "proven": true,
   "build": {
     "source_sha256": "1295595f41f0d28d17ada4297d3f653de1ad7280be4af721638ba94397a26741",
-    "logic_sha256": "701ffe2b572f4c1bdbe2af36e6143b61d5e9f2d2d6f5be5650e815b8e80f35ca",
-    "module_sha256": "141dc59ae9e14aa187014d884d5003cb6e142b79a488ee4a43cf4b930e3ab3e7",
+    "logic_sha256": "689e29df1f8c4299ef205dd6e44c07e4ae1ade6219e1bd3f1afb01f465378bee",
+    "module_sha256": "9fc067d782c92e6682408c5b78cc71ba179b4d30ae68665cc2a2f7976ba8bb38",
     "compiler": "rustc 1.100.1",
     "verus": "0.2026.12.20.7c69201",
-    "library": "0.1.0+17d1e1fa0043ad56b9546f21a8966a8db1b7e67cb4bc97e5ea52300e9901c131",
+    "library": "0.1.0+c42139b2ad8937fc4ebf25bd356509ccaf85a618a32e969202df60121415e286",
     "built_by": {
       "type": "system"
     },
-    "built_at": "2027-01-01T06:51:02.225445Z"
+    "built_at": "2027-01-02T03:15:37.70256Z"
   },
   "examples": [
     {
@@ -1036,5 +1036,5 @@
   "published_by": {
     "type": "system"
   },
-  "published_at": "2027-01-01T06:50:48.134832Z"
+  "published_at": "2027-01-02T03:15:24.208942Z"
 }

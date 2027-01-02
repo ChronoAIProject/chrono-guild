@@ -108,13 +108,14 @@ All settings are environment variables. Guild stops at once with a message if a 
 | `GUILD_NYXID_SERVICE_ID` | Yes | The id of Guild's service in NyxID |
 | `GUILD_NYXID_ASSERTION_AUDIENCE` | Yes | `aud` of the assertion that NyxID's proxy adds, as set for Guild's service. It must differ from `GUILD_NYXID_SERVICE_ID` |
 | `GUILD_NYXID_CLIENT_ID` | Yes | The id of the confidential client |
-| `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas. The [client of the runner](#let-people-run-agents-on-their-own-machines) belongs here only |
+| `GUILD_NYXID_CLIENTS` | To let people sign in | Ids of the clients whose access tokens count, separated by commas. Include the [client of the runner](#let-people-run-agents-on-their-own-machines) |
 | `GUILD_NYXID_PEOPLE_CLIENTS` | To let people make changes | Those of them that sign people in to a product with pages. They must allow the authorization code flow only, and the product keeps to [the rules for a person's token](../spec/security.md#what-proves-that-a-person-is-there) |
 | `GUILD_NYXID_REQUEST_CLIENTS` | No | Clients in `GUILD_NYXID_CLIENTS` for which NyxID confirms [one exact request approved on a page](../spec/security.md#one-request-approved-on-a-page). Empty by default. The list for answers gives no such permission. Set this only when every replica and the approval page are ready |
 | `GUILD_NYXID_CONFIRMING_CLIENTS` | No | Those of the clients for which NyxID signs [a single answer that a person confirmed elsewhere](../spec/security.md#an-answer-confirmed-elsewhere), such as in a private chat. Without it, no such answer counts. List a client only if NyxID itself sees the confirmation |
 | `GUILD_NYXID_SERVICE_ACCOUNTS` | For products | Ids of the service accounts whose tokens count, separated by commas |
 | `GUILD_NYXID_DIRECTORY_ACCOUNTS` | No | Those of the service accounts that may ask in which workspaces a named person can work, such as the one of NyxID. [Security](../spec/security.md#find-a-persons-workspaces) has the rules |
 | `GUILD_NYXID_SPEND_REPORTERS` | No | Those of the service accounts that may report what the runs of others cost. Each works only for connections that name it. [Security](../spec/security.md#who-reports-what-work-cost) has the rules |
+| `GUILD_NYXID_RUNTIME_APPS` | No | App ids that may act as runtimes when the signed identity names the app. Separate them by commas. The list is empty by default and independent of `GUILD_NYXID_CLIENTS` |
 | `GUILD_NYXID_OPERATOR_ROLE` | No | The NyxID role of a platform administrator. Without it there is none, and nobody can register a public runtime |
 | `GUILD_BOARD_URL` | For the web board | Where people open it, such as `https://guild.example`. It must lead to this service, with no path. Without it, Guild serves the API only |
 | `GUILD_BOARD_CLIENT_ID` | With `GUILD_BOARD_URL` | The client of the web board. `GUILD_NYXID_CLIENTS` and `GUILD_NYXID_PEOPLE_CLIENTS` must name it too |
@@ -145,6 +146,20 @@ To package a built-in contract, copy the builder’s four files to `contracts/bu
 - the scopes `openid`, `profile` and `offline_access`
 
 Put its id in `GUILD_NYXID_CLIENTS` and never in `GUILD_NYXID_PEOPLE_CLIENTS`. The runner renews its sign-in when nobody is there, so its token must not prove that a person is. Then tell people the address of Guild, the address of NyxID and this id. [The guide of the runner](runner.md#run-it-as-yourself) starts with these three.
+
+If the runner uses the NyxID proxy as its address for Guild, also put its client id in `GUILD_NYXID_RUNTIME_APPS`. A runner that calls Guild directly needs no entry there.
+
+### Choose which apps may run agents
+
+To include the [app id in signed identities](../spec/integrations/nyxid.md#access-for-an-app), follow these steps in order.
+
+1. Set `GUILD_NYXID_RUNTIME_APPS` on every Guild replica. Include the client id of each product that needs to act as a runtime through the proxy. The list starts empty.
+2. Upgrade every identity provider server to a version that supports `identity_include_client`.
+3. Turn on `identity_include_principal` and then `identity_include_client` for Guild's service. Both are off by default. `identity_include_client` has no effect while `identity_include_principal` is off.
+
+Check that every identity provider server sends `client_id` in the assertion for a person using an app. Once both sides are live, an unlisted product stops acting as a runtime through the proxy. A listed app still needs the runtime's principal and the right connection scopes. The list has no effect on requests that name no app.
+
+At startup each replica logs how many distinct apps it lists. When it refuses an app as a runtime, it logs the app id and the operation with `GUILD_NYXID_RUNTIME_APPS`. A signed-in admin can still seek or resume delivery on the same request.
 
 ## Limits
 
@@ -669,15 +684,19 @@ For example, a tool fault gives these two lines.
 | --- | --- |
 | `built` | The module is available. Read `record.proven` to see whether every promise was proven. For each unproven promise, read its `reason`. |
 | `refused` | Read the located problems in `refusal.problems`. |
-| `too_long` | The build reached the time limit. |
+| `too_long` | The build reached the time limit. Show the author the advice in `message`. |
 | `too_much_memory` | The build reached the memory limit or the kernel reported a memory kill. |
 | `tool_fault` | The builder could not complete a check or return a complete result. |
 
 Treat any unknown outcome as an incomplete build. Do not log request or response bodies.
 
 Run `measure` instead of `serve` to build each of the five packaged workflows
-five times without credentials or network. It prints milliseconds, sampled
-resident bytes, temporary bytes, process count and module SHA-256 for each run.
+five times without credentials or network. Each line gives the outcome,
+total milliseconds and milliseconds spent on source checks, proof, translation
+and examples. The total also includes process startup and cleanup. The line
+reports sampled resident bytes, temporary bytes, process count and the module
+SHA-256. On failure, `measure` prints only the outcome, such as `outcome=refused`, and moves to the next workflow.
+It exits with an error after the last workflow if any build fails.
 
 ```sh
 docker run --rm --pull=never --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m chrono-guild-builder:local measure

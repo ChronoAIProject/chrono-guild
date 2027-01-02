@@ -155,11 +155,12 @@ pub(super) struct Field {
 	label: String,
 	text: String,
 	source: String,
+	negative: bool,
 }
 
 impl Field {
 	fn new(label: String, text: String, source: impl Into<String>) -> Self {
-		Self { label, text, source: source.into() }
+		Self { label, text, source: source.into(), negative: false }
 	}
 
 	fn size(&self) -> usize {
@@ -189,7 +190,11 @@ pub(super) fn finding_field(f: super::evidence::Finding, source: String) -> Fiel
 	if !f.text.is_empty() {
 		label.push_str(if f.reported { "\nReport:" } else { "\nFindings:" });
 	}
-	Field::new(label, f.text, source)
+	Field { label, text: f.text, source, negative: f.problem.is_some() }
+}
+
+pub(super) fn negative_first(findings: &mut [Field]) {
+	findings.sort_by_key(|field| !field.negative);
 }
 
 pub(super) fn result_fields(item: &crate::docs::StoredItem, heading: &str, fields: &mut Vec<Field>) {
@@ -289,12 +294,26 @@ pub(super) fn question(
 	rounds: guild_contract_kit::kit::Rounds,
 	(root, input): (&str, &Value),
 ) -> Result<String, super::Fault> {
-	let mut text = super::super::runs::instructions(&step.name, step.role.as_deref(), outline);
+	let key = &item.key;
+	let link = item.step.as_ref().ok_or_else(super::invalid)?;
+	let mut title = format!("{}\n\nWhy you are asked:", step.name);
+	if item.status == Status::Failed {
+		title.push_str(&format!("\n- {} ({key}) failed.", link.name));
+	} else if item.status != Status::Completed {
+		title.push_str(&format!("\n- {} ({key}) was {}.", link.name, crate::docs::word(item.status)));
+	}
+	for reason in notes.findings.iter().filter_map(|f| f.problem.as_deref()) {
+		title.push('\n');
+		title.push_str(reason);
+	}
+	if item.status == Status::Completed && notes.findings.iter().all(super::evidence::Finding::green) {
+		title.push('\n');
+		title.push_str(notes.when_clear.unwrap_or("The workflow is waiting for your answer."));
+	}
+	let mut text = super::super::runs::instructions(&title, step.role.as_deref(), outline);
 	if super::last_plan(outline, step, rounds).is_some() {
 		text.push_str("\n\nYou can no longer ask for another plan. Choose one of the offered answers.");
 	}
-	let key = &item.key;
-	let link = item.step.as_ref().ok_or_else(super::invalid)?;
 	let by = notes.author.as_ref().map_or_else(String::new, |by| format!(", by {by}"));
 	text.push_str(&format!("\n\nWhat it is about:\nOrder {}, {} ({key}){by}", link.number, link.name));
 	let needs = &input["needs"];
@@ -399,6 +418,7 @@ pub(super) fn question(
 	let mut excess = (size + fixed).saturating_sub(MAX);
 	trim(&mut inputs, &mut excess, true);
 	trim(&mut findings, &mut excess, false);
+	negative_first(&mut findings);
 	result.reverse();
 	trim(&mut result, &mut excess, false);
 	result.reverse();
@@ -437,7 +457,7 @@ mod tests {
 					key: format!("TS-{n}"),
 					source: source(n),
 					text: "一".repeat(500),
-					green: false,
+					problem: Some(format!("- Review (TS-{n}) requested changes.")),
 					reported: false,
 				};
 				finding_field(finding, source(n))
@@ -546,7 +566,7 @@ mod tests {
 				key: format!("TS-{n}"),
 				source: String::new(),
 				text: "f".repeat(20_000),
-				green: false,
+				problem: Some(format!("- Check (TS-{n}) did not pass. Exit code 1.")),
 				reported: false,
 			});
 		}
@@ -571,14 +591,16 @@ mod tests {
 				key: format!("TS-{n}"),
 				source: String::new(),
 				text: "f".repeat(80),
-				green: false,
+				problem: Some(format!("- Check (TS-{n}) did not pass. Exit code 1.")),
 				reported: false,
 			});
 		}
 		let empty = json!({"needs":{}});
 		let page = question(&outline, &outline.steps[1], &item, &subject, notes, rounds, ("TS-1", &empty)).unwrap();
 		assert!(page.chars().count() > MAX);
-		assert_eq!(page.matches("did not pass. Exit code 1.").count(), 120);
+		let (opening, details) = page.split_once("\n\nWhat it is about:").unwrap();
+		assert_eq!(opening.matches("did not pass. Exit code 1.").count(), 120);
+		assert_eq!(details.matches("did not pass. Exit code 1.").count(), 120);
 		assert!(page.contains(&format!(": completed.\nCommit {commit}")));
 		assert!(!page.contains("input.needs"));
 		assert!(page.contains("All 3 repairs have been used."));

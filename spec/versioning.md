@@ -129,7 +129,7 @@ A change that keeps v1 changes the schema under the same name. A change that bre
 
 The types live in `crates/guild-contract`. `scripts/check.sh` generates the files again and fails if one differs. CI runs it on every pull request.
 
-CI also compares the contract with the newest tag, with [`scripts/check_contract.py`](../scripts/check_contract.py). It reads `openapi.json`, the event schemas and the signing vectors.
+CI also compares the contract with the newest tag, with [`scripts/check_contract.py`](../scripts/check_contract.py). It reads `openapi.json`, the event schemas and the signing vectors. CI treats schemas that no operation or event refers to as answers. This covers named schemas for values inside free JSON. For `ConfirmedAnswer` and `ConfirmedRequest` inside confirmation tokens, CI checks only that the schema names remain.
 
 - Additions pass. What is gone, renamed, narrower or newly required fails. So does an answer that can now be null or leave out a field that was always there, and a new value in a list that is complete.
 - Nothing can allow such a change, also not for what a later version adds. What `1.1.0` brings stays in `1.2.0`.
