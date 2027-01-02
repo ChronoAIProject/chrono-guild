@@ -626,3 +626,18 @@ async fn an_address_has_room_for_some_sign_ins_that_fail() -> Outcome {
 	until("there is room again", 10, async || Ok((right(here).await? == "/").then_some(()))).await?;
 	setup.done().await
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_board_session_can_run_agents() -> Outcome {
+	let setup = Setup::new(1).await?;
+	let browser = setup.sign_in("alice").await?;
+	let mut headers = reqwest::header::HeaderMap::new();
+	headers.insert("cookie", browser.cookie.parse()?);
+	headers.insert("origin", ORIGIN.parse()?);
+	headers.insert("sec-fetch-site", "same-origin".parse()?);
+	let http = reqwest::Client::builder().default_headers(headers).build()?;
+	let caller = guild_client::Client::new(http, &setup.guild.url, None);
+	let connection = personal_runtime(&caller).await?;
+	run_agents(&caller, &connection).await?;
+	setup.done().await
+}
