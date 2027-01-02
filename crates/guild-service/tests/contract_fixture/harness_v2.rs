@@ -77,11 +77,6 @@ fn step(item: &WorkItem) -> u32 {
 	item.step.as_ref().unwrap().step.unwrap()
 }
 
-fn why(question: &WorkItem, reason: &str) {
-	let (opening, _) = question.goal.split_once("\n\nYour role:").unwrap();
-	assert_eq!(opening, format!("{}\n\nWhy you are asked:\n{reason}", question.title));
-}
-
 fn build_result(commit: &str) -> Submit {
 	submit(json!({
 		"link":"https://example.org/change", "commit":commit,
@@ -608,7 +603,7 @@ async fn four_agents_and_a_person_finish_with_and_without_a_vote() -> Outcome {
 				}
 				if vote {
 					let [question] = run.open([11]).await?;
-					why(&question, "All checks and reviews passed, and this run asks before every merge.");
+					why(&question, "Every check and review that ran passed, and this run asks before every merge.");
 					choose(&o, &question, "Yes").await?;
 				} else {
 					let [safe, data] = run.open([10, 19]).await?;

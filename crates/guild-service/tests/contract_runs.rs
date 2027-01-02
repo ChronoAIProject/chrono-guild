@@ -370,6 +370,11 @@ fn report() -> Submit {
 		"commit":"a".repeat(40),"timed_out":false,"argv_sha256":"4".repeat(64),"output_bytes":11}))
 }
 
+fn why(question: &WorkItem, reason: &str) {
+	let (opening, _) = question.goal.split_once("\n\nYour role:").unwrap();
+	assert_eq!(opening, format!("{}\n\nWhy you are asked:\n{reason}", question.title));
+}
+
 async fn choose(office: &Office, step: &WorkItem, choice: &str) -> Outcome<AskId> {
 	let id = &office.workspace.id;
 	let query = AskQuery { work_item_id: Some(step.id.clone()), ..Default::default() };
@@ -1959,6 +1964,9 @@ async fn the_merged_result_gets_its_own_check_and_review() -> Outcome {
 				for worker in ["worker 0", "worker 1", "worker 2"] {
 					assert!(item.goal.contains(worker));
 				}
+			}
+			if step == 7 {
+				why(item, "Every check and review of this result passed. This workflow asks a person here.");
 			}
 			if step == 8 {
 				assert_eq!(

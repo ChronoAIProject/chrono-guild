@@ -97,6 +97,34 @@ async fn inspected(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_a_merge_question_follows_passing_reviews_without_a_vote_input() -> Outcome {
+	let (guild, o, original, mut version) = engineering().await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	version.outline.needs.retain(|n| n.name != "ask_before_merge");
+	let (cid, request) = build_module(
+		&guild,
+		&o,
+		json!(version.outline),
+		&version.source.unwrap().rust,
+		include_bytes!("../../../../contracts/built-in/chrono-harness-engineering/contract.wasm"),
+	)
+	.await?;
+	let bindings = ApproveContract { hash: request.hash, ..approval(&o, &original).await? };
+	p.approve_contract(id, &cid, 1, &bindings).await?;
+	let input = serde_json::from_value(json!({"needs":{"goal":"Test the change"}}))?;
+	let root = p.start_contract(id, &cid, &input, &random()).await?;
+	let plan = latest(&o, &root.id).await?;
+	p.submit_run(&take(p, &plan).await?, &submit(json!({})), &random()).await?;
+	inspected(&o, &root.id, json!({}), &"a".repeat(40), true, false).await?;
+	let question = latest(&o, &root.id).await?;
+	why(&question, "Every check and review of this result passed. This workflow asks a person here.");
+	choose(&o, &question, "Yes").await?;
+	assert_eq!(latest(&o, &root.id).await?.step.unwrap().step, Some(8));
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_canceled_safety_check_supplies_no_exit_code_or_text_to_either_reader() -> Outcome {
 	let (guild, o) = with_budget().await?;
 	let (cid, _) = approve_engineering(&o).await?;

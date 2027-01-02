@@ -109,6 +109,23 @@ async fn judge_must_be_one_independent_agent_at_approval_and_start() -> Outcome 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn why_a_merge_question_uses_the_declared_vote_input() -> Outcome {
+	let (guild, o) = with_agents(2, 5).await?;
+	let (cid, approval) = reviewed(&guild, &o).await?;
+	let (id, p) = (&o.workspace.id, &o.person);
+	p.approve_contract(id, &cid, 1, &approval).await?;
+	let mut input = needs(false, false);
+	input.needs.insert("vote".into(), json!(true));
+	let root = p.start_contract(id, &cid, &input, &random()).await?;
+	to_risks(&o, &root).await?;
+	let question = step(&o, &root, 11).await?;
+	why(&question, "Every check and review that ran passed, and this run asks before every merge.");
+	choose(&o, &question, "Yes").await?;
+	follows(&o, &root.id).await?;
+	guild.clean().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn merge_briefing_names_the_vote_input_and_both_checks() -> Outcome {
 	let (guild, o) = with_agents(2, 5).await?;
 	let (cid, approval) = reviewed(&guild, &o).await?;
