@@ -12,6 +12,7 @@ This version is not out yet. It adds reviewed workflows and review information t
 
 **What you must change**
 
+- **Workflow builder.** Start [the separate service](docs/deployment.md#workflow-builder) with `--oom-score-adj=-1000`. It refuses to start without protection from memory kills. Each build drops that protection so the service can report `too_much_memory` and stay ready.
 - **Rust contract fields.** Add `reviewed: None` to existing `Outline` literals and `replaces: None` to `BuiltInContract` literals for a first version. For existing checks, set `report: false` in `StepOutline`, and `report: None` and `reason: None` in `Evidence::Check`. Set `evidence: None` in `ChainEntry` literals. Set `note: None` when you construct `Answer::Question`.
 - **Rust review fields.** Add `reviews: None` to `WorkItem` and `RelatedResult` literals and `notes: vec![]` to `WorkItem` literals
 - **Rust errors.** Add `approvable_on_page: None` to `Problem` literals.

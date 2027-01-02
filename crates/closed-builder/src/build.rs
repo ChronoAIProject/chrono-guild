@@ -91,10 +91,20 @@ impl Drop for Cleanup {
 	}
 }
 
-async fn supervise(input: &Request, start: Instant, usage: &mut Usage, timings: Stdio) -> Result<Outcome> {
+async fn supervise(input: &Request, start: Instant, usage: &mut Usage, timings: Stdio) -> Outcome {
+	let before = isolation::oom_kills();
+	let result = run_judge(input, start, usage, timings).await;
+	// Sampling can itself fail with ENOMEM. Read the counter after cleanup on every exit path.
+	if matches!((before, isolation::oom_kills()), (Some(a), Some(b)) if b > a) {
+		Outcome::TooMuchMemory
+	} else {
+		result.unwrap_or(Outcome::ToolFault)
+	}
+}
+
+async fn run_judge(input: &Request, start: Instant, usage: &mut Usage, timings: Stdio) -> Result<Outcome> {
 	let _cleanup = Cleanup;
 	let free = isolation::free_disk()?;
-	let before = isolation::oom_kills();
 	fs::create_dir(INPUT)?;
 	fs::write(Path::new(INPUT).join("outline.json"), &input.outline)?;
 	fs::write(Path::new(INPUT).join("contract.rs"), &input.source)?;
@@ -113,9 +123,6 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage, timings: 
 			return Ok(result);
 		}
 		if let Some(status) = child.try_wait()? {
-			if matches!((before, isolation::oom_kills()), (Some(a), Some(b)) if b > a) {
-				return Ok(Outcome::TooMuchMemory);
-			}
 			if !status.success() {
 				return Ok(Outcome::ToolFault);
 			}
@@ -138,7 +145,7 @@ async fn supervise(input: &Request, start: Instant, usage: &mut Usage, timings: 
 
 pub async fn run(input: Request, start: Instant) -> (ResultLine, Usage) {
 	let mut usage = Usage::default();
-	let result = supervise(&input, start, &mut usage, Stdio::null()).await.unwrap_or(Outcome::ToolFault);
+	let result = supervise(&input, start, &mut usage, Stdio::null()).await;
 	(result_line(input.attempt_id, result), usage)
 }
 
@@ -223,8 +230,7 @@ pub async fn measure() -> Result<()> {
 			let mut timings = tempfile::tempfile_in("/tmp")?;
 			let mut usage = Usage::default();
 			let start = Instant::now();
-			let result =
-				supervise(&request, start, &mut usage, timings.try_clone()?.into()).await.unwrap_or(Outcome::ToolFault);
+			let result = supervise(&request, start, &mut usage, timings.try_clone()?.into()).await;
 			let line = result_line(request.attempt_id, result);
 			let elapsed = start.elapsed();
 			timings.rewind()?;

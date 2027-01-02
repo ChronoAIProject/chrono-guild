@@ -601,10 +601,19 @@ Keep plaintext port 9090 private to the health and metrics collectors.
 
 ```sh
 BUILDER_KEY="$(cat private/server.key)" docker run --rm --read-only --cap-drop ALL \
-  --security-opt no-new-privileges --cpus 2 --memory 3g --tmpfs /tmp:size=512m \
+  --security-opt no-new-privileges --oom-score-adj=-1000 --cpus 2 --memory 3g --tmpfs /tmp:size=512m \
   -v "$PWD/certs:/certs:ro" -e BUILDER_KEY -p 127.0.0.1:8443:8443 -p 127.0.0.1:9090:9090 \
   chrono-guild-builder:local serve
 ```
+
+For `serve`, the container runtime must set `/proc/1/oom_score_adj` to `-1000`.
+The kernel can kill several processes before it recovers memory. Excluding
+the service from those kills lets it return `too_much_memory` and accept the
+next build. This also protects PID 1 when the host runs out of memory.
+Keep the container memory limit in place. The service refuses
+to start without this protection or if its startup probe cannot raise the
+score to `900`. Each judge must make the same change before it reads the
+input. Its tools inherit that score. Only `serve` needs the launch flag.
 
 The kernel must allow a second seccomp filter, disabling dumps, process limits
 and reading process status under `/proc`. A read-only root is recommended.
@@ -635,10 +644,11 @@ Restart the whole container and wait for readiness.
 Task count, memory and free space are sampled about every 5 ms. Shared pages can count
 more than once. Short peaks can be missed. A rise in the kernel's out-of-memory
 kill counter during a build also counts as excess memory. Without that counter
-an unexplained tool exit is a tool fault. The kernel decides which process
-to stop. The image check verifies the judge's memory kill preference and
-the service response. An engine allocation failure on the host is a tool
-fault. No control group delegation is needed.
+an unexplained tool exit is a tool fault. The image check reports the container
+state, exit code, `OOMKilled` flag and last available `memory.events` counters.
+The flag can be true when only a child died. Check the container state to see
+whether the service exited. An engine allocation failure on the host is a
+tool fault. No control group delegation is needed.
 
 On port 9090, `GET /alive` checks the listener. `GET /ready` returns 503
 until the small example builds in the restricted child and the TLS listener
